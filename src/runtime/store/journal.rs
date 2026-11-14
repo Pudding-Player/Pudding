@@ -864,6 +864,7 @@ impl Journal {
             error: None,
             source,
             model_id: model_id.map(str::to_owned),
+            hide_web_search: false,
             discovered: Vec::new(),
             loaded_tools: Vec::new(),
             goal_revision: None,
@@ -1122,6 +1123,42 @@ impl Journal {
         }
         if self.goal_conclusion(&run.id)?.is_some() {
             return Err(Error::Tool("本次目标已经结束，未执行额外操作".into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn preparation_only(&self, run: &Run) -> Result<bool> {
+        if !matches!(run.source, RunSource::Agent) {
+            return Ok(false);
+        }
+        if let Some(scope) = self
+            .goal(&run.id)?
+            .and_then(|goal| goal.preparation_scope())
+        {
+            return Ok(scope);
+        }
+        Ok(self
+            .interrupted_predecessor(run)?
+            .is_some_and(|(_, prepare_only)| prepare_only))
+    }
+
+    pub(crate) fn interrupted_predecessor(&self, run: &Run) -> Result<Option<(String, bool)>> {
+        Ok(self.connection.lock().unwrap().query_row(
+            "SELECT run_id,COALESCE(json_extract(data,'$.preparationOnly'),0) FROM runtime_events
+             WHERE conversation_id=?1 AND kind='interrupt.requested' AND json_extract(data,'$.nextRunId')=?2
+             ORDER BY sequence DESC LIMIT 1",
+            params![run.conversation_id,run.id], |row| Ok((row.get(0)?,row.get(1)?)),
+        ).optional()?)
+    }
+
+    pub(crate) fn ensure_execution_scope(&self, run: &Run, starts_execution: bool) -> Result<()> {
+        if starts_execution {
+            self.ensure_current_goal(run)?;
+            if self.preparation_only(run)? {
+                return Err(Error::NotSubmitted(
+                    "当前任务只授权准备和保存配置，未启动执行。".into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -1841,10 +1878,6 @@ impl Journal {
             )?;
         }
         tx.execute("DELETE FROM runtime_summaries WHERE run_id=?1", [&run.id])?;
-        tx.execute(
-            "DELETE FROM runtime_memory_results WHERE run_id=?1",
-            [&run.id],
-        )?;
         Self::insert_event(&tx, &candidate, "run.changed", &public_run(&candidate))?;
         Self::insert_checkpoint(&tx, &candidate)?;
         tx.commit()?;

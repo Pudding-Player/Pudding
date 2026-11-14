@@ -23,6 +23,22 @@ pub(super) fn fetch_properties() -> Value {
 }
 
 impl Supervisor {
+    pub(super) fn web_search_available(
+        config: &AppConfig,
+        model: Option<&crate::config::ModelConfig>,
+    ) -> bool {
+        config.plugin_enabled(crate::extension::providers::WEB_PROVIDER)
+            && host::web_search::available(model, config.runtime.web_search.as_ref())
+    }
+
+    pub(super) fn run_web_search_available(&self, run: &Run, config: &AppConfig) -> bool {
+        if run.hide_web_search {
+            return false;
+        }
+        let model = self.model_for(run).ok();
+        Self::web_search_available(config, model.as_ref())
+    }
+
     pub(super) fn authorize_web(&self, run: &Run, _fetch: bool, _args: &Value) -> Result<()> {
         self.journal.ensure_current_goal(run)?;
         if self.journal.goal(&run.id)?.is_none() {
@@ -60,13 +76,33 @@ impl Supervisor {
             ));
         }
         let provider = self.config.read().unwrap().runtime.web_search.clone();
+        let searching = call.name == "web.search";
+        let search_model = if searching && provider.is_none() {
+            Some(self.model_for(run)?)
+        } else {
+            None
+        };
+        if searching
+            && (run.hide_web_search
+                || !Self::web_search_available(&self.config.read().unwrap(), search_model.as_ref()))
+        {
+            return Err(Error::Tool("工具未被发现或未授权。".into()));
+        }
         let service_key = if call.name == "web.fetch" {
             host::web::public_url(call.arguments["url"].as_str().unwrap_or(""))?.to_string()
         } else {
             provider
                 .as_ref()
                 .map(|config| config.provider.clone())
-                .unwrap_or_else(|| "publicSearch".into())
+                .unwrap_or_else(|| {
+                    let model = search_model
+                        .as_ref()
+                        .expect("search has a model or an explicit service");
+                    hash(
+                        &json!({"id":model.id,"protocol":model.protocol,"model":model.model,
+                        "endpoint":model.base_url,"nativeSearch":model.options.native_web_search}),
+                    )
+                })
         };
         if call.arguments["refresh"] != true {
             for event in self
@@ -130,7 +166,7 @@ impl Supervisor {
                 properties.remove(key);
             }
         }
-        let key = hash(&json!({"tool":"web.search","arguments":arguments}));
+        let key = hash(&json!({"tool":"web.search","service":service_key,"arguments":arguments}));
         for event in self
             .journal
             .events(&run.conversation_id, 0)?
@@ -158,18 +194,24 @@ impl Supervisor {
                 return Ok(value);
             }
         }
-        let timeout = Duration::from_secs((run.deadline - unix_now()).clamp(1, 120) as u64);
-        let outcome = tokio::time::timeout(
-            timeout,
-            host::web_search::search(&call.arguments, timeout, &child, provider.as_ref()),
-        )
-        .await;
-        let value = match outcome {
-            Ok(value) => value?,
-            Err(_) => {
-                json!({"backend":service_key,"available":false,"retryable":false,"searchExecuted":false,
-                "error":{"message":"搜索请求超时，本次连接已取消"}})
+        let value = match host::web_search::prepare(
+            &call.arguments,
+            search_model.as_ref(),
+            provider.as_ref(),
+        ) {
+            Ok(request) => {
+                let timeout = Duration::from_secs((run.deadline - unix_now()).clamp(1, 120) as u64);
+                let result = self
+                    .send_search(run, &request, timeout, &child)
+                    .await
+                    .and_then(|raw| request.normalize(raw));
+                match result {
+                    Ok(value) => value,
+                    Err(Error::Cancelled) => return Err(Error::Cancelled),
+                    Err(error) => unavailable_search(&request.backend, true, &error),
+                }
             }
+            Err(error) => unavailable_search("modelSearch", false, &error),
         };
         if value["available"] == false && value["retryable"] == false {
             self.journal.emit(
@@ -184,6 +226,46 @@ impl Supervisor {
             .emit(run, "web.result", json!({"requestKey":key,"result":value}))?;
         Ok(value)
     }
+
+    async fn send_search(
+        &self,
+        run: &Run,
+        request: &host::web_search::SearchRequest,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<Value> {
+        let Some(model) = &request.model else {
+            return request.send(timeout, cancel).await;
+        };
+        let _guard = tokio::select! {
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            guard = self.model_gate.read() => guard,
+        };
+        self.journal.ensure_current_goal(run)?;
+        let (input, output) = request.estimated_tokens();
+        let id = self
+            .journal
+            .begin_model_request(run, "web.search", model, input, output)?;
+        let result = request
+            .send(
+                timeout.min(Duration::from_millis(model.options.timeout_ms)),
+                cancel,
+            )
+            .await;
+        let receipt = match &result {
+            Ok(raw) => Ok(request.model_receipt(raw, model.protocol)),
+            Err(Error::Cancelled) => Err(Error::Cancelled),
+            Err(_) => Err(Error::Tool("厂商搜索请求未取得响应。".into())),
+        };
+        self.journal
+            .finish_model_request(&id, model.protocol, &receipt)?;
+        result
+    }
+}
+
+fn unavailable_search(backend: &str, attempted: bool, error: &Error) -> Value {
+    json!({"backend":backend,"operation":"search","available":false,"retryable":false,
+        "searchExecuted":false,"attempted":attempted,"error":{"message":error.user_message()}})
 }
 
 #[cfg(test)]

@@ -81,6 +81,42 @@ fn read_small_json(path: &Path, limit: usize) -> Option<Value> {
     serde_json::from_str(&read_small_text(path, limit)?).ok()
 }
 
+fn script_source_matches(root: &Path, manifest: Option<&Value>, terms: &Value) -> Result<Value> {
+    let Some(terms) = terms.as_array() else {
+        return Ok(Value::Null);
+    };
+    let Some(entry) = manifest.and_then(|value| value["main"].as_str()) else {
+        return Ok(json!({"available":false,"reason":"本机脚本清单未声明入口"}));
+    };
+    let path = user_path(root, entry)?;
+    let Some(text) = read_small_text(&path, 512 * 1024) else {
+        return Ok(json!({"available":false,"path":entry,"reason":"入口不存在或超出本次检索范围"}));
+    };
+    let lines = text.lines().collect::<Vec<_>>();
+    let matches = terms
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|term| {
+            let needle = term.to_lowercase();
+            let matches = lines
+                .iter()
+                .enumerate()
+                .filter_map(|(index, line)| line.to_lowercase().contains(&needle).then_some(index))
+                .collect::<Vec<_>>();
+            let context = matches
+                .iter()
+                .take(3)
+                .flat_map(|index| index.saturating_sub(3)..(index + 5).min(lines.len()))
+                .collect::<std::collections::BTreeSet<_>>();
+            json!({"term":term,"matchCount":matches.len(),"matchesTruncated":matches.len() > 3,
+            "lines":context.into_iter().map(|index| json!({"line":index+1,
+                "text":lines[index].chars().take(500).collect::<String>(),
+                "truncated":lines[index].chars().count()>500})).collect::<Vec<_>>()})
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"available":true,"path":entry,"sha256":sha256(text.as_bytes()),"matches":matches}))
+}
+
 fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -379,7 +415,14 @@ impl BgiClient {
                 "当前桥不支持只读仓库查询，请重新连接更新后的桥".into(),
             ));
         }
-        let response = self.invoke(method_id, arguments)?;
+        let mut arguments = arguments.clone();
+        if method_id == "bgi.search_script_repository"
+            && contract["inputSchema"]["properties"]["refreshIfStale"].is_null()
+            && let Some(fields) = arguments.as_object_mut()
+        {
+            fields.remove("refreshIfStale");
+        }
+        let response = self.invoke(method_id, &arguments)?;
         response
             .get("result")
             .cloned()
@@ -513,7 +556,7 @@ pub fn register_tools(registry: &mut ToolRegistry, client: Arc<BgiClient>) -> Re
             let features = features.clone();
             Arc::new(move |a: &Value| features.read_page(a["id"].as_str().unwrap_or(""),a["memberOffset"].as_u64().unwrap_or(0) as usize,a["memberLimit"].as_u64().unwrap_or(8) as usize)) as BridgeToolFn
         }),
-        ("bgi.repo.search", "检索脚本仓库", "搜索中央仓库全部资源，默认 all；JS 参数用 js，采集/地图追踪必须用 pathing。地图追踪返回完整目标目录和作者包、requirements，不返回散落叶子供拼接。分类无命中不等于全仓库没有。用精确路径阅读、订阅并准备运行，不要扫描桥程序集。", json!({"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":200},"category":{"type":"string","enum":["all","js","pathing","combat","tcg"],"default":"all"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20,"default":8}},"required":["query"],"additionalProperties":false}), {
+        ("bgi.repo.search", "检索脚本仓库", "查中央仓库资源和精确路径。材料路线用 pathing，JS 脚本用 js。已知精确目标时用 refreshIfStale=true，让旧索引未命中后自动检查并重查；不更新订阅。先看 indexFreshness，再解释空结果。", json!({"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":200},"category":{"type":"string","enum":["all","js","pathing","combat","tcg"],"default":"all"},"refreshIfStale":{"type":"boolean","default":false},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20,"default":8}},"required":["query"],"additionalProperties":false}), {
             let client = client.clone();
             Arc::new(move |a: &Value| client.repository_read("bgi.search_script_repository", a)) as BridgeToolFn
         }),
@@ -521,7 +564,11 @@ pub fn register_tools(registry: &mut ToolRegistry, client: Arc<BgiClient>) -> Re
             let client = client.clone();
             Arc::new(move |a: &Value| client.repository_read("bgi.read_script_repository_file", a)) as BridgeToolFn
         }),
-        ("bgi.api.search", "检索运行中的 BetterGI 接口", "需要连接正在运行的 BetterGI，查找其当前可用的设置和操作。命中相关候选或必要准备步骤后，先用 bgi.api.describe 读取其契约和调用映射，再决定执行或补查。它不搜索配置组、路线、脚本等用户资源。group 必须来自目录实际返回的分组；用一个业务词查询，一次零结果后检查证据源。", json!({"type":"object","properties":{"query":{"type":"string","description":"一个核心业务词、动作词或精确 methodId；空字符串用于浏览分组"},"group":{"type":"string","description":"可选；使用目录实际返回的分组，例如 settings、command、scheduler、repository"},"offset":{"type":"integer","minimum":0,"description":"仅在响应给出 nextOffset 时继续"},"limit":{"type":"integer","minimum":1,"maximum":50,"default":8,"description":"候选数量；默认 8，只有响应给出 nextOffset 且确有必要时增加"}},"required":["query"],"additionalProperties":false}), {
+        ("bgi.js_api.search", "搜索本机 JS 引擎能力", "查这台 BetterGI 的 JavaScript 内置函数、参数、模型、图像能力与引擎注入对象。指导自己写脚本或核对新接口时先用此工具；用户安装的脚本内容才查资源文件。", json!({"type":"object","properties":{"query":{"type":"string","maxLength":200},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":60}},"required":["query"],"additionalProperties":false}),
+            Arc::new(move |_: &Value| Err(Error::Tool("此工具需要已连接的 BetterGI 宿主".into()))) as BridgeToolFn),
+        ("bgi.js_api.read", "读取本机 JS 函数签名", "按检索得到的标识、全局别名或完整类型名读取本机 JS 函数的重载、参数、缺省值和注入证据。函数定义足够回答时直接答复。", json!({"type":"object","properties":{"id":{"type":"string","minLength":1,"maxLength":256},"member":{"type":"string","minLength":1,"maxLength":256},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":60}},"required":["id"],"additionalProperties":false}),
+            Arc::new(move |_: &Value| Err(Error::Tool("此工具需要已连接的 BetterGI 宿主".into()))) as BridgeToolFn),
+        ("bgi.api.search", "检索运行中的 BetterGI 接口", "查询当前设置和操作。精确或唯一命中直接返回 resolvedContract，按其中 agentCall 调用；有多个候选时才对选中项用 bgi.api.describe。查询脚本、路线和配置组用资源工具。", json!({"type":"object","properties":{"query":{"type":"string","description":"一个核心业务词、动作词或精确 methodId；空字符串用于浏览分组"},"group":{"type":"string","description":"可选；使用目录实际返回的分组，例如 settings、command、scheduler、repository"},"offset":{"type":"integer","minimum":0,"description":"仅在响应给出 nextOffset 时继续"},"limit":{"type":"integer","minimum":1,"maximum":50,"default":8,"description":"候选数量；默认 8，只有响应给出 nextOffset 且确有必要时增加"}},"required":["query"],"additionalProperties":false}), {
             let client = client.clone();
             Arc::new(move |a: &Value| client.catalog_page_with_limit(a["query"].as_str().unwrap_or(""),a["group"].as_str(),a["offset"].as_u64().unwrap_or(0),a["limit"].as_u64().unwrap_or(8))) as BridgeToolFn
         }),
@@ -638,8 +685,11 @@ pub fn register_tools(registry: &mut ToolRegistry, client: Arc<BgiClient>) -> Re
         (
             "bgi.user.inspect_script",
             "读取脚本说明",
-            "一次读取一个已知 JS 脚本包的 manifest、README、settings 参数定义、目录条目和 settings 下的账户配置。folderName 必须来自配置组任务或 User/JsScript 目录；不要再分别 list/read 同一脚本。普通配置答复与提问按 settings 的 label、选项和说明解释当前值；name 是读写定位键，不是用户文案。",
-            json!({"type":"object","properties":{"folderName":{"type":"string","minLength":1,"description":"配置组 Javascript 任务中的精确 folderName"}},"required":["folderName"],"additionalProperties":false}),
+            "一次核对已安装 JS 的版本、说明和参数定义。只配参数时用 includeProfiles=false；若需解释脚本行为，把相关字段或函数一并放入 sourceTerms，从本机入口源码定位证据。",
+            json!({"type":"object","properties":{"folderName":{"type":"string","minLength":1,"description":"实际安装的精确 JS 目录名"},
+                "includeProfiles":{"type":"boolean","default":true},
+                "sourceTerms":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":120}}
+            },"required":["folderName"],"additionalProperties":false}),
             {
                 let client = client.clone();
                 Arc::new(move |a: &Value| {
@@ -661,7 +711,7 @@ pub fn register_tools(registry: &mut ToolRegistry, client: Arc<BgiClient>) -> Re
                         .and_then(|name| read_small_text(&path.join(name), 64 * 1024));
                     let profile_path = path.join("settings");
                     let mut profiles = Vec::new();
-                    if profile_path.is_dir() {
+                    if a["includeProfiles"] != false && profile_path.is_dir() {
                         for entry in fs::read_dir(&profile_path)
                             .map_err(|e| Error::Tool(format!("读取脚本账户配置失败：{e}")))?
                             .filter_map(|entry| entry.ok())
@@ -678,6 +728,7 @@ pub fn register_tools(registry: &mut ToolRegistry, client: Arc<BgiClient>) -> Re
                     let manifest = read_small_json(&path.join("manifest.json"), 64 * 1024);
                     let settings_name = manifest.as_ref().and_then(|value| value["settings_ui"].as_str().or_else(|| value["settingsUi"].as_str())).filter(|name| !name.is_empty());
                     let settings_path = settings_name.map(|name| user_path(&path, name)).transpose()?;
+                    let source = script_source_matches(&path, manifest.as_ref(), &a["sourceTerms"])?;
                     Ok(json!({
                         "folderName":folder,
                         "entries":entries,
@@ -686,6 +737,7 @@ pub fn register_tools(registry: &mut ToolRegistry, client: Arc<BgiClient>) -> Re
                         "settings":settings_path.as_ref().and_then(|path| read_small_json(path, 128 * 1024)),
                         "readme":readme,
                         "profiles":profiles,
+                        "source":source,
                     }))
                 }) as BridgeToolFn
             },
@@ -897,6 +949,8 @@ pub fn register_tools(registry: &mut ToolRegistry, client: Arc<BgiClient>) -> Re
             | "bgi.repo.search"
             | "bgi.repo.read"
             | "bgi.symbols.inspect"
+            | "bgi.js_api.search"
+            | "bgi.js_api.read"
             | "bgi.feature.search"
             | "bgi.feature.read"
             | "bgi.api.describe" => crate::extension::ToolExposure::Always,

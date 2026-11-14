@@ -1,80 +1,97 @@
-//! 把原神窗口拉到前台。桥的多数动作走截图 + 模拟输入，游戏在后台时输入
-//! 会被系统丢弃或被别的窗口吃掉，所以提交动作前必须保证游戏是前台窗口。
-//!
-//! 只用 Win32 的公开接口：直接 SetForegroundWindow 可能被系统拒绝（前台锁），
-//! 这里按惯例先发一个无害的按键再切，失败重试几次。
-
+//! 将已绑定的游戏窗口切到前台，确认其线程实际持有键盘焦点。
+use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 use windows_sys::Win32::{
     Foundation::HWND,
-    UI::Input::KeyboardAndMouse::{INPUT, INPUT_KEYBOARD, KEYBDINPUT, SendInput, VK_MENU},
-    UI::WindowsAndMessaging::{
-        GetForegroundWindow, IsIconic, IsWindow, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    UI::{
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+            SendInput, VK_MENU,
+        },
+        WindowsAndMessaging::{
+            GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
+            IsChild, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+        },
     },
 };
 
-/// 窗口是否已是前台。
 pub fn is_foreground(handle: isize) -> bool {
-    if handle == 0 {
+    let hwnd = handle as HWND;
+    if hwnd.is_null() || unsafe { GetForegroundWindow() } != hwnd {
         return false;
     }
-    unsafe { GetForegroundWindow() == handle as HWND }
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        GetGUIThreadInfo(0, &mut info) != 0
+            && info.hwndActive == hwnd
+            && (info.hwndFocus == hwnd || IsChild(hwnd, info.hwndFocus) != 0)
+            && GetForegroundWindow() == hwnd
+    }
 }
 
-/// 把游戏窗口拉到前台并等它真正成为前台。窗口最小化时先还原。
-/// 返回是否在时限内成功。
-pub fn focus_game_window(handle: isize, wait: std::time::Duration) -> bool {
-    if handle == 0 {
+pub async fn focus_game_window(handle: isize, wait: Duration, cancel: &CancellationToken) -> bool {
+    let mut process = 0;
+    let thread = unsafe { GetWindowThreadProcessId(handle as HWND, &mut process) };
+    if thread == 0 {
         return false;
     }
-    let hwnd = handle as HWND;
-    let started = std::time::Instant::now();
+    let started = Instant::now();
+    let mut restored = false;
+    let mut sent_alt = false;
     loop {
-        // windows-sys 的 BOOL 就是 i32，非零即真。
-        if unsafe { IsWindow(hwnd) } == 0 {
+        let hwnd = handle as HWND;
+        let mut current_process = 0;
+        if cancel.is_cancelled()
+            || unsafe { GetWindowThreadProcessId(hwnd, &mut current_process) } != thread
+            || current_process != process
+        {
             return false;
-        }
-        if unsafe { IsIconic(hwnd) } != 0 {
-            unsafe { ShowWindow(hwnd, SW_RESTORE) };
         }
         if is_foreground(handle) {
             return true;
         }
-        // 直接切前台常被前台锁拒绝；先往自己的消息队列里塞一次 Alt 按下再抬起，
-        // 让系统认为本进程刚收到输入，SetForegroundWindow 就会被放行。
-        unsafe {
-            let down = INPUT {
+        if !restored && unsafe { IsIconic(hwnd) } != 0 {
+            unsafe { ShowWindowAsync(hwnd, SW_RESTORE) };
+            restored = true;
+        }
+        unsafe { SetForegroundWindow(hwnd) };
+        if !sent_alt
+            && started.elapsed() >= Duration::from_millis(300)
+            && unsafe { GetForegroundWindow() } != hwnd
+            && unsafe { GetAsyncKeyState(VK_MENU as i32) } as u16 & 0x8000 == 0
+        {
+            sent_alt = true;
+            let event = |flags| INPUT {
                 r#type: INPUT_KEYBOARD,
-                Anonymous: windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT_0 {
+                Anonymous: INPUT_0 {
                     ki: KEYBDINPUT {
                         wVk: VK_MENU,
-                        wScan: 0,
-                        dwFlags: 0,
-                        time: 0,
-                        dwExtraInfo: 0,
+                        dwFlags: flags,
+                        ..Default::default()
                     },
                 },
             };
-            let up = INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VK_MENU,
-                        wScan: 0,
-                        dwFlags: 2, // KEYEVENTF_KEYUP
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            };
-            SendInput(2, [down, up].as_ptr(), size_of::<INPUT>() as i32);
-            SetForegroundWindow(hwnd);
+            let keys = [event(0), event(KEYEVENTF_KEYUP)];
+            unsafe {
+                if SendInput(2, keys.as_ptr(), size_of::<INPUT>() as i32) == 1 {
+                    SendInput(1, &keys[1], size_of::<INPUT>() as i32);
+                }
+                SetForegroundWindow(hwnd);
+            }
         }
         if is_foreground(handle) {
             return true;
         }
-        if started.elapsed() >= wait {
+        let remaining = wait.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
             return false;
         }
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        tokio::select! {
+            _ = cancel.cancelled() => return false,
+            _ = tokio::time::sleep(remaining.min(Duration::from_millis(100))) => {}
+        }
     }
 }

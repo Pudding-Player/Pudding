@@ -6,6 +6,7 @@ mod workspace_io;
 
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, OnceLock},
@@ -180,6 +181,55 @@ impl Workspace {
             "deleted": true,
             "directory": directory,
         }))
+    }
+
+    fn inspect_file(&self, arguments: &Value) -> Result<Value> {
+        let raw = arguments["path"].as_str().unwrap_or_default();
+        self.check_business_path(raw)?;
+        let path = workspace_io::resolve(&self.root, raw)?;
+        let meta = fs::metadata(&path)?;
+        if !meta.is_file() {
+            return Err(Error::Tool("需要一个文件路径。".into()));
+        }
+        let mut result = json!({"path":display_path(&self.root,&path),"absolutePath":path,"bytes":meta.len(),
+            "modifiedUnix":meta.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|time|time.as_secs())});
+        #[cfg(windows)]
+        if let Some(version) = file_version(&path) {
+            result["fileVersion"] = json!(version);
+        }
+        if arguments["sha256"] == true {
+            let mut file = fs::File::open(&path)?;
+            let mut digest = Sha256::new();
+            let mut buffer = [0; 65536];
+            let mut remaining = meta.len();
+            loop {
+                let wanted = remaining.min(buffer.len() as u64) as usize;
+                if wanted == 0 {
+                    break;
+                }
+                let count = file.read(&mut buffer[..wanted])?;
+                if count == 0 {
+                    break;
+                }
+                digest.update(&buffer[..count]);
+                remaining -= count as u64;
+            }
+            let observed = file.metadata()?;
+            if remaining != 0
+                || observed.modified()? != meta.modified()?
+                || observed.len() != meta.len()
+            {
+                return Err(Error::Stale("文件在读取时发生变化，请重新检查。".into()));
+            }
+            result["sha256"] = json!(format!("{:x}", digest.finalize()));
+        }
+        Ok(result)
+    }
+
+    fn read_json(&self, arguments: &Value) -> Result<Value> {
+        let raw = arguments["path"].as_str().unwrap_or_default();
+        self.check_business_path(raw)?;
+        workspace_io::read_json(&self.root, arguments)
     }
 
     fn shell_sync(&self, arguments: &Value) -> Result<Value> {
@@ -358,6 +408,30 @@ pub fn register_tools(registry: &mut ToolRegistry, workspace: Arc<Workspace>) ->
     let files = workspace.clone();
     registry.register(
         FunctionTool::new(
+            "workspace.read_json",
+            "查看本地 JSON 的指定字段，不安装解释器。JSON Pointer 如 /items/0；省略 paths 时列出对象键或数组长度。选中的大型节点也只返回结构，继续定位到子字段。",
+            json!({"type":"object","properties":{"path":{"type":"string","minLength":1},"paths":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string"}}},"required":["path"],"additionalProperties":false}),
+            "core:workspace",
+            move |arguments| files.read_json(arguments),
+        )
+        .with_label("读取 JSON 字段")
+        .with_execution(ToolExecution {search_hint: Some("查看本地 JSON 数据、配置、字段".into()),..read.clone()}),
+    )?;
+    let files = workspace.clone();
+    registry.register(
+        FunctionTool::new(
+            "workspace.inspect_file",
+            "查看文件大小、修改时间和可用的 Windows 文件版本，可选择计算 SHA-256。不运行文件。",
+            json!({"type":"object","properties":{"path":{"type":"string","minLength":1},"sha256":{"type":"boolean"}},"required":["path"],"additionalProperties":false}),
+            "core:workspace",
+            move |arguments| files.inspect_file(arguments),
+        )
+        .with_label("检查文件与校验值")
+        .with_execution(ToolExecution {search_hint: Some("文件大小、版本、校验、哈希".into()),..read.clone()}),
+    )?;
+    let files = workspace.clone();
+    registry.register(
+        FunctionTool::new(
             "workspace.list",
             "列出指定目录的文件和目录，可选递归与通配筛选。path 支持绝对路径或相对默认目录，空为默认根。",
             json!({"type":"object","properties":{
@@ -515,6 +589,7 @@ pub fn register_tools(registry: &mut ToolRegistry, workspace: Arc<Workspace>) ->
                     "userDirectory": user_directory(),
                     "executables": common_executables(),
                     "hostDirectories": files.host_directories(),
+                    "builtInTools": ["workspace.list","workspace.search","workspace.read","workspace.read_many","workspace.read_json","workspace.inspect_file"],
                 }))
             },
         )
@@ -629,6 +704,53 @@ fn user_directory() -> String {
         .or_else(|| std::env::var_os("HOME"))
         .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+#[cfg(windows)]
+fn file_version(path: &Path) -> Option<String> {
+    use std::{os::windows::ffi::OsStrExt, ptr};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
+    };
+    if !path
+        .extension()
+        .and_then(|part| part.to_str())
+        .is_some_and(|part| part.eq_ignore_ascii_case("exe") || part.eq_ignore_ascii_case("dll"))
+    {
+        return None;
+    }
+    let filename = path
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let mut unused = 0;
+    let size = unsafe { GetFileVersionInfoSizeW(filename.as_ptr(), &mut unused) };
+    if size == 0 || size > 4 * 1024 * 1024 {
+        return None;
+    }
+    let mut data = vec![0u32; (size as usize).div_ceil(4)];
+    let mut value = ptr::null_mut();
+    let mut length = 0;
+    let root = [b'\\' as u16, 0];
+    // Windows returns a pointer inside the caller-owned version buffer.
+    let valid = unsafe {
+        GetFileVersionInfoW(filename.as_ptr(), 0, size, data.as_mut_ptr().cast()) != 0
+            && VerQueryValueW(data.as_ptr().cast(), root.as_ptr(), &mut value, &mut length) != 0
+    };
+    if !valid || length < std::mem::size_of::<VS_FIXEDFILEINFO>() as u32 || value.is_null() {
+        return None;
+    }
+    let info = unsafe { value.cast::<VS_FIXEDFILEINFO>().read_unaligned() };
+    (info.dwSignature == 0xFEEF04BD).then(|| {
+        format!(
+            "{}.{}.{}.{}",
+            info.dwFileVersionMS >> 16,
+            info.dwFileVersionMS & 0xffff,
+            info.dwFileVersionLS >> 16,
+            info.dwFileVersionLS & 0xffff
+        )
+    })
 }
 
 fn common_executables() -> Value {

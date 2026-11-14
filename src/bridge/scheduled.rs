@@ -1,9 +1,20 @@
-//! 定时执行接纳固定配置组和经当前宿主只读校验的命令计划；不改写原快捷任务。
+//! 定时执行接纳具名任务和经当前宿主只读校验的命令计划；不改写原快捷任务。
 use crate::{
     Error, Result,
     runtime::operation::task::{FailurePolicy, TaskNode, ToolNode, WorkflowRevision},
 };
 use serde_json::{Value, json};
+
+fn require_named_one_dragon(method: &str) -> Result<()> {
+    if method.eq_ignore_ascii_case("cmd.one_dragon_flow.one_key_execute")
+        || method.eq_ignore_ascii_case("cmd.task_settings_page.sone_dragon_flow")
+    {
+        return Err(Error::Config(
+            "定时运行一条龙需要绑定明确的配置名。请用「运行一条龙」接口（bgi.run_one_dragon）重新封装，再保存定时任务。".into(),
+        ));
+    }
+    Ok(())
+}
 
 fn raw_command(node: &TaskNode) -> Option<&ToolNode> {
     match node {
@@ -79,6 +90,7 @@ fn legacy_command_plans(
                     ));
                 }
                 let method = call.arguments["methodId"].as_str().expect("固定命令");
+                require_named_one_dragon(method)?;
                 let contract = describe(method)?;
                 if contract["methodId"] != method || contract["callable"] != true {
                     return Err(Error::Config("旧入口的命令当前不可用".into()));
@@ -140,6 +152,13 @@ pub(crate) fn bind_command_plan(
 ) -> Result<()> {
     let mode =
         command_plan_mode(node).ok_or_else(|| Error::Config("不是受控原生命令计划".into()))?;
+    if let Some(steps) = node.arguments["arguments"]["steps"].as_array() {
+        for step in steps {
+            if let Some(method) = step["command"].as_str() {
+                require_named_one_dragon(method)?;
+            }
+        }
+    }
     let client = super::BgiClient::new(config);
     let contract = client.describe("bgi.validate_command_plan").map_err(|error|Error::Config(format!("当前连接未取得命令计划校验能力：{}。先核对桥的连接与能力；更新后需停用旧桥再连接，目录仍无新能力时再重启 BetterGI。当前任务尚未注册，不能据此断言目标不可实现。",error.user_message())))?;
     if contract["effect"] != "readOnly" || contract["callable"] != true {
@@ -186,20 +205,54 @@ fn pin_command_plan(node: &mut ToolNode, result: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn prepare(node: &mut ToolNode) -> Result<bool> {
+pub(crate) fn prepare(
+    node: &mut ToolNode,
+    bridge_config: impl FnOnce() -> Result<crate::config::BridgeConfig>,
+) -> Result<bool> {
     if node.tool.as_deref() != Some("bgi.api.invoke") {
         return Ok(false);
     }
+    let method = node.arguments["methodId"].as_str().unwrap_or_default();
+    require_named_one_dragon(method)?;
     if !matches!(
-        node.arguments["methodId"].as_str(),
-        Some("bgi.run_script_groups" | "bgi.run_script_group")
+        method,
+        "bgi.run_script_groups" | "bgi.run_script_group" | "bgi.run_one_dragon"
     ) {
         return Err(Error::Config("此入口使用原始界面调用，需要先封装为运行时解析目标的命令计划；当前绑定不适合定时，不代表目标不可实现。".into()));
     }
-    let arguments = node.arguments["arguments"]
-        .as_object_mut()
-        .ok_or_else(|| Error::Config("配置组任务缺少稳定参数".into()))?;
+    let mut arguments = node.arguments["arguments"]
+        .as_object()
+        .cloned()
+        .ok_or_else(|| Error::Config("BetterGI 任务缺少稳定参数".into()))?;
     arguments.insert("waitForCompletion".into(), true.into());
+    if method == "bgi.run_one_dragon" {
+        if !arguments
+            .get("configName")
+            .and_then(Value::as_str)
+            .is_some_and(|name| !name.trim().is_empty())
+        {
+            return Err(Error::Config("定时运行一条龙必须指定配置名".into()));
+        }
+        let contract = super::BgiClient::new(bridge_config()?).describe(method)?;
+        if contract["methodId"] != method
+            || contract["callable"] != true
+            || contract["effect"] != "gameWrite"
+            || contract["executionMode"] != "job"
+            || contract["inputSchema"]["properties"]["configName"]["type"] != "string"
+            || contract["inputSchema"]["properties"]["waitForCompletion"]["type"] != "boolean"
+            || !crate::extension::validate(
+                &Value::Object(arguments.clone()),
+                &contract["inputSchema"],
+                "$",
+            )
+            .is_empty()
+        {
+            return Err(Error::Config(
+                "当前 BetterGI 桥未提供可定时使用的具名一条龙接口".into(),
+            ));
+        }
+    }
+    node.arguments["arguments"] = Value::Object(arguments);
     Ok(true)
 }
 
@@ -340,9 +393,12 @@ mod tests {
     }
     #[test]
     fn raw_command_rejection_points_to_binding_repair_not_goal_impossibility() {
-        let error = prepare(&mut node("cmd.feed_window.get_live_redeem_codes"))
-            .unwrap_err()
-            .user_message();
+        let error = prepare(
+            &mut node("cmd.feed_window.get_live_redeem_codes"),
+            || unreachable!(),
+        )
+        .unwrap_err()
+        .user_message();
         assert!(error.contains("不代表目标不可实现"));
         assert!(error.contains("运行时解析目标"));
     }

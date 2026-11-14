@@ -170,6 +170,9 @@ pub struct Run {
     /// 接纳时固定的模型配置。
     #[serde(default)]
     pub model_id: Option<String>,
+    /// 当前模型响应的工具范围；回退模型无法扩大该轮可调用的能力。
+    #[serde(skip)]
+    pub(super) hide_web_search: bool,
     /// 本轮已经发现、允许直接调用的工具与桥接口，崩溃恢复后从这里还原。
     #[serde(default)]
     pub discovered: Vec<String>,

@@ -7,10 +7,20 @@ use std::net::IpAddr;
 use std::{collections::BTreeSet, net::SocketAddr, time::Duration};
 use tokio_util::sync::CancellationToken;
 
+pub(crate) const BLOCKED_SEARCH_DOMAIN: &str = "exa.ai";
+
+pub(crate) fn blocked_search_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    host == BLOCKED_SEARCH_DOMAIN || host.ends_with(".exa.ai")
+}
+
 pub(crate) fn public_url(text: &str) -> Result<url::Url> {
     let mut url = url::Url::parse(text)
         .map_err(|_| Error::Tool("需要完整的公开网页 HTTP(S) 地址。".into()))?;
     let host = url.host_str().unwrap_or("").trim_matches(['[', ']']);
+    if blocked_search_host(host) {
+        return Err(Error::Tool("该服务已被联网策略禁用。".into()));
+    }
     let private = host.is_empty()
         || !host.contains('.') && host.parse::<IpAddr>().is_err()
         || host == "localhost"

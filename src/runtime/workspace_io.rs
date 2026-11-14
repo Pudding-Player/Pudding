@@ -310,6 +310,64 @@ pub fn read(root: &Path, args: &Value) -> Result<Value> {
     )
 }
 
+pub fn read_json(root: &Path, args: &Value) -> Result<Value> {
+    let path = resolve(root, args["path"].as_str().unwrap_or_default())?;
+    let mut bytes = Vec::new();
+    fs::File::open(&path)?
+        .take(16 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err(tool_err("JSON 文件大于 16 MiB，请按范围查看原文。"));
+    }
+    let document: Value = serde_json::from_str(&decode_bytes(&bytes))?;
+    let paths = args["paths"].as_array();
+    let mut budget = 10_000usize;
+    let mut fields = Vec::new();
+    let pointers = paths.into_iter().flatten().filter_map(Value::as_str);
+    for pointer in pointers.chain(paths.is_none().then_some("")) {
+        if pointer.len() > 1024 {
+            return Err(tool_err("JSON Pointer 超出允许长度。"));
+        }
+        if !pointer.is_empty() && !pointer.starts_with('/') {
+            return Err(tool_err("JSON Pointer 必须为空或以 / 开头。"));
+        }
+        let Some(node) = document.pointer(pointer) else {
+            fields.push(json!({"pointer":pointer,"found":false}));
+            continue;
+        };
+        let mut field = json!({"pointer":pointer,"found":true});
+        if (paths.is_some() || !node.is_object() && !node.is_array())
+            && let size = node.to_string().len()
+            && size <= budget
+        {
+            budget -= size;
+            field["value"] = node.clone();
+        } else if let Some(object) = node.as_object() {
+            let keys = object
+                .keys()
+                .take(40)
+                .take_while(|key| {
+                    if key.len() + 4 > budget {
+                        return false;
+                    }
+                    budget -= key.len() + 4;
+                    true
+                })
+                .collect::<Vec<_>>();
+            field["propertyCount"] = json!(object.len());
+            field["keys"] = json!(keys);
+        } else if let Some(array) = node.as_array() {
+            field["length"] = json!(array.len());
+        } else {
+            field["valueOmitted"] = json!(true);
+        }
+        fields.push(field);
+    }
+    Ok(
+        json!({"path":path.to_string_lossy(),"sha256":format!("{:x}",Sha256::digest(&bytes)),"fields":fields}),
+    )
+}
+
 pub fn read_many(root: &Path, args: &Value) -> Result<Value> {
     let paths: Vec<String> = args
         .get("paths")

@@ -14,6 +14,9 @@ impl Supervisor {
         if let Some(token) = &config.bridge.token {
             secrets.push(token.clone());
         }
+        if let Some(search) = &config.runtime.web_search {
+            secrets.push(search.api_key.clone());
+        }
         for model in &config.models {
             for (key, value) in &model.headers {
                 let key = key.to_lowercase();

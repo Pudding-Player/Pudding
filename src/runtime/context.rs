@@ -591,6 +591,8 @@ fn reobtainable(name: &str) -> bool {
             | "workspace.list"
             | "workspace.read"
             | "workspace.read_many"
+            | "workspace.read_json"
+            | "workspace.inspect_file"
             | "workspace.search"
             | "workspace.environment"
     )
@@ -803,6 +805,14 @@ pub fn build(
             .map(|group| budget.message_cost(group))
             .sum::<usize>();
     let mut cleared_results = 0usize;
+    // 长窗口仍保持最近一批工具证据完整。更早的大型只读结果按原 callId 回读，
+    // 避免每次请求都重新携带整批源码、文档或目录。
+    let soft_limit = match budget {
+        ContextBudget::Chars(_) => budget.limit(),
+        ContextBudget::Tokens(_) | ContextBudget::TokensWithHints(_, _) => {
+            budget.limit().min(32_768)
+        }
+    };
 
     // 预算不够时仅清理可重新读取的旧工具结果正文；调用与结果的配对必须保留。
     let mut clearable: Vec<(usize, usize, String)> = Vec::new();
@@ -839,12 +849,16 @@ pub fn build(
         .rev()
         .take(KEEP_RECENT_RESULTS)
         .collect();
+    let latest_batch = recent.iter().map(|(gi, _)| *gi).max();
     for (gi, mi, cleared) in clearable
         .into_iter()
         .filter(|(gi, mi, _)| !recent.contains(&(*gi, *mi)))
     {
-        if total + budget.margin() <= budget.limit() {
+        if total + budget.margin() <= soft_limit {
             break;
+        }
+        if Some(gi) == latest_batch && total + budget.margin() <= budget.limit() {
+            continue;
         }
         let m = &mut groups[gi][mi];
         let freed = budget.text_cost(&m.content) - budget.text_cost(&cleared);

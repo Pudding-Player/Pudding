@@ -190,11 +190,11 @@ fn web_tools_are_deferred_low_priority_and_cannot_unlock_internal_mutations() {
             .any(|tool| tool.name.starts_with("web."))
     );
     let found = supervisor
-        .discover_tools(&json!({"query":"web.search"}), &mut exposed)
+        .discover_tools(&json!({"query":"web.search"}), &mut exposed, true)
         .unwrap();
     assert_eq!(found[0]["name"], "web.search");
     let mixed = supervisor
-        .discover_tools(&json!({"query":"web.search 网页搜索"}), &mut exposed)
+        .discover_tools(&json!({"query":"web.search 网页搜索"}), &mut exposed, true)
         .unwrap();
     assert_eq!(mixed[0]["name"], "web.search");
     let web = definitions.iter().find(|d| d.name == "web.search").unwrap();
@@ -205,7 +205,7 @@ fn web_tools_are_deferred_low_priority_and_cannot_unlock_internal_mutations() {
     assert_eq!(ranked[0].name, "local.search");
     assert_eq!(
         web.execution.model_usage,
-        crate::extension::ModelUsage::None
+        crate::extension::ModelUsage::Possible
     );
     assert_eq!(web.source, crate::extension::providers::WEB_TOOL_SOURCE);
     let mut call = context::message(Role::Assistant, "");

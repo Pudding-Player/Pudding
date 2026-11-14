@@ -264,33 +264,6 @@ impl McpClient {
         )
     }
 
-    /// 内置服务适配器只读取指定工具的当前参数契约，不向主模型暴露远端目录。
-    pub(crate) async fn tool_schema(&self, name: &str, cancel: CancellationToken) -> Result<Value> {
-        let mut cursor = None;
-        let mut seen = HashSet::new();
-        for _ in 0..100 {
-            let result = self
-                .request_async("tools/list", json!({"cursor":cursor}), cancel.clone())
-                .await?;
-            if let Some(tool) = result["tools"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|tool| tool["name"] == name)
-            {
-                return Ok(tool["inputSchema"].clone());
-            }
-            cursor = result["nextCursor"].as_str().map(str::to_owned);
-            if cursor.is_none() {
-                break;
-            }
-            if !seen.insert(cursor.clone()) {
-                return Err(Error::Tool("搜索服务的目录游标重复".into()));
-            }
-        }
-        Err(Error::Tool("搜索服务没有提供当前搜索工具".into()))
-    }
-
     async fn request_async(
         &self,
         method: &str,
@@ -336,9 +309,22 @@ fn request_error(error: rmcp::ServiceError) -> Error {
             "MCP 请求被拒绝：{}",
             error.message.chars().take(2000).collect::<String>()
         )),
-        rmcp::ServiceError::TransportClosed
-        | rmcp::ServiceError::TransportSend(_)
-        | rmcp::ServiceError::UnexpectedResponse => {
+        rmcp::ServiceError::TransportSend(transport) => {
+            use rmcp::transport::streamable_http_client::StreamableHttpError;
+            if let Some(StreamableHttpError::Client(error)) = transport
+                .error
+                .downcast_ref::<StreamableHttpError<reqwest::Error>>()
+            {
+                if let Some(status) = error.status() {
+                    return Error::Tool(format!("MCP 服务返回 HTTP {}", status.as_u16()));
+                }
+                if error.is_timeout() {
+                    return Error::Timeout("MCP 连接或响应超时".into());
+                }
+            }
+            Error::Http("MCP 连接异常，无法确认执行结果".into())
+        }
+        rmcp::ServiceError::TransportClosed | rmcp::ServiceError::UnexpectedResponse => {
             Error::Http("MCP 连接异常，无法确认执行结果".into())
         }
         _ => Error::Conflict("MCP 请求中断，执行结果仍需核对".into()),

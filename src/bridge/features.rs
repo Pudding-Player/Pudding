@@ -20,6 +20,7 @@ struct SearchDocument {
     id: HashSet<String>,
     title: HashSet<String>,
     all: HashSet<String>,
+    symbol: String,
 }
 
 impl FeatureIndex {
@@ -58,7 +59,7 @@ impl FeatureIndex {
                 let id = terms(item["id"].as_str().unwrap_or_default());
                 let title = terms(item["title"].as_str().unwrap_or_default());
                 let text = format!(
-                    "{} {} {} {}",
+                    "{} {} {} {} {}",
                     item["id"].as_str().unwrap_or_default(),
                     item["title"].as_str().unwrap_or_default(),
                     item["summary"].as_str().unwrap_or_default(),
@@ -68,12 +69,33 @@ impl FeatureIndex {
                         .flatten()
                         .filter_map(Value::as_str)
                         .collect::<Vec<_>>()
+                        .join(" "),
+                    item["declaration"]["parameters"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|parameter| [
+                            parameter["name"].as_str(),
+                            parameter["description"].as_str()
+                        ])
+                        .flatten()
+                        .collect::<Vec<_>>()
                         .join(" ")
                 );
                 SearchDocument {
                     id,
                     title,
                     all: terms(&text),
+                    symbol: item["id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .split('(')
+                        .next()
+                        .unwrap_or_default()
+                        .rsplit(['.', ':'])
+                        .next()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase(),
                 }
             })
             .collect::<Vec<_>>();
@@ -123,6 +145,64 @@ impl FeatureIndex {
 
     pub fn read(&self, id: &str) -> Result<Value> {
         self.read_page(id, 0, 8)
+    }
+
+    pub(crate) fn attach_script_parameter_docs(&self, result: &mut Value) {
+        let Some(owner) = result["clrType"].as_str() else {
+            return;
+        };
+        let Some(declared) = self
+            .declared_types
+            .get(owner)
+            .and_then(|definition| definition["members"].as_array())
+        else {
+            return;
+        };
+        let mut attached = false;
+        for member in result["members"].as_array_mut().into_iter().flatten() {
+            let mut candidates = declared.iter().filter(|item| {
+                item["name"] == member["name"]
+                    && item["kind"] == member["kind"]
+                    && item["parameters"]
+                        .as_array()
+                        .zip(member["parameters"].as_array())
+                        .is_some_and(|(source, live)| {
+                            source.len() == live.len()
+                                && source.iter().zip(live).all(|(a, b)| {
+                                    a["name"] == b["name"]
+                                        && a["optional"] == b["optional"]
+                                        && matching_parameter_type(
+                                            a["type"].as_str(),
+                                            b["type"].as_str(),
+                                        )
+                                })
+                        })
+            });
+            let Some(declaration) = candidates.next() else {
+                continue;
+            };
+            if candidates.next().is_some() {
+                continue;
+            }
+            for (live, source) in member["parameters"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .zip(declaration["parameters"].as_array().unwrap())
+            {
+                if let Some(description) = source["description"]
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                {
+                    live["description"] = json!(description);
+                    attached = true;
+                }
+            }
+        }
+        if attached {
+            result["parameterDocumentationSource"] =
+                json!({"kind":"sourceDeclaration","revision":self.revision});
+        }
     }
 
     pub fn read_page(&self, id: &str, member_offset: usize, member_limit: usize) -> Result<Value> {
@@ -336,6 +416,7 @@ impl FeatureIndex {
         }
         let needle = normalize(query);
         let tokens = terms(query);
+        let symbol = query.trim().to_ascii_lowercase();
         let mut matches = self
             .items
             .iter()
@@ -352,6 +433,8 @@ impl FeatureIndex {
                     20_000.0
                 } else if exact {
                     10_000.0
+                } else if !symbol.is_empty() && symbol == document.symbol {
+                    5_000.0
                 } else {
                     0.0
                 };
@@ -456,6 +539,24 @@ pub(crate) async fn inspect_live(
         "以逐项 contract 的参数、前置条件和核验范围为准；优先 direct，UI 只作末级回退。executable 不是已执行，也不是用户授权。"
     );
     Ok(card)
+}
+
+fn matching_parameter_type(source: Option<&str>, live: Option<&str>) -> bool {
+    let Some(source) = source else { return false };
+    let Some(live) = live else { return false };
+    if source == live {
+        return true;
+    }
+    matches!(
+        (source, live),
+        ("string" | "string?", "System.String")
+            | ("int", "System.Int32")
+            | ("bool", "System.Boolean")
+            | ("long", "System.Int64")
+            | ("float", "System.Single")
+            | ("double", "System.Double")
+            | ("decimal", "System.Decimal")
+    )
 }
 
 fn normalize(value: &str) -> String {

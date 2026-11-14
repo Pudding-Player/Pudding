@@ -44,6 +44,17 @@ pub enum ModelAuth {
     Bearer,
 }
 
+/// 私有网关明确声明支持的服务端搜索协议。省略时只识别厂商端点。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum NativeWebSearch {
+    Disabled,
+    OpenaiResponses,
+    OpenaiChat,
+    AnthropicMessages,
+    Gemini,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModelOptions {
@@ -65,6 +76,8 @@ pub struct ModelOptions {
     /// 不支持 `cache_control` 的 Claude 中转要关掉，否则请求返回 400。
     #[serde(default = "default_true")]
     pub prompt_cache: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_web_search: Option<NativeWebSearch>,
     /// 只兼容旧配置输入，不再参与联网路由或模型选择。
     #[serde(default, skip_serializing, rename = "webProvider")]
     pub legacy_web_provider: Option<serde_json::Value>,
@@ -86,6 +99,7 @@ impl Default for ModelOptions {
             thinking: None,
             context_window: default_context_window(),
             prompt_cache: true,
+            native_web_search: None,
             legacy_web_provider: None,
             legacy_web_model: None,
         }

@@ -9,7 +9,7 @@ use crate::{
 };
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::OnceLock, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 /// 每一次模型调用都从这里过，请求与结果的记录放在这一层。
@@ -190,10 +190,7 @@ async fn complete_inner(
     }
     // `timeoutMs` 限制连接建立与流式帧之间的静默时间；整轮时限由运行预算约束。
     let idle = Duration::from_millis(config.options.timeout_ms.max(1000));
-    let client = reqwest::Client::builder()
-        .connect_timeout(idle.min(Duration::from_secs(30)))
-        .read_timeout(idle)
-        .build()?;
+    let client = model_http_client(idle)?;
     let mut req = client.post(endpoint).json(&body);
     for (key, value) in model.headers() {
         req = req.header(key, value);
@@ -248,6 +245,13 @@ async fn complete_inner(
             break result?;
         };
         attempt += 1;
+        let delay =
+            if response.is_some_and(|response| response.headers().contains_key("retry-after")) {
+                delay
+            } else {
+                let fraction = uuid::Uuid::new_v4().as_bytes()[0] as f64 / 255.0;
+                delay.mul_f64(0.75 + fraction * 0.25)
+            };
         tokio::select! { _ = cancel.cancelled() => return Err(Error::Cancelled), _ = tokio::time::sleep(delay) => {} }
     };
     if !response.status().is_success() {
@@ -307,9 +311,21 @@ async fn complete_inner(
     let mut stream = response.bytes_stream();
     let mut pending = Vec::new();
     let mut decoder = Decoder::new(config.protocol);
-    loop {
-        let chunk = tokio::select! {_ = cancel.cancelled()=>return Err(Error::Cancelled),r=stream.next()=>r};
+    let content_idle = tokio::time::sleep(idle);
+    tokio::pin!(content_idle);
+    'frames: loop {
+        let chunk = tokio::select! {
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+            _ = &mut content_idle => {
+                if decoder.completed { break; }
+                return Err(Error::Timeout("模型连接仍在，但没有继续生成内容。".into()));
+            }
+            chunk = stream.next() => chunk,
+        };
         let Some(chunk) = chunk else { break };
+        if decoder.completed && chunk.as_ref().is_err_and(reqwest::Error::is_timeout) {
+            break;
+        }
         pending.extend_from_slice(&chunk.map_err(|error| {
             if error.is_timeout() {
                 Error::Timeout("模型响应流长时间未继续返回数据，本轮未完成".into())
@@ -331,12 +347,32 @@ async fn complete_inner(
             } else {
                 continue;
             };
+            if data == "[DONE]" && decoder.completed {
+                pending.clear();
+                break 'frames;
+            }
             if data.is_empty() || data == "[DONE]" {
                 continue;
             }
             let raw: Value = serde_json::from_str(data)?;
+            if advances_generation(config.protocol, &raw) {
+                content_idle
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + idle);
+            }
             if let Some(delta) = decoder.push(raw)? {
                 emit(&delta)?;
+            }
+            if decoder.completed
+                && matches!(
+                    config.protocol,
+                    ModelProtocol::AnthropicMessages
+                        | ModelProtocol::OpenaiResponses
+                        | ModelProtocol::OllamaChat
+                )
+            {
+                pending.clear();
+                break 'frames;
             }
         }
     }
@@ -350,6 +386,69 @@ async fn complete_inner(
         }
     }
     Ok(result)
+}
+
+fn model_http_client(idle: Duration) -> Result<reqwest::Client> {
+    use std::sync::Mutex;
+    static CLIENTS: OnceLock<Mutex<BTreeMap<Duration, reqwest::Client>>> = OnceLock::new();
+    let mut clients = CLIENTS
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+        .unwrap();
+    if let Some(client) = clients.get(&idle) {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
+        .connect_timeout(idle.min(Duration::from_secs(30)))
+        .read_timeout(idle)
+        .build()?;
+    // Keep the common configured timeouts pooled across turns without growing with edits.
+    if clients.len() < 16 {
+        clients.insert(idle, client.clone());
+    }
+    Ok(client)
+}
+
+fn advances_generation(protocol: ModelProtocol, frame: &Value) -> bool {
+    match protocol {
+        ModelProtocol::AnthropicMessages => matches!(
+            frame["type"].as_str(),
+            Some(
+                "content_block_start"
+                    | "content_block_delta"
+                    | "content_block_stop"
+                    | "message_delta"
+                    | "message_stop"
+            )
+        ),
+        ModelProtocol::OpenaiResponses => frame["type"].as_str().is_some_and(|kind| {
+            kind.ends_with(".delta")
+                || kind.starts_with("response.output_item.")
+                || matches!(kind, "response.completed" | "response.incomplete")
+        }),
+        ModelProtocol::OpenaiChat => frame["choices"].as_array().is_some_and(|choices| {
+            choices.iter().any(|choice| {
+                choice["finish_reason"].is_string()
+                    || ["content", "reasoning", "reasoning_content", "tool_calls"]
+                        .iter()
+                        .any(|field| !choice["delta"][field].is_null())
+            })
+        }),
+        ModelProtocol::Gemini => frame["candidates"].as_array().is_some_and(|candidates| {
+            candidates.iter().any(|candidate| {
+                candidate["finishReason"].is_string()
+                    || candidate["content"]["parts"]
+                        .as_array()
+                        .is_some_and(|parts| !parts.is_empty())
+            })
+        }),
+        ModelProtocol::OllamaChat => {
+            frame["done"] == true
+                || ["content", "thinking", "tool_calls"]
+                    .iter()
+                    .any(|field| !frame["message"][field].is_null())
+        }
+    }
 }
 
 fn retry_delay(

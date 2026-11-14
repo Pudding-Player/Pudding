@@ -627,8 +627,24 @@ impl MemoryStore {
     }
 
     pub fn finish_learning(&self, id: &str, success: bool, input: u64, output: u64) -> Result<()> {
-        self.connection.lock().unwrap().execute("UPDATE runtime_memory_learning SET status=?2,next_attempt=?3,input_tokens=input_tokens+?4,output_tokens=output_tokens+?5 WHERE run_id=?1",
+        let mut connection = self.connection.lock().unwrap();
+        let tx = connection.transaction()?;
+        tx.execute("UPDATE runtime_memory_learning SET status=?2,next_attempt=?3,input_tokens=input_tokens+?4,output_tokens=output_tokens+?5 WHERE run_id=?1",
             params![id,if success {"complete"} else {"failed"},super::types::unix_now(),input,output])?;
+        tx.execute("DELETE FROM runtime_memory_results WHERE run_id=?1", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn recover_background_learning(&self) -> Result<()> {
+        self.connection.lock().unwrap().execute_batch(
+            "UPDATE runtime_memory_learning
+             SET status=CASE WHEN EXISTS(SELECT 1 FROM runtime_memory_results WHERE run_id=runtime_memory_learning.run_id)
+                 OR NOT EXISTS(SELECT 1 FROM runtime_model_requests WHERE run_id=runtime_memory_learning.run_id AND purpose='memory')
+                 THEN 'pending' ELSE 'failed' END,
+                 attempts=MAX(attempts-1,0)
+             WHERE status='inflight' AND run_id NOT IN (SELECT run_id FROM runtime_summaries);",
+        )?;
         Ok(())
     }
 }
@@ -1388,7 +1404,10 @@ impl super::Supervisor {
                 .save_learning_result(id, epoch, &parsed, input, output)?;
             (epoch, parsed, input, output)
         };
-        if cancel.is_cancelled() || !self.memory_enabled() || self.journal.has_inputs(id)? {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if !self.memory_enabled() || self.journal.has_inputs(id)? {
             return Ok((0, input, output));
         }
         if parsed["goalRelevant"] == false {

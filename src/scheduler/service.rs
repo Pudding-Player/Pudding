@@ -126,7 +126,7 @@ impl Scheduler {
                 )?;
                 true
             } else {
-                crate::bridge::scheduled::prepare(node)?
+                crate::bridge::scheduled::prepare(node, || Ok(self.supervisor()?.bridge_config()))?
             };
             if !native
                 && (tool.execution.model_usage != ModelUsage::None

@@ -453,7 +453,7 @@ fn discovery_filters_sources_effects_and_batch_eligibility_before_ranking() {
         Arc::new(|_, _| Box::pin(async { unreachable!() })),
     );
     let mut exposed = HashSet::new();
-    let value=supervisor.discover_tools(&json!({"query":"search","sourcePrefix":"plugin:fixture","effect":"readOnly","searchOnly":true}),&mut exposed).unwrap();
+    let value=supervisor.discover_tools(&json!({"query":"search","sourcePrefix":"plugin:fixture","effect":"readOnly","searchOnly":true}),&mut exposed,false).unwrap();
     assert_eq!(value.as_array().unwrap().len(), 1);
     assert_eq!(value[0]["name"], "fixture.search");
     assert!(exposed.contains("fixture.search"));
@@ -461,13 +461,18 @@ fn discovery_filters_sources_effects_and_batch_eligibility_before_ranking() {
         .discover_tools(
             &json!({"query":"fixture.search","sourcePrefix":"fixture"}),
             &mut HashSet::new(),
+            false,
         )
         .unwrap_err();
     assert!(error.user_message().contains("plugin:fixture"));
     assert!(error.user_message().contains("不是业务能力未找到"));
     assert!(
         supervisor
-            .discover_tools(&json!({"query":"search","effect":"invalid"}), &mut exposed)
+            .discover_tools(
+                &json!({"query":"search","effect":"invalid"}),
+                &mut exposed,
+                false
+            )
             .is_err()
     );
 }

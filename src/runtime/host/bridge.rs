@@ -363,6 +363,10 @@ impl Bridge {
         let effect =
             serde_json::from_value::<crate::extension::ToolEffect>(descriptor["effect"].clone())
                 .unwrap_or(crate::extension::ToolEffect::Unknown);
+        let starts_execution = effect == crate::extension::ToolEffect::GameWrite
+            || descriptor["preparation"] == "ensureGameReady"
+            || matches!(id.as_str(), "bgi.start_game" | "bgi.ensure_game_ready");
+        journal.ensure_execution_scope(run, starts_execution)?;
         let current_permission = crate::runtime::operation::permissions::PermissionRequest {
             provider_id: "core:bgi",
             resource_ids: &[],
@@ -470,12 +474,28 @@ impl Bridge {
         if catalog.resolve(&binding.id, args)?.1 != resources {
             return Err(Error::Tool("资源绑定已变化".into()));
         }
+        journal.ensure_execution_scope(run, starts_execution)?;
         let mut snapshot = self.get("/bridge/v1/state", cancel).await?;
         // 通用前置就绪准备：只有契约声明 preparation=ensureGameReady 的已授权
         // 写动作才执行（只读不进入该通道，configurationWrite/hostCommand 不需要
         // 截图）。准备本身作为被记录的动作走原生 bgi.ensure_game_ready，完成后
         // 重取快照，原有的实例/就绪/前台核验链全部保留。
         let preparation = descriptor["preparation"].as_str();
+        let host_focus = info["features"].as_array().is_some_and(|features| {
+            features
+                .iter()
+                .any(|feature| feature == "gameForegroundFocus")
+        });
+        let focuses_at_dispatch = host_focus
+            && matches!(
+                id.as_str(),
+                "bgi.run_script_group" | "bgi.run_script_groups" | "bgi.run_one_dragon"
+            );
+        if id == "bgi.start_game" && !host_focus {
+            return Err(Error::NotSubmitted(
+                "当前 BetterGI 桥无法核验启动后的原神键盘焦点，请更新并重启 BetterGI。".into(),
+            ));
+        }
         match readiness_gate(
             descriptor["effect"].as_str(),
             preparation,
@@ -528,6 +548,12 @@ impl Bridge {
                         return Err(Error::Tool("等待游戏执行权超时（就绪准备）".into()));
                     }
                     tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                if let Err(error) = journal.ensure_execution_scope(run, true) {
+                    prep.outcome = "notSubmitted".into();
+                    journal.attempt(&prep)?;
+                    journal.release(&prep)?;
+                    return Err(error);
                 }
                 prep.request["requestId"] = json!(prep.id);
                 prep.request["execution"] = json!({
@@ -612,41 +638,6 @@ impl Bridge {
             descriptor["effect"].as_str(),
             Some("configurationWrite" | "hostCommand")
         );
-        // 需要画面的动作必须让游戏前台：后台时模拟输入会被系统丢弃。这里
-        // 阻塞几秒是可接受的——就绪检查本来就在提交路径上。
-        let needs_foreground = !matches!(
-            descriptor["effect"].as_str(),
-            Some("configurationWrite" | "hostCommand")
-        );
-        if needs_foreground {
-            let game = &snapshot["runtime"];
-            let handle = game["gameHandle"].as_i64().unwrap_or(0);
-            let active = game["windowActive"].as_bool().unwrap_or(false);
-            if !active && handle != 0 {
-                journal.emit(
-                    run,
-                    "game.focus",
-                    json!({"attemptId":call_id,"window":handle}),
-                )?;
-                let window = handle as isize;
-                let focused = tokio::task::spawn_blocking(move || {
-                    super::foreground::focus_game_window(window, Duration::from_secs(5))
-                })
-                .await
-                .unwrap_or(false);
-                if !focused {
-                    return Err(Error::Tool(
-                        "无法把原神切到前台（可能被系统前台锁拒绝）。请手动点击一次游戏窗口，再重试。"
-                            .into(),
-                    ));
-                }
-                // 前台刚切过去，重取一次快照让后续观测反映最新状态。
-                snapshot = self.get("/bridge/v1/state", cancel).await?;
-                if snapshot["instanceId"] != instance || !game_ready(&snapshot) {
-                    return Err(Error::Tool("游戏状态在前置后不再就绪".into()));
-                }
-            }
-        }
         request["preconditionSnapshot"] = snapshot["snapshotId"].clone();
         let mut a = journal.prepare(run, call_id, request, instance)?;
         while !journal.acquire(&a)? {
@@ -718,9 +709,46 @@ impl Bridge {
             if catalog.resolve(&binding.id, args)?.1 != resources {
                 return Err(Error::Tool("排队期间资源变化".into()));
             }
-            let fresh = self.get("/bridge/v1/state", cancel).await?;
+            let mut fresh = self.get("/bridge/v1/state", cancel).await?;
             if fresh["instanceId"] != instance || (requires_capture && !game_ready(&fresh)) {
                 return Err(Error::Tool("游戏状态不再满足前置条件".into()));
+            }
+            if requires_capture && !focuses_at_dispatch {
+                let handle = fresh["runtime"]["gameHandle"].as_i64().unwrap_or(0);
+                if fresh["runtime"]["keyboardFocused"] != true
+                    && !super::foreground::is_foreground(handle as isize)
+                {
+                    journal.ensure_execution_scope(run, true)?;
+                    journal.emit(
+                        run,
+                        "game.focus",
+                        json!({"attemptId":call_id,"window":handle}),
+                    )?;
+                    if !super::foreground::focus_game_window(
+                        handle as isize,
+                        Duration::from_secs(5),
+                        cancel,
+                    )
+                    .await
+                    {
+                        if cancel.is_cancelled() {
+                            return Err(Error::Cancelled);
+                        }
+                        return Err(Error::NotSubmitted(
+                            "原神窗口未取得前台键盘焦点，任务未运行。".into(),
+                        ));
+                    }
+                    fresh = self.get("/bridge/v1/state", cancel).await?;
+                    if fresh["instanceId"] != instance
+                        || !game_ready(&fresh)
+                        || fresh["runtime"]["gameHandle"] != handle
+                        || !super::foreground::is_foreground(handle as isize)
+                    {
+                        return Err(Error::NotSubmitted(
+                            "原神窗口或焦点在提交前发生变化，任务未运行。".into(),
+                        ));
+                    }
+                }
             }
             let stamp = fresh["observedAt"]
                 .as_str()
@@ -1395,7 +1423,7 @@ mod invoke_protocol_tests {
                 "observedAt": now_rfc3339(),
                 "runtime": {
                     "captureReady": capture, "inMainUi": capture,
-                    "windowActive": true, "gameHandle": 1
+                    "windowActive": true, "keyboardFocused": true, "gameHandle": 1
                 }
             })
         };

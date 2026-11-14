@@ -27,7 +27,7 @@ pub(super) fn properties() -> Value {
         "order":{"type":"string","enum":["parallel","sequential"]},
         "concurrency":{"type":"integer","minimum":1,"maximum":MAX_CONCURRENCY},
         "completion":{"type":"string","enum":["all","firstHit"]},
-        "timeoutMs":{"type":"integer","minimum":1000,"maximum":60000,"default":20000}
+        "timeoutMs":{"type":"integer","minimum":1000,"description":"可选的整批等待预算；省略时由各来源的时限和当前任务剩余时间决定。"}
     })
 }
 
@@ -45,10 +45,6 @@ struct Request {
 fn always() -> String {
     "always".into()
 }
-fn timeout_ms() -> u64 {
-    20_000
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Batch {
@@ -56,8 +52,7 @@ struct Batch {
     order: String,
     concurrency: usize,
     completion: String,
-    #[serde(default = "timeout_ms")]
-    timeout_ms: u64,
+    timeout_ms: Option<u64>,
 }
 
 impl Batch {
@@ -66,7 +61,7 @@ impl Batch {
             "required":["requests","order","concurrency","completion"],"additionalProperties":false});
         if !crate::extension::validate(value, &schema, "$").is_empty() {
             return Err(Error::Tool(
-                "检索批次参数不符合契约；最多8项、并发1–4、超时1–60秒。".into(),
+                "检索批次参数不符合契约；最多8项、并发1–4。".into(),
             ));
         }
         let batch: Self = serde_json::from_value(value.clone())?;
@@ -190,7 +185,12 @@ fn condition(when: &str, dependencies: &[&Value]) -> bool {
 }
 
 impl Supervisor {
-    pub(super) fn discover_tools(&self, a: &Value, exposed: &mut HashSet<String>) -> Result<Value> {
+    pub(super) fn discover_tools(
+        &self,
+        a: &Value,
+        exposed: &mut HashSet<String>,
+        web_search: bool,
+    ) -> Result<Value> {
         let schema = json!({"type":"object","properties":discovery_properties(),"required":["query"],"additionalProperties":false});
         if !crate::extension::validate(a, &schema, "$").is_empty() {
             return Err(Error::Tool("工具检索参数不符合契约。".into()));
@@ -201,6 +201,7 @@ impl Supervisor {
         }
         let mut candidates = self.definitions(exposed);
         candidates.extend(self.tools().definitions());
+        candidates.retain(|tool| web_search || tool.name != "web.search");
         candidates.sort_by(|left, right| left.name.cmp(&right.name));
         candidates.dedup_by(|left, right| left.name == right.name);
         if let Some(prefix) = a["sourcePrefix"].as_str()
@@ -252,10 +253,13 @@ impl Supervisor {
         Box::pin(async move {
             let mut definitions = self.tools().definitions();
             definitions.extend(self.definitions(exposed));
+            let config = self.config.read().unwrap().clone();
+            let web_search = self.run_web_search_available(run, &config);
+            definitions.retain(|tool| web_search || tool.name != "web.search");
             // 内核定义优先于插件注册表中的同名入口。
             definitions.reverse();
             let batch = Batch::parse(&call.arguments, &definitions)?;
-            let policy = self.config.read().unwrap().runtime.clone();
+            let policy = config.runtime;
             let mut results: Vec<Option<Value>> = vec![None; batch.requests.len()];
             let mut started = vec![false; batch.requests.len()];
             let indices = batch
@@ -266,12 +270,9 @@ impl Supervisor {
                 .collect::<HashMap<_, _>>();
             let token = cancel.child_token();
             let _cancel_on_drop = token.clone().drop_guard();
+            let remaining_ms = (run.deadline - unix_now()).max(0) as u64 * 1000;
             let deadline = tokio::time::Instant::now()
-                + Duration::from_millis(
-                    batch
-                        .timeout_ms
-                        .min((run.deadline - unix_now()).max(0) as u64 * 1000),
-                );
+                + Duration::from_millis(batch.timeout_ms.unwrap_or(remaining_ms).min(remaining_ms));
             type Job<'job> = BoxFuture<'job, (usize, Result<Value>, HashSet<String>)>;
             let mut active: FuturesUnordered<Job<'_>> = FuturesUnordered::new();
             let mut arrival_order = Vec::new();
@@ -323,19 +324,34 @@ impl Supervisor {
                     };
                     let token = token.clone();
                     let policy = &policy;
+                    let source_timeout = definitions
+                        .iter()
+                        .find(|tool| tool.name == request.tool)
+                        .map(|tool| tool.execution.timeout_ms.min(remaining_ms))
+                        .unwrap_or(remaining_ms);
                     active.push(Box::pin(async move {
+                        let request_token = token.child_token();
+                        let _cancel_request = request_token.clone().drop_guard();
                         let result = if child.name == "tools.search" {
-                            self.discover_tools(&child.arguments, &mut local_exposed)
+                            self.discover_tools(&child.arguments, &mut local_exposed, web_search)
                         } else {
-                            Box::pin(self.tool(
-                                &mut local_run,
-                                &child,
-                                bridge,
-                                policy,
-                                &token,
-                                &mut local_exposed,
-                            ))
+                            tokio::time::timeout(
+                                Duration::from_millis(source_timeout),
+                                Box::pin(self.tool(
+                                    &mut local_run,
+                                    &child,
+                                    bridge,
+                                    policy,
+                                    &request_token,
+                                    &mut local_exposed,
+                                )),
+                            )
                             .await
+                            .unwrap_or_else(|_| {
+                                Err(Error::Timeout(
+                                    "此检索来源没有在自身等待期限内响应。".into(),
+                                ))
+                            })
                         };
                         (i, result, local_exposed)
                     }));

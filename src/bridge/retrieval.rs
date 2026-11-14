@@ -8,7 +8,31 @@ pub async fn search_interface(
     bridge: &Bridge,
     cancel: &CancellationToken,
 ) -> Result<Value> {
-    bridge.get(&catalog_path(arguments), cancel).await
+    let mut response = bridge.get(&catalog_path(arguments), cancel).await?;
+    let query = arguments["query"].as_str().unwrap_or("").trim();
+    let method = response["items"].as_array().and_then(|items| {
+        items
+            .iter()
+            .find(|item| item["methodId"] == query)
+            .or_else(|| (response["total"] == 1).then(|| items.first()).flatten())
+            .and_then(|item| item["methodId"].as_str())
+    });
+    if let Some(method) = method {
+        match bridge.describe(method, cancel).await {
+            Ok(contract) => {
+                response["resolvedContract"] = serde_json::json!({
+                    "methodId":contract["methodId"],"effect":contract["effect"],
+                    "inputSchema":contract["inputSchema"],"agentCall":contract["agentCall"],
+                    "callable":contract["callable"],"unavailableReason":contract["unavailableReason"],
+                    "catalogVersion":contract["catalogVersion"],"preparation":contract["preparation"],
+                    "resultMeaning":contract["guide"]["resultMeaning"],
+                });
+            }
+            Err(crate::error::Error::Cancelled) => return Err(crate::error::Error::Cancelled),
+            Err(error) => response["contractError"] = serde_json::json!(error.user_message()),
+        }
+    }
+    Ok(response)
 }
 
 fn catalog_path(arguments: &Value) -> String {
