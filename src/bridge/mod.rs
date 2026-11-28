@@ -4,7 +4,7 @@ pub(crate) mod approval;
 pub mod control;
 pub mod features;
 pub(crate) mod guidance;
-mod host_close;
+pub(crate) mod host_close;
 pub mod mcp;
 pub(crate) mod origin;
 pub mod recovery;

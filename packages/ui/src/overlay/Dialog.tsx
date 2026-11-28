@@ -15,6 +15,8 @@ import { usePresence } from "../motion";
 export function Dialog({
   title,
   subtitle,
+  titleIcon,
+  description,
   open,
   onClose,
   children,
@@ -24,6 +26,8 @@ export function Dialog({
 }: {
   title: string;
   subtitle?: ReactNode;
+  titleIcon?: ReactNode;
+  description?: ReactNode;
   open: boolean;
   onClose(): void;
   children: ReactNode;
@@ -43,13 +47,36 @@ export function Dialog({
     scale: 0.985,
     duration: 320,
   });
-  const snapshot = useRef({ title, subtitle, children, footer });
+  const snapshot = useRef({
+    title,
+    subtitle,
+    titleIcon,
+    description,
+    children,
+    footer,
+  });
   useLayoutEffect(() => {
     if (open || !present)
-      snapshot.current = { title, subtitle, children, footer };
-  }, [open, present, title, subtitle, children, footer]);
+      snapshot.current = {
+        title,
+        subtitle,
+        titleIcon,
+        description,
+        children,
+        footer,
+      };
+  }, [
+    open,
+    present,
+    title,
+    subtitle,
+    titleIcon,
+    description,
+    children,
+    footer,
+  ]);
   const content = open
-    ? { title, subtitle, children, footer }
+    ? { title, subtitle, titleIcon, description, children, footer }
     : snapshot.current;
 
   useEffect(() => {
@@ -120,8 +147,12 @@ export function Dialog({
         aria-labelledby={titleId}
       >
         <header className="sd-dialog-head">
+          {content.titleIcon}
           <div>
             <h2 id={titleId}>{content.title}</h2>
+            {content.description && (
+              <p className="sd-dialog-description">{content.description}</p>
+            )}
             {content.subtitle ? (
               <p className="sd-dialog-path">{content.subtitle}</p>
             ) : null}

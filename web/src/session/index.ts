@@ -7,7 +7,9 @@ import type {
   MessageInfo,
   QuestionRequestInfo,
   RunApproval,
+  RunEvent,
   TaskInfo,
+  ToolActivity,
 } from "../ipc/types";
 
 /** 把任意抛出物变成给人看的一句话。 */
@@ -94,6 +96,7 @@ export interface Snapshot {
   task: TaskInfo | undefined;
   stream: string;
   contextActivities: ContextActivity[];
+  toolActivities: ReadonlyMap<string, ToolActivity>;
   question: string;
   /** 当前 open 的结构化问答请求；旧 question 字符串继续保留给旧消费者。 */
   questionRequests: QuestionRequestInfo[];
@@ -109,6 +112,7 @@ const empty: Snapshot = {
   task: undefined,
   stream: "",
   contextActivities: [],
+  toolActivities: new Map(),
   question: "",
   questionRequests: [],
   approval: undefined,
@@ -144,6 +148,7 @@ class Session {
   private shortcutProposals = new Map<string, ShortcutProposal>();
   private contextActivities = new Map<number, ContextActivity>();
   private contextActivityBoundary = 0;
+  private toolActivities = new Map<string, Map<string, ToolActivity>>();
   constructor(readonly id: string) {}
   subscribe = (listener: () => void) => {
     if (this.disposed) return () => {};
@@ -161,10 +166,14 @@ class Session {
   };
   read = () => this.snapshot;
   private publish(patch: Partial<Snapshot>) {
+    const task = this.currentTask();
     this.snapshot = {
       ...this.snapshot,
       ...patch,
-      contextUsage: latestContextUsage(this.runs.values(), this.currentTask()),
+      toolActivities: new Map(
+        task ? this.toolActivities.get(task.id) : undefined,
+      ),
+      contextUsage: latestContextUsage(this.runs.values(), task),
     };
     this.listeners.forEach((listener) => listener());
   }
@@ -199,6 +208,30 @@ class Session {
   }
   private acceptRunSnapshot(history: { runs?: TaskInfo[] }) {
     for (const run of history.runs ?? []) this.acceptRun(run);
+  }
+  private acceptToolActivity(event: RunEvent) {
+    const { data, runId, kind } = event;
+    if (!isRunning(this.runs.get(runId))) return;
+    if (kind === "tool.started") {
+      if (typeof data.id !== "string" || typeof data.name !== "string") return;
+      const tools = this.toolActivities.get(runId) ?? new Map();
+      tools.set(data.id, {
+        id: data.id,
+        name: data.name,
+        arguments: data.arguments,
+        state: "running",
+      });
+      this.toolActivities.set(runId, tools);
+    } else if (typeof data.callId === "string") {
+      const tools = this.toolActivities.get(runId);
+      const call = tools?.get(data.callId);
+      if (!call) return;
+      const result = data.result as { ok?: boolean } | undefined;
+      tools?.set(call.id, {
+        ...call,
+        state: result?.ok === false ? "failed" : "completed",
+      });
+    }
   }
   private currentTask() {
     const runs = [...this.runs.values()];
@@ -354,6 +387,7 @@ class Session {
     this.approvals.clear();
     this.plans.clear();
     this.contextActivities.clear();
+    this.toolActivities.clear();
     this.publish({ ...empty });
     this.listeners.clear();
     return wasSubscribed;
@@ -392,6 +426,7 @@ class Session {
             this.streams.clear();
             this.contextActivities.clear();
             this.contextActivityBoundary = 0;
+            this.toolActivities.clear();
             this.needsHistory = true;
             continue;
           }
@@ -481,6 +516,11 @@ class Session {
                   : {}),
               });
             }
+            if (
+              event.kind === "tool.started" ||
+              event.kind === "tool.completed"
+            )
+              this.acceptToolActivity(event);
             if (["input.received", "tool.completed"].includes(event.kind))
               refresh = true;
             if (
@@ -550,6 +590,10 @@ class Session {
             this.acceptQuestionRequests(history);
           }
           const task = this.currentTask();
+          for (const runId of this.toolActivities.keys()) {
+            if (runId !== task?.id && !isRunning(this.runs.get(runId)))
+              this.toolActivities.delete(runId);
+          }
           if (batch.events.length || history || this.snapshot.error)
             this.publish({
               ...(history ? { messages: history.messages } : {}),

@@ -10,23 +10,22 @@ import {
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Components } from "react-markdown";
-import {
-  AlertIcon,
-  CheckIcon,
-  CopyIcon,
-  HelpIcon,
-  HistoryIcon,
-} from "@pudding/ui/icons";
+import { AlertIcon, CheckIcon, CopyIcon, HistoryIcon } from "@pudding/ui/icons";
 import { DisclosureChevron } from "@pudding/ui/controls/DisclosureChevron";
-import type { ContextActivity, MessageInfo, TaskInfo } from "../../ipc/types";
+import type {
+  ContextActivity,
+  MessageInfo,
+  TaskInfo,
+  ToolActivity,
+} from "../../ipc/types";
 import "./Transcript.css";
 import { useT } from "../../i18n";
 import { usePresentedText } from "./usePresentedText";
-import { isRunning } from "../../session";
 import { prepareCjkStrong, remarkCjkStrong } from "./remarkCjkStrong";
 import { useCssPresence } from "@pudding/ui/motion";
 
 type Call = NonNullable<MessageInfo["toolCalls"]>[number];
+const emptyToolActivities: ReadonlyMap<string, ToolActivity> = new Map();
 interface Activity extends Call {
   result?: string;
   displayLabel?: string;
@@ -41,7 +40,6 @@ type Part =
       revealing?: boolean;
       boundary?: number;
     }
-  | { kind: "reasoning"; text: string }
   | { kind: "stream"; text: string; visibleText: string }
   | { kind: "activities"; activities: Activity[] }
   | { kind: "memory"; activities: Activity[] }
@@ -59,6 +57,10 @@ export interface Turn {
 
 /** 工具在界面上显示的名字。 */
 type ToolLabels = Record<string, string>;
+
+function isVisibleTool(name: string) {
+  return name !== "plan.update" && name !== "user.ask";
+}
 
 /** 参数里最能说明「动了哪个对象」的那个值。 */
 const subjectKeys = [
@@ -110,11 +112,6 @@ function bgiActivitySubject(call: Call) {
   });
 }
 
-function pushReasoning(turn: Turn, text: string) {
-  // 每条消息的思考放在该消息正文之前，保留跨消息的真实执行顺序。
-  turn.parts.push({ kind: "reasoning", text });
-}
-
 /** 把消息组装成对话轮次。 */
 export function buildTurns(
   messages: MessageInfo[],
@@ -158,12 +155,10 @@ export function buildTurns(
   };
   for (const [messageIndex, message] of messages.entries()) {
     if (message.role !== "user" && message.role !== "assistant") continue;
-    const calls = (message.toolCalls ?? []).filter(
-      (call) => !["plan.update", "user.ask"].includes(call.name),
+    const calls = (message.toolCalls ?? []).filter((call) =>
+      isVisibleTool(call.name),
     );
-    // 只有推理的轮次也保留。
-    const reasoning = message.reasoning?.text ?? "";
-    if (!message.content && !calls.length && !reasoning) continue;
+    if (!message.content && !calls.length) continue;
     let turn = turns.at(-1);
     if (
       !turn ||
@@ -183,7 +178,6 @@ export function buildTurns(
     }
     if (!turn.runId && message.runId) turn.runId = message.runId;
     if (message.createdAt) turn.lastAt = message.createdAt;
-    if (reasoning) pushReasoning(turn, reasoning);
     if (message.content)
       turn.parts.push({
         kind: "text",
@@ -301,7 +295,7 @@ export function stabilizeMarkdown(text: string) {
 }
 
 function outcome(activity: Activity) {
-  if (activity.result === undefined) return "running";
+  if (activity.result === undefined) return undefined;
   try {
     return JSON.parse(activity.result).ok === false ? "failed" : "done";
   } catch {
@@ -309,104 +303,59 @@ function outcome(activity: Activity) {
   }
 }
 
-function ActivityGroup({
+function ActivityDetails({
   activities,
   labels,
+  live,
   active,
   waiting,
 }: {
   activities: Activity[];
   labels: ToolLabels;
+  live: ReadonlyMap<string, ToolActivity> | undefined;
   active: boolean;
-  /** 运行停在等待用户（问答/审批）：pending 不画 spinner，改静态等待提示。 */
   waiting?: string | undefined;
 }) {
   const t = useT();
-  const [expanded, setExpanded] = useState(false);
-  const pending = activities.some(
-    (activity) => outcome(activity) === "running",
-  );
-  const running = active && pending;
-  // 等待用户时的 pending 工具：静态图标 + 等待文案，不再是执行中 spinner。
-  const waitingRun = running && waiting;
-  const failed = activities.some((activity) => outcome(activity) === "failed");
-  const label = [
-    ...new Set(
-      activities.map(
-        (activity) =>
-          activity.displayLabel ?? labels[activity.name] ?? activity.name,
-      ),
-    ),
-  ]
-    .slice(0, 3)
-    .join(" · ");
-  const subjects = [
-    ...new Set(
-      activities
-        .map(
-          (activity) =>
-            activity.displaySubject ?? subjectOf(activity.arguments),
-        )
-        .filter(Boolean),
-    ),
-  ];
-  const subject = subjects.length === 1 ? subjects[0] : "";
   return (
-    <section className="activity-group" data-expanded={expanded}>
-      <button
-        type="button"
-        className="activity-summary"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((open) => !open)}
-      >
-        {waitingRun ? (
-          <HelpIcon className="activity-icon" />
-        ) : running ? (
-          <span className="activity-spinner" />
-        ) : failed || pending ? (
-          <AlertIcon className="activity-icon" />
-        ) : (
-          <CheckIcon className="activity-icon" />
-        )}
-        <span className="activity-label">{label}</span>
-        {subject && <span className="activity-subject">{subject}</span>}
-        {(pending || failed) && (
-          <span className="activity-outcome">
-            {waitingRun
-              ? waiting
-              : running
-                ? t.chat.statusRunning
-                : pending
-                  ? "未收到结果"
-                  : t.transcript.callFailed}
-          </span>
-        )}
-        <DisclosureChevron expanded={expanded} className="activity-expand" />
-      </button>
-      <div
-        className="activity-disclosure-motion"
-        aria-hidden={!expanded}
-        inert={!expanded}
-      >
-        <div className="activity-disclosure-inner">
-          <div className="activity-detail">
-            {activities.map((activity) => (
-              <div className="activity-item" key={activity.id}>
-                <strong>{labels[activity.name] ?? activity.name}</strong>
-                <ActivityDetailDisclosure label={t.transcript.params}>
-                  {JSON.stringify(activity.arguments, null, 2)}
-                </ActivityDetailDisclosure>
-                {activity.result && (
-                  <ActivityDetailDisclosure label={t.transcript.returnData}>
-                    {activity.result}
-                  </ActivityDetailDisclosure>
-                )}
-              </div>
-            ))}
+    <>
+      {activities.map((activity) => {
+        const state = live?.get(activity.id)?.state;
+        const result = outcome(activity);
+        const label =
+          activity.displayLabel ?? labels[activity.name] ?? activity.name;
+        const subject = activity.displaySubject ?? bgiActivitySubject(activity);
+        const status =
+          result === "failed" || state === "failed"
+            ? t.transcript.callFailed
+            : result === "done" || state === "completed"
+              ? undefined
+              : !active
+                ? t.transcript.noToolResult
+                : state === "running"
+                  ? (waiting ?? t.chat.statusRunning)
+                  : t.transcript.toolPending;
+        return (
+          <div className="activity-item" key={activity.id}>
+            <p className="activity-item-heading">
+              <strong>{label}</strong>
+              {subject && <span>{subject}</span>}
+              {status && <span>{status}</span>}
+            </p>
+            {activity.arguments !== undefined && (
+              <ActivityDetailDisclosure label={t.transcript.params}>
+                {JSON.stringify(activity.arguments, null, 2)}
+              </ActivityDetailDisclosure>
+            )}
+            {activity.result && (
+              <ActivityDetailDisclosure label={t.transcript.returnData}>
+                {activity.result}
+              </ActivityDetailDisclosure>
+            )}
           </div>
-        </div>
-      </div>
-    </section>
+        );
+      })}
+    </>
   );
 }
 
@@ -466,63 +415,102 @@ function elapsedLabel(
       : t.transcript.turnElapsedM(minutes, seconds);
 }
 
-/** 总结开始后把过程说明与工具调用收进一行。 */
+/** 活动的摘要固定在一行。显式展开后，结束运行也继续保留阅读位置。 */
 function ProcessDisclosure({
   label,
-  elapsed,
   children,
-  visible = true,
-  collapseKey,
-  autoExpanded = false,
+  visible,
+  working,
+  hasDetails,
+  finished,
+  seconds,
 }: {
   label: string;
-  elapsed?: string | undefined;
   children: ReactNode;
-  visible?: boolean;
-  collapseKey?: number | undefined;
-  autoExpanded?: boolean;
+  visible: boolean;
+  working: boolean;
+  hasDetails: boolean;
+  finished: boolean;
+  seconds?: number | undefined;
 }) {
-  const [choice, setChoice] = useState<boolean | null>(null);
+  const [open, setOpen] = useState(false);
+  const [displayed, setDisplayed] = useState(label);
+  const displayedAt = useRef(0);
+  const shell = useRef<HTMLDivElement>(null);
   const motion = useRef<HTMLDivElement>(null);
-  const [version, setVersion] = useState(collapseKey);
-  if (version !== collapseKey) {
-    setVersion(collapseKey);
-    setChoice(null);
-  }
-  const expanded = autoExpanded || (version === collapseKey && Boolean(choice));
+  // 快速连续调用只展示最新摘要。终态或等待用户时立即切换。
+  useEffect(() => {
+    if (label === displayed) return;
+    const commit = () => {
+      displayedAt.current = performance.now();
+      setDisplayed(label);
+    };
+    const remaining = 1000 - (performance.now() - displayedAt.current);
+    if (!working || remaining <= 0) {
+      commit();
+      return;
+    }
+    const timer = window.setTimeout(commit, remaining);
+    return () => window.clearTimeout(timer);
+  }, [displayed, label, working]);
+  const expanded = open && hasDetails && visible;
+  const shown = useCssPresence(visible, shell);
   const present = useCssPresence(expanded, motion);
   return (
-    <section
+    <div
       className="process-disclosure"
-      hidden={!visible}
-      data-expanded={expanded && version === collapseKey}
+      hidden={!shown}
+      data-expanded={expanded}
+      data-visible={visible}
+      aria-hidden={!visible}
+      inert={!visible}
     >
-      <button
-        type="button"
-        className="process-disclosure-summary"
-        hidden={autoExpanded}
-        aria-expanded={expanded}
-        onClick={() => {
-          setChoice(!expanded);
-        }}
-      >
-        <span className="process-disclosure-label" role="status">
-          {label}
-        </span>
-        {elapsed && <time>{elapsed}</time>}
-        <DisclosureChevron expanded={expanded} className="process-caret" />
-      </button>
-      <div
-        className="activity-disclosure-motion"
-        ref={motion}
-        aria-hidden={!expanded}
-        inert={!expanded}
-      >
+      <div className="activity-disclosure-motion" ref={shell}>
         <div className="activity-disclosure-inner">
-          {expanded || present ? children : null}
+          <section
+            className="process-disclosure-body"
+            data-expanded={expanded}
+            data-finished={finished}
+          >
+            <button
+              type="button"
+              className="process-disclosure-summary"
+              aria-expanded={hasDetails ? expanded : undefined}
+              aria-disabled={!hasDetails}
+              tabIndex={hasDetails && visible ? 0 : -1}
+              onClick={hasDetails ? () => setOpen(!open) : undefined}
+            >
+              <span
+                className="process-disclosure-label"
+                data-working={working}
+                role="status"
+              >
+                {working ? displayed || label : label}
+              </span>
+              {seconds !== undefined && (
+                <time aria-hidden="true">{seconds}s</time>
+              )}
+              {hasDetails && (
+                <DisclosureChevron
+                  expanded={expanded}
+                  className="process-caret"
+                />
+              )}
+            </button>
+            <div
+              className="activity-disclosure-motion"
+              ref={motion}
+              aria-hidden={!expanded}
+              inert={!expanded}
+            >
+              <div className="activity-disclosure-inner">
+                {present && <div className="activity-detail">{children}</div>}
+              </div>
+            </div>
+          </section>
         </div>
       </div>
-    </section>
+    </div>
   );
 }
 
@@ -628,6 +616,25 @@ function formatMessageTime(value?: string) {
   return Number.isNaN(date.valueOf()) ? "" : messageTime.format(date);
 }
 
+function renderText(
+  part: Extract<Part, { kind: "text" | "stream" }>,
+  index: number,
+  answer = false,
+) {
+  const streaming = part.kind === "stream" || Boolean(part.revealing);
+  return (
+    <div
+      key={"text:" + index}
+      data-answer={answer ? "" : undefined}
+      className={
+        streaming ? "assistant-message is-streaming" : "assistant-message"
+      }
+    >
+      <MarkdownText text={part.visibleText} streaming={streaming} />
+    </div>
+  );
+}
+
 export const Transcript = memo(function Transcript({
   messages,
   stream,
@@ -639,6 +646,7 @@ export const Transcript = memo(function Transcript({
   running = Boolean(phase),
   waiting,
   contextActivities = [],
+  toolActivities = emptyToolActivities,
 }: {
   messages: MessageInfo[];
   stream: string;
@@ -651,6 +659,7 @@ export const Transcript = memo(function Transcript({
   /** 等待用户输入（问答/审批）的提示文案：active turn 不再画执行中 spinner。 */
   waiting?: string | undefined;
   contextActivities?: ContextActivity[];
+  toolActivities?: ReadonlyMap<string, ToolActivity>;
 }) {
   const t = useT();
   const presented = usePresentedText(messages, stream, currentTask?.id);
@@ -700,27 +709,63 @@ export const Transcript = memo(function Transcript({
           index === turns.length - 1 &&
           running &&
           (!currentTask || !turn.runId || currentTask.id === turn.runId);
-        const terminal = turn.parts.at(-1);
-        const compacting =
-          active &&
-          turn.parts.some(
-            (part) =>
-              part.kind === "context" && part.activity.state === "running",
-          );
-        // A persisted response can still be commentary in an active run.
-        // Only completion may replace its stable indicator and collapse the process.
-        const finalIndex =
-          terminal?.kind === "text" &&
-          !terminal.hasTools &&
-          !compacting &&
-          (!active || !task || !isRunning(task))
-            ? turn.parts.length - 1
-            : -1;
-        const answer = finalIndex >= 0 ? turn.parts[finalIndex] : undefined;
-        const process = turn.parts.filter(
-          (part, at) => at !== finalIndex && part.kind !== "reasoning",
+        const text = turn.parts.filter(
+          (part) => part.kind === "text" || part.kind === "stream",
         );
-        const hasProcess = process.length > 0;
+        const terminal = turn.parts.at(-1);
+        const answer =
+          terminal?.kind === "stream" ||
+          (terminal?.kind === "text" && !terminal.hasTools)
+            ? terminal
+            : undefined;
+        const process = turn.parts.filter(
+          (part) => part.kind !== "text" && part.kind !== "stream",
+        );
+        const live = active ? toolActivities : undefined;
+        const knownCalls = new Map(
+          process.flatMap((part) =>
+            part.kind === "activities"
+              ? part.activities.map((call) => [call.id, call] as const)
+              : [],
+          ),
+        );
+        const visibleCalls = [...(live?.values() ?? [])].filter(
+          (call) =>
+            isVisibleTool(call.name) && !call.name.startsWith("memory."),
+        );
+        const runningTool = visibleCalls.findLast(
+          (call) => call.state === "running",
+        );
+        const unrecorded = visibleCalls.filter(
+          (call) => !knownCalls.has(call.id),
+        );
+        const compacting = process.some(
+          (part) =>
+            part.kind === "context" && part.activity.state === "running",
+        );
+        const knownTool = runningTool && knownCalls.get(runningTool.id);
+        const label = runningTool
+          ? (knownTool?.displayLabel ??
+            toolLabels[runningTool.name] ??
+            runningTool.name)
+          : compacting
+            ? t.context.compacting
+            : (phase ?? t.transcript.thinkingRunning);
+        const subject =
+          runningTool &&
+          (knownTool?.displaySubject ?? bgiActivitySubject(runningTool));
+        const elapsed = isRunLast[index]
+          ? elapsedLabel(turn, task, t)
+          : undefined;
+        const hasDetails = process.length > 0 || unrecorded.length > 0;
+        const working =
+          active && !waiting && (!answer || Boolean(runningTool) || compacting);
+        const showActivity = hasDetails || (working && !answer);
+        const activityLabel = working
+          ? subject
+            ? label + " " + subject
+            : label
+          : (!active && elapsed) || t.transcript.process;
         const copy =
           turn.role === "assistant" && answer?.kind === "text"
             ? answer.text
@@ -738,109 +783,72 @@ export const Transcript = memo(function Transcript({
                   <MarkdownText text={copy} />
                 </div>
               ) : (
-                <>
-                  <div
-                    className="turn-status"
-                    role="status"
-                    hidden={
-                      !active ||
-                      compacting ||
-                      Boolean(answer) ||
-                      Boolean(waiting) ||
-                      ["awaitingUser", "awaitingApproval"].includes(
-                        task?.state ?? "",
-                      )
-                    }
-                  >
-                    <span className="activity-spinner" aria-hidden="true" />
-                    {/* phase 来自运行状态的真实阶段文案（正在检查运行条件/正在执行
-                        等）；没有阶段信息时才退回通用「思考中」。 */}
-                    <span>{phase ?? t.transcript.thinkingRunning}</span>
-                    <time aria-hidden="true">{seconds}s</time>
-                  </div>
+                [
+                  ...text
+                    .filter((part) => part !== answer)
+                    .map((part, at) => renderText(part, at)),
                   <ProcessDisclosure
-                    visible={hasProcess || (active && !answer)}
-                    collapseKey={finalIndex >= 0 ? finalIndex : undefined}
-                    autoExpanded={!answer}
-                    label={t.transcript.process}
-                    elapsed={
-                      active && !answer
-                        ? `${seconds}s`
-                        : !active && isRunLast[index]
-                          ? elapsedLabel(turn, task, t)
-                          : undefined
-                    }
+                    key="activity"
+                    visible={showActivity}
+                    hasDetails={hasDetails}
+                    working={working}
+                    finished={!active}
+                    label={activityLabel}
+                    seconds={working && seconds > 0 ? seconds : undefined}
                   >
-                    <div className="turn-process-content">
-                      {process.map((part, at) =>
-                        part.kind === "activities" ? (
-                          <ActivityGroup
-                            key={`tools:${at}`}
-                            activities={part.activities}
-                            labels={toolLabels}
-                            active={active}
-                            waiting={waiting}
-                          />
-                        ) : part.kind === "memory" ? (
-                          <div key="memory" className="memory-activity">
-                            <HistoryIcon className="activity-icon" />
-                            <span>{t.transcript.memoryActivity}</span>
-                          </div>
-                        ) : part.kind === "context" ? (
-                          <div
-                            className="context-activity"
-                            key={`context:${part.activity.id}`}
-                            data-state={part.activity.state}
-                          >
-                            {part.activity.state === "running" ? (
-                              <span
-                                className="activity-spinner"
-                                aria-hidden="true"
-                              />
-                            ) : part.activity.state === "completed" ? (
-                              <CheckIcon className="activity-icon" />
-                            ) : (
-                              <AlertIcon className="activity-icon" />
-                            )}
-                            <span>
-                              {part.activity.state === "running"
-                                ? t.context.compacting
-                                : part.activity.state === "completed"
-                                  ? t.context.compactedShort
-                                  : t.context.compactionFailed}
-                            </span>
-                          </div>
-                        ) : part.kind === "text" || part.kind === "stream" ? (
-                          <div
-                            key={`text:${at}`}
-                            className={`assistant-message${part.kind === "stream" || part.revealing ? " is-streaming" : ""}`}
-                          >
-                            <MarkdownText
-                              text={part.visibleText}
-                              streaming={
-                                part.kind === "stream" ||
-                                Boolean(part.revealing)
-                              }
+                    {process.map((part) =>
+                      part.kind === "activities" ? (
+                        <ActivityDetails
+                          key={part.activities[0]?.id}
+                          activities={part.activities}
+                          labels={toolLabels}
+                          live={live}
+                          active={active}
+                          waiting={waiting}
+                        />
+                      ) : part.kind === "memory" ? (
+                        <div key="memory" className="memory-activity">
+                          <HistoryIcon className="activity-icon" />
+                          <span>{t.transcript.memoryActivity}</span>
+                        </div>
+                      ) : (
+                        <div
+                          className="context-activity"
+                          key={"context:" + part.activity.id}
+                        >
+                          {part.activity.state === "running" ? (
+                            <span
+                              className="activity-spinner"
+                              aria-hidden="true"
                             />
-                          </div>
-                        ) : null,
-                      )}
-                    </div>
-                  </ProcessDisclosure>
-                  <div
-                    data-answer
-                    data-final={Boolean(answer) && hasProcess}
-                    hidden={!answer}
-                    className={`assistant-message${answer?.kind === "text" && answer.revealing ? " is-streaming" : ""}`}
-                  >
-                    {answer?.kind === "text" && (
-                      <MarkdownText
-                        text={answer.visibleText}
-                        streaming={Boolean(answer.revealing)}
+                          ) : part.activity.state === "completed" ? (
+                            <CheckIcon className="activity-icon" />
+                          ) : (
+                            <AlertIcon className="activity-icon" />
+                          )}
+                          {part.activity.state === "running"
+                            ? t.context.compacting
+                            : part.activity.state === "completed"
+                              ? t.context.compactedShort
+                              : t.context.compactionFailed}
+                        </div>
+                      ),
+                    )}
+                    {unrecorded.length > 0 && (
+                      <ActivityDetails
+                        key="live-tools"
+                        activities={unrecorded}
+                        labels={toolLabels}
+                        live={live}
+                        active={active}
+                        waiting={waiting}
                       />
                     )}
-                  </div>
-                </>
+                  </ProcessDisclosure>,
+                  ...(answer
+                    ? [renderText(answer, text.length - 1, true)]
+                    : []),
+                ]
               )}
             </div>
             {turn.role === "assistant" &&

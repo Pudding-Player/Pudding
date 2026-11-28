@@ -200,6 +200,7 @@ pub struct PluginStatus {
 #[derive(Default)]
 pub struct PluginManager {
     plugins: Vec<PluginStatus>,
+    connection_overrides: HashMap<String, PathBuf>,
     mcp_clients: Vec<std::sync::Arc<McpClient>>,
     mcp_servers: HashMap<String, crate::extension::mcp_server::RegistryServer>,
     adapters: Vec<std::sync::Arc<AdapterClient>>,
@@ -207,6 +208,9 @@ pub struct PluginManager {
 }
 
 impl PluginManager {
+    pub(crate) fn override_connection(&mut self, id: &str, directory: PathBuf) {
+        self.connection_overrides.insert(id.into(), directory);
+    }
     pub fn provide_mcp(&mut self, id: &str, server: crate::extension::mcp_server::RegistryServer) {
         self.mcp_servers.insert(id.into(), server);
     }
@@ -230,7 +234,7 @@ impl PluginManager {
                 if !entry.path().is_dir() {
                     continue;
                 }
-                let directory = entry.path();
+                let mut directory = entry.path();
                 if entry.file_name().to_string_lossy().starts_with('.') {
                     continue;
                 }
@@ -238,7 +242,7 @@ impl PluginManager {
                 if !path.exists() {
                     continue;
                 }
-                let manifest: PluginManifest = match fs::read_to_string(&path)
+                let mut manifest: PluginManifest = match fs::read_to_string(&path)
                     .map_err(Error::from)
                     .and_then(|text| serde_json::from_str(&text).map_err(Error::from))
                 {
@@ -252,6 +256,18 @@ impl PluginManager {
                         continue;
                     }
                 };
+                if let Some(replacement) = self.connection_overrides.get(&manifest.id)
+                    && let Ok(file) =
+                        fs::File::open(replacement.join(".pudding-plugin/plugin.json"))
+                    && let Ok(next) = serde_json::from_reader::<_, PluginManifest>(file)
+                    && next.id == manifest.id
+                    && next.schema_version == 1
+                    && semver::Version::parse(&next.version).ok()
+                        > semver::Version::parse(&manifest.version).ok()
+                {
+                    directory = replacement.clone();
+                    manifest = next;
+                }
                 if !providers::bridge_available(&manifest.id) {
                     continue;
                 }
@@ -471,6 +487,7 @@ impl PluginManager {
     pub fn list(&self) -> &[PluginStatus] {
         &self.plugins
     }
+
     pub fn public_list(&self) -> Value {
         serde_json::json!(self.plugins.iter().map(|p|serde_json::json!({"id":p.manifest.id,"name":p.manifest.name,"version":p.manifest.version,"description":p.manifest.description,"status":p.state.as_str(),"toolNames":p.manifest.http_tools.iter().map(|t|&t.name).collect::<Vec<_>>(),"adapterIds":p.manifest.adapters.iter().map(|a|&a.id).collect::<Vec<_>>()})).collect::<Vec<_>>())
     }

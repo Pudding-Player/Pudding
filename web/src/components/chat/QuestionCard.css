@@ -215,20 +215,10 @@
   background: color-mix(in srgb, var(--gold) 8%, transparent);
 }
 
-.pending-request-option input {
-  width: 16px;
-  height: 16px;
-  /* product.css 的 :where(input:not([type=checkbox])) 控件规则会给 radio
-     抬高 32px 行高并加边框/padding，这里必须一并复位。 */
-  min-height: 16px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: none;
+.pending-request-radio {
   align-self: start;
   /* 首行 line-height 20px 的行盒中心在 10px；radio 中心 8px，下移 2px 对齐。 */
   margin-top: 2px;
-  accent-color: var(--gold);
 }
 
 .pending-request-option-label {

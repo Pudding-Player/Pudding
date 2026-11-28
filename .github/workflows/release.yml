@@ -41,6 +41,8 @@ jobs:
       actions: read
     env:
       PUDDING_BRIDGE_READ_TOKEN: ${{ secrets.BRIDGE_READ_TOKEN }}
+      PUDDING_SUPPORT_CATALOG_URL: ${{ vars.PUDDING_SUPPORT_CATALOG_URL }}
+      PUDDING_SUPPORT_PUBLIC_KEY: ${{ vars.PUDDING_SUPPORT_PUBLIC_KEY }}
       TEMP: ${{ github.workspace }}\target\tmp
       TMP: ${{ github.workspace }}\target\tmp
       npm_config_cache: ${{ github.workspace }}\target\npm-cache

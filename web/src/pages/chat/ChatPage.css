@@ -58,7 +58,7 @@
   height: 16px;
 }
 
-.welcome-mascot {
+.welcome-mascot.app-brand-icon {
   width: clamp(220px, 34vh, 310px);
   height: clamp(220px, 34vh, 310px);
   object-fit: contain;
@@ -274,22 +274,6 @@
   min-width: 0;
 }
 
-.send-action {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  padding: 0;
-  background: var(--solid);
-  color: var(--inverse);
-  border: 0;
-}
-
-.send-action:disabled {
-  opacity: 0.22;
-}
-
 @media (max-width: 1000px) {
   .chat-welcome h2 {
     font-size: 25px;
@@ -328,7 +312,7 @@
     margin: 0 auto;
   }
 
-  .welcome-mascot {
+  .welcome-mascot.app-brand-icon {
     width: clamp(88px, 25vh, 132px);
     height: clamp(88px, 25vh, 132px);
   }
@@ -402,16 +386,4 @@
   background: var(--hover);
   color: var(--text);
   border-color: transparent;
-}
-
-.send-action[data-stopping="true"] {
-  cursor: wait;
-  opacity: 0.7;
-}
-
-.send-action .activity-spinner {
-  width: 14px;
-  height: 14px;
-  border-color: color-mix(in srgb, currentColor 28%, transparent);
-  border-top-color: currentColor;
 }

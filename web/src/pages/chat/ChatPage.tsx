@@ -1,4 +1,4 @@
-import { Button } from "@pudding/ui";
+import { Button, ComposerAction } from "@pudding/ui";
 import {
   useEffect,
   useId,
@@ -7,11 +7,11 @@ import {
   useRef,
   useState,
 } from "react";
-import mascot from "../../brand/mascot.webp";
 import "./ChatPage.css";
 import { Transcript } from "../../components/chat/Transcript";
 import { api } from "../../ipc/api";
 import {
+  BrandIcon,
   HelpIcon,
   SendIcon,
   SettingsIcon,
@@ -135,6 +135,7 @@ export function ChatPage({
     task,
     stream,
     contextActivities,
+    toolActivities,
     contextUsage,
     question,
     questionRequests,
@@ -523,13 +524,7 @@ export function ChatPage({
         <div ref={scroll} className="chat-scroll">
           {welcome ? (
             <div className="chat-welcome">
-              <img
-                className="welcome-mascot"
-                src={mascot}
-                alt={t.chat.mascotAlt}
-                draggable={false}
-                onDragStart={(event) => event.preventDefault()}
-              />
+              <BrandIcon className="welcome-mascot" />
               <h2>{t.chat.startNew}</h2>
               {!bootstrap.models.length &&
                 (onOpenModels ? (
@@ -578,6 +573,7 @@ export function ChatPage({
                   tasks={bootstrap.tasks}
                   currentTask={task}
                   contextActivities={contextActivities}
+                  toolActivities={toolActivities}
                 />
                 {plan && <RunPlanCard plan={plan} />}
                 {/* 取消与失败分别由对话记录标注。 */}
@@ -808,9 +804,7 @@ export function ChatPage({
               </div>
               {/* 运行中停止照常可用；写了新草稿就同时显示发送，发送即打断上一轮。 */}
               {busy && (
-                <button
-                  type="button"
-                  className="send-action"
+                <ComposerAction
                   aria-label={
                     interrupting
                       ? "正在停止"
@@ -851,12 +845,10 @@ export function ChatPage({
                   ) : (
                     <StopIcon className="button-icon" />
                   )}
-                </button>
+                </ComposerAction>
               )}
               {(!busy || prompt.trim()) && (
-                <button
-                  type="button"
-                  className="send-action"
+                <ComposerAction
                   aria-label={t.chat.send}
                   title={
                     !bootstrap.models.length
@@ -869,7 +861,7 @@ export function ChatPage({
                   onClick={() => void send()}
                 >
                   <SendIcon className="button-icon" />
-                </button>
+                </ComposerAction>
               )}
             </div>
           </div>

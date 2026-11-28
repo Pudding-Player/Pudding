@@ -1,9 +1,10 @@
-import type { CSSProperties, ReactNode } from "react";
+import { useId, type CSSProperties, type ReactNode } from "react";
 import type { LibraryRenderer, Props, RenderProps, Theme } from "loom-frame";
 import {
   Badge,
   Button,
   Checkbox,
+  ComposerAction,
   ComposerDeck,
   ComposerField,
   ConfirmDialog,
@@ -16,6 +17,8 @@ import {
   IconButton,
   InlineRename,
   MotionSwitch,
+  Radio,
+  RunningCountBadge,
   SearchField,
   Select,
   SettingRow,
@@ -29,6 +32,8 @@ import {
   type TaskActions,
   type TaskCardData,
 } from "@pudding/ui";
+import { CyclicNumberWheel } from "@pudding/ui/controls/CyclicNumberWheel";
+import { ContextMeter } from "../web/src/components/chat/ContextMeter";
 import * as Icons from "@pudding/ui/icons";
 import "@pudding/ui/styles.css";
 import "@pudding/ui/motion.css";
@@ -48,6 +53,33 @@ const buttonVariant = (value: string) =>
   value === "primary" || value === "runtime" || value === "subtle"
     ? value
     : "secondary";
+
+function RadioPreview({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: string;
+  disabled: boolean;
+  onChange(value: string): void;
+}) {
+  const group = useId();
+  return (
+    <div role="radiogroup" aria-label="选项" className="frame-radio-options">
+      {(["first", "second"] as const).map((option, index) => (
+        <label key={option}>
+          <Radio
+            name={group}
+            checked={value === option}
+            disabled={disabled}
+            onChange={() => onChange(option)}
+          />
+          {index === 0 ? "使用已有路线" : "创建新路线"}
+        </label>
+      ))}
+    </div>
+  );
+}
 
 function render({ entry, props: p, onPatch }: RenderProps): ReactNode {
   const id = entry.id.slice("pudding:".length);
@@ -102,6 +134,8 @@ function render({ entry, props: p, onPatch }: RenderProps): ReactNode {
       );
     case "badge":
       return <Badge active={checked(p, "active")}>{str(p, "children")}</Badge>;
+    case "running-count-badge":
+      return <RunningCountBadge>{Number(p.count) || 1}</RunningCountBadge>;
     case "switch":
       return (
         <Switch
@@ -118,6 +152,29 @@ function render({ entry, props: p, onPatch }: RenderProps): ReactNode {
           label={str(p, "label")}
           disabled={checked(p, "disabled")}
           onChange={change("checked")}
+        />
+      );
+    case "number-wheel": {
+      const count = Math.max(1, Math.min(60, Math.trunc(Number(p.count)) || 1));
+      const value = Math.max(
+        0,
+        Math.min(count - 1, Math.trunc(Number(p.value)) || 0),
+      );
+      return (
+        <CyclicNumberWheel
+          count={count}
+          value={value}
+          label={str(p, "label")}
+          onChange={(step) => onPatch("value", step)}
+        />
+      );
+    }
+    case "radio":
+      return (
+        <RadioPreview
+          value={str(p, "value")}
+          disabled={checked(p, "disabled")}
+          onChange={change("value")}
         />
       );
     case "text-field":
@@ -433,15 +490,36 @@ function render({ entry, props: p, onPatch }: RenderProps): ReactNode {
             >
               创建快捷任务
             </Button>
-            <Button
-              variant="primary"
+            <ComposerAction
+              aria-label="发送"
               disabled={!str(p, "value").trim()}
               onClick={() => onPatch("submitted", true)}
             >
-              发送
-            </Button>
+              <Icons.SendIcon className="button-icon" />
+            </ComposerAction>
           </div>
         </ComposerDeck>,
+      );
+    case "composer-action": {
+      const stop = p.variant === "stop";
+      const Icon = stop ? Icons.StopIcon : Icons.SendIcon;
+      return (
+        <ComposerAction
+          aria-label={stop ? "停止" : "发送"}
+          disabled={checked(p, "disabled")}
+          onClick={() => onPatch("clicks", Number(p.clicks ?? 0) + 1)}
+        >
+          <Icon className="button-icon" />
+        </ComposerAction>
+      );
+    }
+    case "context-meter":
+      return (
+        <ContextMeter
+          used={Number(p.used)}
+          window={Number(p.window)}
+          cacheHit={Number(p.cacheHit)}
+        />
       );
     case "motion-switch":
       return inside(

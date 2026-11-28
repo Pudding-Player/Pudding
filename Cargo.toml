@@ -10,7 +10,7 @@ default = ["desktop"]
 desktop = ["dep:tao", "dep:wry", "dep:rust-embed", "dep:mime_guess"]
 dev-ipc = ["dep:tiny_http"]
 # 安装器使用原生 Slint 界面，可在没有 WebView2 的电脑上运行。
-setup = ["dep:flate2", "dep:slint", "dep:slint-build", "dep:raw-window-handle", "dep:png"]
+setup = ["dep:slint", "dep:slint-build", "dep:raw-window-handle", "dep:png"]
 
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
@@ -41,7 +41,9 @@ wry = { version = "0.56.1", optional = true }
 rust-embed = { version = "8.12.0", optional = true }
 mime_guess = { version = "2.0.5", optional = true }
 # 安装程序读嵌入的载荷；默认后端是纯 Rust 的 miniz_oxide。
-flate2 = { version = "1.1", optional = true }
+flate2 = "1.1"
+ring = "0.17"
+tar = "0.4"
 slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "software-renderer-path", "compat-1-18", "raw-window-handle-06", "accessibility", "unstable-winit-030"], optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 png = { version = "0.17", optional = true }
@@ -66,6 +68,8 @@ windows-sys = { version = "0.61", features = [
   "Win32_Security_Cryptography_Catalog",
   "Win32_Security_Cryptography_Sip",
   "Win32_System_JobObjects",
+  "Win32_System_IO",
+  "Win32_System_SystemServices",
   "Win32_System_LibraryLoader",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",

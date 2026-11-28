@@ -22,7 +22,7 @@ export default {
       catalog: "./frame/catalog.ts",
       renderer: "./frame/renderer.tsx",
       packages: ["@pudding/ui"],
-      sourceRoots: ["packages/ui/src"],
+      sourceRoots: ["packages/ui/src", "web/src/components/chat"],
       styles: ["@pudding/ui/styles.css", "@pudding/ui/motion.css"],
       defaults: readDesign(
         readFileSync(

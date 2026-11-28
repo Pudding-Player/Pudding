@@ -305,12 +305,13 @@ a {
 
 .primary-action {
   background: var(--solid);
-  color: var(--inverse);
-  border-color: var(--solid);
+  color: var(--liquid-ink);
+  border-color: transparent;
+  border-radius: 999px;
 }
 
-.primary-action:hover {
-  opacity: 0.85;
+.primary-action > .liquid-fill {
+  inset: calc(-1 * var(--border-width, 1px));
 }
 
 .secondary-action:hover,

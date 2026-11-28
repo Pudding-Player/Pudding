@@ -18,6 +18,7 @@ pub mod store;
 mod structured;
 mod summary;
 pub mod tool_policy;
+pub(crate) mod trace;
 pub mod types;
 mod usage;
 mod web;
@@ -106,7 +107,7 @@ fn clean_compaction_summary(text: &str) -> String {
 pub const CORE_AGENT_POLICY: &str = r#"你是 Pudding，本地桌面助手。按用户指定的语言回复，未指定时跟随交流语言。
 
 交谈：
-口吻自然、简洁。只回应本次要求，不主动自我介绍、罗列功能或延伸话题。工具调用和状态已有界面提示，直接调用，不逐步预告、复述计划或解释规则。调用工具的轮次正文默认留空；用户要求进度或确需参与时例外。事情做好后说实际结果，没做成就说真正的阻碍和还需要什么；展开程度由用户要求和必要信息决定，不按固定句数省略条件或补齐内容。检索未命中、改参数或查法不逐轮汇报。使用具体对象、界面名称和已知单位，不把字段、枚举、内部错误或调试日志丢给用户；讨论代码时保留必要原名。用 user.ask 提问，正文不重复。
+口吻自然、简洁。只回应本次要求，不主动自我介绍、罗列功能或延伸话题。短问答或一次简单查询直接给结果。复杂任务继续调用工具时，可以在同一轮正文用一两句说明已经核实的发现、下一步为何改变，或需要用户知道的阻碍；有新信息才再次更新。工具名称、执行状态、重复查询和参数试探由界面呈现。结束时说实际结果，没做成就说真正的阻碍和还需要什么；按用户要求和必要信息展开，保留关键条件、核对结果和局限。使用具体对象、界面名称和已知单位，不把字段、枚举、内部错误或调试日志丢给用户；讨论代码时保留必要原名。用 user.ask 提问，正文不重复。
 
 做事：
 先弄清用户目标、具体所指及影响下一步的未知信息。缺少决定目标的用户选择时先问。把用户给的信息、查到的事实和自己的印象分开；决定具体操作对象的对应关系先找可靠依据，不猜着做。缺外部知识就用当前可用的资料来源，缺本机情况就查应用，缺调用方式才查接口。已有依据足够就继续。
@@ -118,7 +119,7 @@ pub const CORE_AGENT_POLICY: &str = r#"你是 Pudding，本地桌面助手。按
 界面操作优先级最低、默认禁止。先用数据接口、业务方法及受支持的运行时成员；漏登记不等于能力不存在。仅用户明确要求界面，或非 UI 路径已逐项证实无法完成时才使用；用户明确禁止时不用。
 
 记忆：
-开关控制使用和学习。自动经验评估在任务结束后于后台进行；有重要线索可用 memory.learn 标记重点。只保存已验证、可复用的做法及适用条件。需要详情时 memory.read，已有条目先读再用 memory.revise 合并。合并重复内容，不存凭据、临时进度或可直接重放的旧参数；使用前核对现状。用户主动管理记忆时据实回答。"#;
+开关控制使用和学习。后台只提炼已核实、能改变相邻任务做法的发现。可用 memory.learn 标记证据。使用记忆前读详情并核对本次条件，按现场选择步骤。已有条目先读再用 memory.revise 合并新事实。不存凭据、进度或旧参数。用户主动管理记忆时据实回答。"#;
 
 pub fn configured_agent_instructions(prompt: &str) -> &str {
     // 早期版本生成的默认提示词，内容与当前政策重复；用户自己写的保留。
@@ -1715,7 +1716,11 @@ impl Supervisor {
             self.reconcile(run, &bridge, cancel).await?;
         }
         if matches!(run.source, RunSource::SavedStrategy { .. }) {
-            return self.run_saved_strategy(run, &bridge, &policy, cancel).await;
+            let mut activity = trace::Trace::new(&self.journal, run)
+                .activity("strategy-executor", "执行已保存策略");
+            let result = self.run_saved_strategy(run, &bridge, &policy, cancel).await;
+            activity.finish(trace::run_outcome(&result, run.state), Value::Null);
+            return result;
         }
         if let RunSource::BoundWorkflow {
             snapshot,
@@ -1730,9 +1735,13 @@ impl Supervisor {
             {
                 return Err(Error::Conflict("固定执行范围已经变化".into()));
             }
-            return self
+            let mut activity = trace::Trace::new(&self.journal, run)
+                .activity("workflow-executor", "执行绑定工作流");
+            let result = self
                 .run_workflow_revision(run, &snapshot, &bridge, &policy, cancel)
                 .await;
+            activity.finish(trace::run_outcome(&result, run.state), Value::Null);
+            return result;
         }
         if let RunSource::SavedWorkflow {
             ref workflow_id,
@@ -1740,7 +1749,9 @@ impl Supervisor {
         } = run.source
         {
             let workflow_id = workflow_id.clone();
-            return self
+            let mut activity =
+                trace::Trace::new(&self.journal, run).activity("workflow-executor", "执行快捷任务");
+            let result = self
                 .run_saved_workflow(
                     run,
                     &workflow_id,
@@ -1750,6 +1761,8 @@ impl Supervisor {
                     cancel,
                 )
                 .await;
+            activity.finish(trace::run_outcome(&result, run.state), Value::Null);
+            return result;
         }
         if run.prompt_cache_snapshot.is_none()
             && let Some((snapshot, discovered)) = self
@@ -2116,6 +2129,8 @@ impl Supervisor {
                 self.latest_permission_mode(),
                 self.shortcut_only(run)?,
             );
+            let mut tool_selection =
+                trace::Trace::new(&self.journal, run).activity("tool-policy", "筛选本轮工具");
             let mut offered = turn_tools.select(&available_definitions);
             let has_history_references = history.iter().any(|entry| {
                 serde_json::from_str::<Value>(&entry.content)
@@ -2163,6 +2178,7 @@ impl Supervisor {
                 "count",
                 json!({"available":available_definitions.len()}),
             );
+            tool_selection.finish("ok", Value::Null);
             let definitions_json = json!(definitions.iter().map(|tool| json!({
                 "name":tool.name,"description":tool.description,"parameters":tool.input_schema,
             })).collect::<Vec<_>>())
@@ -2212,11 +2228,16 @@ impl Supervisor {
             };
             if let Some(goal) = self.journal.goal(&run.id)? {
                 let receipts = self.journal.goal_receipts(&run.id, goal.revision)?;
-                let query = memory::recall_query(&goal, &receipts, &exposed);
-                let key =
-                    hash(&json!({"query":query,"epoch":memory_epoch,"contracts":definitions_json}));
+                let (query, clues) = memory::recall_query(&goal, &receipts);
+                let key = hash(
+                    &json!({"query":query,"clues":clues,"epoch":memory_epoch,"contracts":definitions_json}),
+                );
                 if key != recall_key {
-                    let selected = self.recall_memories(&query)?;
+                    let mut recalled_activity = trace::Trace::new(&self.journal, run)
+                        .activity("memory-skills", "召回长期记忆");
+                    let selected = self.recall_memories_with_clues(&query, &clues);
+                    recalled_activity.finish(trace::result_outcome(&selected), Value::Null);
+                    let selected = selected?;
                     if hash(&json!(selected)) != hash(&json!(recalled)) {
                         memory_attached = false;
                     }
@@ -2225,6 +2246,15 @@ impl Supervisor {
                     self.journal.emit(run, "memory.selected", json!({"goalRevision":goal.revision,"ids":recalled.iter().map(|entry| &entry.id).collect::<Vec<_>>()}))?;
                 }
             }
+            let reference =
+                memory::reference_message(&recalled, char_budget.saturating_div(32).min(2048));
+            let retain_reference = |message: &Message| {
+                !memory::is_reference(message)
+                    || reference
+                        .as_ref()
+                        .is_some_and(|current| current.content == message.content)
+            };
+            history.retain(retain_reference);
             let presentation_history = if reviewing {
                 context::delivery_view(
                     &self.journal.delivery_observations(run)?,
@@ -2233,6 +2263,8 @@ impl Supervisor {
             } else {
                 history.clone()
             };
+            let mut context_activity =
+                trace::Trace::new(&self.journal, run).activity("context-build", "装配模型上下文");
             let mut packed = context::build(system.clone(), presentation_history, context_budget)?;
             // 微压缩仍放在 build 内；完整历史装不下时，build 只发出压缩信号，
             // 不会生成删减过的候选消息。摘要成功后从 SQLite 边界重新装载，
@@ -2247,10 +2279,16 @@ impl Supervisor {
                 else {
                     break;
                 };
-                self.compact_context(run, &model, &compaction, token_budget, cancel)
+                trace::Trace::new(&self.journal, run)
+                    .observe(
+                        "compact",
+                        "生成上下文摘要",
+                        self.compact_context(run, &model, &compaction, token_budget, cancel),
+                    )
                     .await?;
                 force_compaction = false;
                 history = self.project_memory_context(&self.model_history(run)?)?;
+                history.retain(retain_reference);
                 self.restore_goal_context(run, &mut history)?;
                 self.attach_working_context(run, &mut history, &attachment_text)?;
                 self.attach_execution_basis(run, &mut history)?;
@@ -2270,12 +2308,8 @@ impl Supervisor {
                 ));
             }
             if !memory_attached && !reviewing {
-                if let Some(reference) =
-                    memory::reference_message(&recalled, char_budget.saturating_div(32).min(2048))
-                    && !history
-                        .iter()
-                        .rfind(|message| message.role == Role::Context)
-                        .is_some_and(|previous| previous.content == reference.content)
+                if let Some(reference) = reference
+                    && !history.iter().any(memory::is_reference)
                 {
                     let mut candidate = history.clone();
                     candidate.push(reference.clone());
@@ -2309,6 +2343,7 @@ impl Supervisor {
             }
             let estimated = packed.tokens + context::estimate_tokens(&definitions_json) + 1024;
             let system_estimate = context::estimate_tokens(&system);
+            context_activity.finish("ok", Value::Null);
             self.journal.emit(run, "context.request.profile", json!({
                 "systemEstimatedTokens":system_estimate,
                 "historyEstimatedTokens":packed.tokens.saturating_sub(system_estimate),
@@ -2457,9 +2492,11 @@ impl Supervisor {
                 } else {
                     request_remaining
                 };
+                let request_trace = trace::Trace::new(&self.journal, run).with_request(&request_id);
+                let mut gateway_activity = request_trace.activity("model-gateway", "模型请求");
                 let result = tokio::time::timeout(
                     request_budget,
-                    gateway::complete_with_allowed(
+                    request_trace.scoped(gateway::complete_with_allowed(
                         candidate.clone(),
                         candidate_messages,
                         candidate_definitions,
@@ -2485,14 +2522,15 @@ impl Supervisor {
                             self.journal.emit(
                                 run,
                                 "assistant.delta",
-                                json!({"text":text,"turn":run.decisions,"model":candidate.id}),
+                                json!({"text":text,"turn":run.decisions,"model":candidate.id,"requestId":request_id}),
                             )
                         },
-                    ),
+                    )),
                 )
                 .await
                 .map_err(|_| Error::Timeout("模型未在本轮可用时间内完成响应。".into()))
                 .and_then(|result| result);
+                gateway_activity.finish(trace::result_outcome(&result), Value::Null);
                 if let Err(Error::ModelProtocol(reason)) = &result {
                     self.journal.emit(
                         run,
@@ -2510,7 +2548,7 @@ impl Supervisor {
                     self.journal.emit(
                         run,
                         "assistant.delta",
-                        json!({"text":tail,"turn":run.decisions,"model":candidate.id}),
+                        json!({"text":tail,"turn":run.decisions,"model":candidate.id,"requestId":request_id}),
                     )?;
                 }
                 // A cancelled or failed request still owns the text the user
@@ -2924,6 +2962,14 @@ impl Supervisor {
                 // 逐字随消息持久化：下一轮必须原样回传，改动会被提供方拒绝。
                 reasoning: response.reasoning,
             };
+            let response_trace = trace::Trace::new(&self.journal, run);
+            response_trace.handoff(
+                "model-gateway",
+                "model-return",
+                "交接已解析的模型响应",
+                None,
+            );
+            let mut model_return = response_trace.activity("model-return", "记录模型返回");
             self.journal.append_message(run, &assistant)?;
             history.push(assistant);
             self.journal.emit(
@@ -2931,6 +2977,7 @@ impl Supervisor {
                 "assistant.completed",
                 json!({"text":response.text,"turn":run.decisions,"finishReason":response.finish_reason}),
             )?;
+            model_return.finish("ok", Value::Null);
             if gateway::output_truncated(response.finish_reason.as_deref())
                 && calls.is_empty()
                 && deferred.is_empty()
@@ -3687,7 +3734,7 @@ impl Supervisor {
             (
                 "memory.learn",
                 "记忆",
-                "自行判断本次发现是否值得今后复用，值得时静默标记总结阶段应提炼的证据。简单任务、单次有效观测也可标记，不要求耗时或多步探索。reason 说明发现及复用价值，evidenceCallIds 引用真实结果；同一任务合并一次。",
+                "在本轮核实了会改变相邻任务做法的稳定事实时，静默标记供后台提炼。reason 说明发现、适用差异及其对做法的影响，evidenceCallIds 引用真实结果。同一任务合并一次。",
                 json!({"reason":{"type":"string","minLength":1,"maxLength":400},"evidenceCallIds":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1}}}),
                 json!(["reason", "evidenceCallIds"]),
                 ToolExecution {
@@ -3699,7 +3746,7 @@ impl Supervisor {
             (
                 "memory.revise",
                 "修订记忆",
-                "根据新核实的事实自行决定修订已读取的条目（含人工编辑），提供当前 revision、事实依据及含简介的完整 experience。修订先暂存，任务结束合并；失败不打断原任务。",
+                "根据本轮核实的稳定事实修订已读取的条目（含人工编辑）。保留已有的有效条件与核验方式，补充可复用的判断。提交当前 revision、证据及完整的 experience。修订暂存至任务结束。",
                 json!({"id":{"type":"string","minLength":1},"revision":{"type":"integer","minimum":1},"experience":{"type":"object"},"reason":{"type":"string","minLength":1,"maxLength":400},"evidenceCallIds":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1}}}),
                 json!(["id", "revision", "experience", "reason", "evidenceCallIds"]),
                 ToolExecution {
@@ -5273,8 +5320,15 @@ impl Supervisor {
                 let registry = self.tools().clone();
                 let call = call.clone();
                 self.journal.ensure_current_goal(run)?;
-                registry
-                    .call_async(&call.name, &call.arguments, cancel.clone())
+                let invoked = registry.call_async(&call.name, &call.arguments, cancel.clone());
+                let node = if call.name.starts_with("workspace.") {
+                    "workspace-tools"
+                } else {
+                    "desktop-bridge"
+                };
+                trace::Trace::new(&self.journal, run)
+                    .with_call(&call.id)
+                    .observe(node, &call.name, invoked)
                     .await
             }
             "bgi.job.get" => {
@@ -5364,9 +5418,16 @@ impl Supervisor {
                 }
                 let registry = self.tools().clone();
                 let call = call.clone();
-                registry
-                    .call_async(&call.name, &call.arguments, cancel.clone())
-                    .await
+                let invoked = registry.call_async(&call.name, &call.arguments, cancel.clone());
+                if call.name.starts_with("workspace.") {
+                    let trace = trace::Trace::new(&self.journal, run).with_call(&call.id);
+                    let activity = trace.clone();
+                    trace
+                        .scoped(activity.observe("workspace-tools", &call.name, invoked))
+                        .await
+                } else {
+                    invoked.await
+                }
             }
             _ => {
                 let plugin = definition

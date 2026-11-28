@@ -1,4 +1,5 @@
 import type { ButtonHTMLAttributes } from "react";
+import { LiquidFill } from "./LiquidFill";
 
 export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "runtime" | "subtle";
@@ -8,13 +9,19 @@ export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 export function Button({
   variant = "secondary",
   className,
+  children,
   ...props
 }: ButtonProps) {
+  const primary = variant === "primary";
   return (
     <button
       {...props}
       className={[`${variant}-action`, className].filter(Boolean).join(" ")}
-    />
+      data-liquid-control={primary ? "" : undefined}
+    >
+      {primary && <LiquidFill interactive={!props.disabled} />}
+      {children}
+    </button>
   );
 }
 

@@ -1,4 +1,4 @@
-import { Button } from "@pudding/ui";
+import { Button, Radio } from "@pudding/ui";
 import { useEffect, useRef, useState } from "react";
 import { CheckIcon, HelpIcon } from "@pudding/ui/icons";
 import { useCssPresence } from "@pudding/ui/motion";
@@ -282,8 +282,8 @@ function QuestionRequestCard({
                         className="pending-request-option"
                         data-checked={draft.picks[question.id] === optionIndex}
                       >
-                        <input
-                          type="radio"
+                        <Radio
+                          className="pending-request-radio"
                           name={`${storageKey}:${question.id}`}
                           disabled={sending}
                           checked={
@@ -339,14 +339,15 @@ function QuestionRequestCard({
                     {t.chat.nextQuestion}
                   </Button>
                 )}
-                <button
+                <Button
                   type="button"
-                  className="primary-action pending-request-submit"
+                  variant="primary"
+                  className="pending-request-submit"
                   disabled={!complete || sending}
                   onClick={() => void submit()}
                 >
                   {sending ? t.chat.sendingReply : t.chat.sendReply}
-                </button>
+                </Button>
               </footer>
             </section>
           )}
@@ -439,13 +440,14 @@ function ApprovalCard({
         >
           {t.chat.deny}
         </Button>
-        <button
-          className="primary-action pending-request-submit"
+        <Button
+          variant="primary"
+          className="pending-request-submit"
           disabled={confirming || expired}
           onClick={() => decide(true)}
         >
           {t.chat.allow}
-        </button>
+        </Button>
         {expired && <p className="muted">{t.chat.approvalExpired}</p>}
       </footer>
     </section>

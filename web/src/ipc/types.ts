@@ -39,6 +39,31 @@ export interface PluginInfo {
   host?: boolean;
   bundled?: boolean;
 }
+export interface SoftwarePreferences {
+  autoConnect: boolean;
+  launch: boolean;
+  reconnect: boolean;
+  closeLaunched: boolean;
+}
+export interface SoftwareSource {
+  id: string;
+  version: string;
+  publishedAt: string;
+  bytes: number;
+  installed: boolean;
+  current: boolean;
+  updateAvailable?: boolean;
+  download?: { state: "downloading" | "completed" | "cancelled" | "failed"; received: number } | null;
+}
+export interface SoftwareSupportStatus {
+  configured: boolean;
+  packages: SoftwareSource[];
+  connected: boolean;
+  hostVersion?: string | null;
+  preferences: SoftwarePreferences;
+  connectionUpdate?: { version: string; bytes: number } | null;
+  connectionPending?: boolean;
+}
 export interface ConversationInfo {
   id: string;
   title: string;
@@ -106,6 +131,14 @@ export interface MessageInfo {
 export interface ContextActivity {
   id: number;
   runId: string;
+  state: "running" | "completed" | "failed";
+}
+
+/** Actual tool execution, delivered independently of the assistant's message. */
+export interface ToolActivity {
+  id: string;
+  name: string;
+  arguments: unknown;
   state: "running" | "completed" | "failed";
 }
 

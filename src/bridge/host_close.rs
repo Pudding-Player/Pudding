@@ -5,6 +5,57 @@ use serde_json::Value;
 #[cfg(windows)]
 use serde_json::json;
 
+/// Keep the original process handle so a later PID reuse cannot close another process.
+#[cfg(windows)]
+pub(crate) struct LaunchedHost {
+    pid: u32,
+    handle: isize,
+}
+
+#[cfg(windows)]
+impl LaunchedHost {
+    pub(crate) fn capture(pid: u32) -> Option<Self> {
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        (!handle.is_null()).then_some(Self {
+            pid,
+            handle: handle as isize,
+        })
+    }
+
+    pub(crate) fn request_close(&self) {
+        use windows_sys::Win32::Foundation::{HWND, LPARAM, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+        };
+        unsafe extern "system" fn request(window: HWND, target: LPARAM) -> i32 {
+            let mut pid = 0;
+            unsafe {
+                GetWindowThreadProcessId(window, &mut pid);
+                if pid == target as u32 {
+                    PostMessageW(window, WM_CLOSE, 0, 0);
+                }
+            }
+            1
+        }
+        unsafe {
+            if WaitForSingleObject(self.handle as _, 0) == WAIT_TIMEOUT {
+                EnumWindows(Some(request), self.pid as LPARAM);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for LaunchedHost {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.handle as _);
+        }
+    }
+}
+
 #[cfg(windows)]
 pub fn close(client: &BgiClient) -> Result<Value> {
     use windows_sys::Win32::{

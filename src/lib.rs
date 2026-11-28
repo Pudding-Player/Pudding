@@ -10,6 +10,7 @@ pub mod model;
 pub mod runtime;
 pub mod scheduler;
 pub mod setup;
+mod software_support;
 pub mod webview_runtime;
 
 pub use config::{AppConfig, ModelConfig, ModelProtocol};

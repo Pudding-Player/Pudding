@@ -1,3 +1,4 @@
+import { LiquidFill } from "../LiquidFill";
 import "./Switch.css";
 
 export interface SwitchProps {
@@ -29,7 +30,10 @@ export function Switch({
       aria-checked={checked}
       aria-disabled={disabled || undefined}
       disabled={disabled}
+      data-liquid-control=""
       onClick={() => onChange(!checked)}
-    />
+    >
+      <LiquidFill interactive={checked && !disabled} />
+    </button>
   );
 }

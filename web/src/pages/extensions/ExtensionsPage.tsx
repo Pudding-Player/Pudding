@@ -14,6 +14,12 @@ import { SlidingTabs } from "@pudding/ui/controls/SlidingTabs";
 import { providerOfTool } from "../../ipc/providers";
 import { useT } from "../../i18n";
 import { skillLabel } from "../../components/chat/SkillMenu";
+import {
+  isSoftware,
+  software,
+  SoftwareSupportDialog,
+  type SoftwareId,
+} from "./SoftwareSupportDialog";
 export function ExtensionsPage({
   bootstrap,
   reload,
@@ -36,6 +42,7 @@ export function ExtensionsPage({
   };
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState("");
+  const [softwareApp, setSoftwareApp] = useState<SoftwareId>();
   const [install, setInstall] = useState(false);
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
@@ -82,8 +89,12 @@ export function ExtensionsPage({
         }))
       : bootstrap.plugins.map((plugin) => ({
           id: plugin.manifest.id,
-          name: plugin.manifest.name,
-          description: plugin.manifest.description ?? "",
+          name: isSoftware(plugin.manifest.id)
+            ? software[plugin.manifest.id].name
+            : plugin.manifest.name,
+          description: isSoftware(plugin.manifest.id)
+            ? software[plugin.manifest.id].description
+            : (plugin.manifest.description ?? ""),
           enabled: plugin.configuredEnabled ?? plugin.status === "enabled",
           available: plugin.status === "enabled",
           unavailableReason: plugin.error ?? "",
@@ -214,6 +225,17 @@ export function ExtensionsPage({
                 name={item.name}
                 meta={item.meta}
                 description={item.description}
+                icon={
+                  currentTab === "plugins" && isSoftware(item.id) ? (
+                    <img
+                      className="software-icon"
+                      src={software[item.id].icon}
+                      alt=""
+                    />
+                  ) : (
+                    <PluginIcon />
+                  )
+                }
                 error={item.error ? t.extensions.loadFailed : ""}
                 flag={
                   item.enabled && !item.available && item.unavailableReason
@@ -225,6 +247,10 @@ export function ExtensionsPage({
                 }
                 disabled={toggling.has(`${currentTab}:${item.id}`)}
                 onOpen={() => {
+                  if (currentTab === "plugins" && isSoftware(item.id)) {
+                    setSoftwareApp(item.id);
+                    return;
+                  }
                   setSelected(item.id);
                   setInstall(false);
                   setError("");
@@ -249,6 +275,17 @@ export function ExtensionsPage({
           ></EmptyState>
         )}
       </MotionSwitch>
+      {softwareApp && (
+        <SoftwareSupportDialog
+          key={softwareApp}
+          app={softwareApp}
+          enabled={
+            items.find((item) => item.id === softwareApp)?.enabled ?? false
+          }
+          onClose={() => setSoftwareApp(undefined)}
+          onRefresh={reload}
+        />
+      )}
       <Dialog
         open={open}
         compact

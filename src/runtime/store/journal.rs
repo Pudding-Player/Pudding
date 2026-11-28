@@ -961,6 +961,7 @@ impl Journal {
         if let Some(fields) = data.as_object_mut() {
             fields.insert("goalRevision".into(), json!(revision));
             fields.insert("contractVersion".into(), json!(1));
+            fields.entry("recordedAt").or_insert_with(|| json!(now()));
         }
         db.execute(
             "INSERT INTO runtime_events(conversation_id,run_id,kind,data) VALUES(?1,?2,?3,?4)",

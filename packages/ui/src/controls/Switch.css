@@ -32,6 +32,15 @@
   background: var(--solid);
 }
 
+.switch > .liquid-fill {
+  opacity: 0;
+  transition: opacity var(--motion-base, 240ms) var(--ease-enter, ease);
+}
+
+.switch.on > .liquid-fill {
+  opacity: 1;
+}
+
 .switch.on::after {
   background: var(--inverse);
   transform: translateX(14px);

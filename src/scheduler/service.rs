@@ -611,12 +611,16 @@ impl Scheduler {
         } else {
             Supervisor::submit_bound_workflow
         };
+        let submitted_at = crate::runtime::types::now();
         let run = submit(
             supervisor,
             entry.workflow.clone(),
             &origin,
             &entry.contract_hash,
         )?;
+        let mut submission = crate::runtime::trace::Trace::new(&supervisor.journal, &run)
+            .activity_at("scheduler-worker", "提交绑定工作流", Some(&submitted_at));
+        submission.finish("ok", Value::Null);
         occurrence
             .results
             .retain(|result| result.entry_id != entry.entry_id);

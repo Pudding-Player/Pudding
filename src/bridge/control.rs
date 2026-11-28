@@ -11,11 +11,20 @@ use crate::{
     error::{Error, Result},
 };
 
+static ACTIVE_BUNDLE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub(crate) fn select_bundle(path: PathBuf) {
+    let _ = ACTIVE_BUNDLE.set(path);
+}
+
 fn exe_dir() -> Result<PathBuf> {
     Ok(std::env::current_exe()?.parent().unwrap().to_path_buf())
 }
 
 pub fn directory() -> Result<PathBuf> {
+    if let Some(path) = ACTIVE_BUNDLE.get() {
+        return Ok(path.clone());
+    }
     let beside_exe = exe_dir()?;
     // 交付布局：组件在 `bridge` 子目录；扁平包直接放在可执行文件旁。
     for candidate in [beside_exe.join("bridge"), beside_exe.clone()] {
@@ -40,7 +49,9 @@ pub fn directory() -> Result<PathBuf> {
 ///
 /// 其它布局（扁平包、开发布局）沿用桥自己解析的数据根，`None` 表示不覆盖。
 fn data_root(install: &Path, bridge_dir: &Path) -> Option<PathBuf> {
-    if bridge_dir == install.join("bridge").as_path() {
+    if bridge_dir == install.join("bridge").as_path()
+        || ACTIVE_BUNDLE.get().is_some_and(|path| path == bridge_dir)
+    {
         Some(install.join("user"))
     } else {
         None
@@ -90,7 +101,7 @@ pub fn is_host_running() -> bool {
 }
 
 /// 连接前保证宿主在运行：没运行就找到安装位置启动它，并等进程出现。
-fn ensure_host_running(config: &BridgeConfig) -> Result<()> {
+fn ensure_host_running(config: &BridgeConfig, on_launch: impl FnOnce(u32)) -> Result<()> {
     if !should_launch_host(config, host_running())? {
         return super::origin::require_running_hosts();
     }
@@ -105,7 +116,11 @@ fn ensure_host_running(config: &BridgeConfig) -> Result<()> {
         .parent()
         .ok_or_else(|| Error::Config("BetterGI 安装路径无效。".into()))?
         .to_path_buf();
-    launch_host(&executable, &directory, config.launch_silently)?;
+    on_launch(launch_host(
+        &executable,
+        &directory,
+        config.launch_silently,
+    )?);
     let started = std::time::Instant::now();
     while !host_running() {
         if started.elapsed() >= Duration::from_secs(30) {
@@ -160,7 +175,7 @@ mod auto_start_tests {
     }
 }
 
-fn launch_host(executable: &Path, directory: &Path, silently: bool) -> Result<()> {
+fn launch_host(executable: &Path, directory: &Path, silently: bool) -> Result<u32> {
     #[cfg(target_os = "windows")]
     if silently {
         use std::os::windows::ffi::OsStrExt;
@@ -209,7 +224,7 @@ fn launch_host(executable: &Path, directory: &Path, silently: bool) -> Result<()
         }
         // 完成首次隐藏后才继续注入，保证桥同步 WPF 状态时看到的是最终隐藏状态。
         hide_initial_host_window(process_id, process_handle, foreground);
-        return Ok(());
+        return Ok(process_id);
     }
 
     let mut command = std::process::Command::new(executable);
@@ -218,8 +233,7 @@ fn launch_host(executable: &Path, directory: &Path, silently: bool) -> Result<()
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    command.spawn()?;
-    Ok(())
+    Ok(command.spawn()?.id())
 }
 
 #[cfg(target_os = "windows")]
@@ -505,9 +519,16 @@ fn control(config: &BridgeConfig, enabled: bool) -> Result<()> {
 
 /// 保留方法/分组设置，重试时复用 token。
 pub fn prepare(config: &mut BridgeConfig) -> Result<()> {
+    prepare_with_launch(config, |_| {})
+}
+
+pub(crate) fn prepare_with_launch(
+    config: &mut BridgeConfig,
+    on_launch: impl FnOnce(u32),
+) -> Result<()> {
     let (_, preferred) = endpoint(config)?;
     let occupied = !port_free(preferred);
-    ensure_host_running(config)?;
+    ensure_host_running(config, on_launch)?;
     let dir = directory()?;
     let path = dir.join("bridge.config.json");
     let mut settings: Value = if path.is_file() {

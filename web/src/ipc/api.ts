@@ -16,6 +16,8 @@ import type {
   QuestionAnswers,
   MemoryEntry,
   MemoryExperience,
+  SoftwarePreferences,
+  SoftwareSupportStatus,
 } from "./types";
 import type { GroupLayout } from "../session/conversation-groups";
 import { withPermission } from "./types";
@@ -34,9 +36,7 @@ declare global {
 
 /** 窗口是否由界面自绘标题栏：读桌面壳注入的无边框标记。 */
 export function framelessWindow() {
-  return (
-    typeof window !== "undefined" && Boolean(window.__PUDDING_FRAMELESS__)
-  );
+  return typeof window !== "undefined" && Boolean(window.__PUDDING_FRAMELESS__);
 }
 
 export interface WindowState {
@@ -161,15 +161,21 @@ export function invoke<T>(
 ): Promise<T> {
   const id = crypto.randomUUID();
   const timeoutMs =
-    method === "release.download"
-      ? 200_000
-      : method === "release.check"
-        ? 20_000
-        : method === "bridge.setEnabled"
-          ? 100_000
-          : method === "events.read" || method === "model.list"
-            ? 30_000
-            : 15_000;
+    method === "release.download" ||
+    method === "softwareSupport.installConnection"
+      ? 310_000
+      : method === "softwareSupport.refresh"
+        ? 45_000
+        : method === "softwareSupport.status"
+          ? 35_000
+          : method === "release.check"
+            ? 20_000
+            : method === "bridge.setEnabled" ||
+                method === "softwareSupport.connect"
+              ? 100_000
+              : method === "events.read" || method === "model.list"
+                ? 30_000
+                : 15_000;
   const ipc = window.ipc;
   if (!ipc) return invokeHttp<T>(id, method, params, timeoutMs);
   return new Promise((resolve, reject) => {
@@ -359,6 +365,20 @@ export const api = {
     invoke<{ name: string }>("skill.install", { path }),
   removePlugin: (id: string) => invoke("plugin.remove", { id }),
   reloadExtensions: () => invoke("extensions.reload"),
+  softwareSupport: (app: string, refresh = false) =>
+    invoke<SoftwareSupportStatus>(
+      refresh ? "softwareSupport.refresh" : "softwareSupport.status",
+      { app },
+    ),
+  connectSoftware: (app: string) => invoke("softwareSupport.connect", { app }),
+  saveSoftwarePreferences: (app: string, preferences: SoftwarePreferences) =>
+    invoke("softwareSupport.savePreferences", { app, preferences }),
+  downloadSoftwareSource: (app: string, id: string) =>
+    invoke("softwareSupport.download", { app, id }),
+  cancelSoftwareSource: (app: string, id: string) =>
+    invoke("softwareSupport.cancel", { app, id }),
+  updateSoftwareConnection: (app: string) =>
+    invoke("softwareSupport.installConnection", { app }),
   extractStrategy: (runId: string, name: string) =>
     invoke<SavedStrategy>("strategy.extract", { runId, name }),
   extractWorkflow: (runId: string, name: string) =>

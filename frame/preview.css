@@ -32,3 +32,14 @@ body {
   justify-content: space-between;
   gap: 12px;
 }
+.frame-radio-options,
+.frame-radio-options label {
+  display: flex;
+  gap: 8px;
+}
+.frame-radio-options {
+  flex-direction: column;
+}
+.frame-radio-options label {
+  align-items: center;
+}

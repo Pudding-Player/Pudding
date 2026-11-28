@@ -4,8 +4,8 @@ use super::*;
 async fn memory_review_validates_candidates_individually_and_drops_unobserved_optional_hints() {
     let fixture = ModelFixture::new(|_| {
         (200,answer(&json!({"goalRelevant":true,"experiences":[
-        {"intent":"不真实的入口","conditions":["示例"],"steps":[{"tool":"unobserved","action":"不能保存"}],"verification":["示例"]},
-        {"intent":"读取当前配置","conditions":["已定位本次文件"],"steps":[{"tool":"workspace.read","action":"读取当前内容","inputRoles":{"path":"由本次目标取得"}}],"verification":["看到当前返回内容"],"anchors":["invented-location"]}
+        {"intent":"不真实的入口","conditions":["示例"],"steps":[{"tool":"unobserved","action":"不能保存"}],"verification":["示例"],"reuse":{"differentSituation":"目标已有配置","decision":"直接读现有配置"}},
+        {"intent":"读取当前配置","conditions":["已定位本次文件"],"steps":[{"tool":"workspace.read","action":"读取当前内容","inputRoles":{"path":"由本次目标取得"}}],"verification":["看到当前返回内容"],"anchors":["invented-location"],"reuse":{"differentSituation":"目标同时存在默认和运行配置","decision":"按本次问题区分默认值与生效值，再读取对应配置"}}
     ]}).to_string()))
     });
     let supervisor = supervisor(&fixture);
@@ -60,7 +60,7 @@ fn observed(supervisor: &Supervisor, prompt: &str, key: &str, state: RunState) -
 }
 
 fn reusable_read() -> Value {
-    json!({"goalRelevant":true,"experiences":[{"intent":"读取当前配置","conditions":["已定位本次文件"],"steps":[{"tool":"workspace.read","action":"读取当前内容","inputRoles":{"path":"由本次目标取得"}}],"verification":["看到当前返回内容"]}]})
+    json!({"goalRelevant":true,"experiences":[{"intent":"读取当前配置","conditions":["已定位本次文件"],"steps":[{"tool":"workspace.read","action":"读取当前内容","inputRoles":{"path":"由本次目标取得"}}],"verification":["看到当前返回内容"],"reuse":{"differentSituation":"目标同时存在默认和运行配置","decision":"按本次问题区分默认值与生效值，再读取对应配置"}}]})
 }
 
 #[tokio::test]

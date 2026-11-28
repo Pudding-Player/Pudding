@@ -158,6 +158,10 @@
   text-align: left;
   font-size: var(--font-body);
 }
+.app-nav-item > .app-nav-badge {
+  margin-inline-start: auto;
+}
+
 .app-nav-item:hover {
   background: var(--hover);
   color: var(--text);
@@ -640,17 +644,6 @@
   scrollbar-gutter: stable;
   /* 网格默认的 align-content: stretch 会把剩余高度摊到每一行上，这里按内容排。 */
   align-content: start;
-}
-.app-nav-badge {
-  margin-left: auto;
-  min-width: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--solid);
-  color: var(--inverse);
-  font-size: var(--font-label);
-  line-height: 16px;
-  text-align: center;
 }
 .app-conversations li {
   position: relative;

@@ -1,0 +1,171 @@
+.software-icon {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+  flex: none;
+}
+
+.extension-glyph:has(.software-icon) {
+  border-color: transparent;
+  background: transparent;
+}
+
+.software-dialog .sd-dialog-head {
+  justify-content: flex-start;
+  padding-right: 64px;
+}
+
+.software-dialog .sd-dialog-head .software-icon {
+  width: 42px;
+  height: 42px;
+}
+
+.software-dialog .sd-dialog-head .icon-button {
+  position: absolute;
+  right: 16px;
+  top: 14px;
+}
+
+.software-dialog .sd-dialog-head .sd-dialog-description {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: var(--font-body);
+  overflow-wrap: anywhere;
+}
+
+.software-row,
+.software-actions,
+.software-title,
+.software-version {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.software-row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.software-actions,
+.software-version {
+  flex-wrap: wrap;
+}
+
+.software-row h3,
+.software-preferences h3,
+.software-title h3 {
+  margin: 0;
+  font-size: var(--font-item);
+}
+
+.software-title {
+  min-height: 30px;
+}
+
+.software-title h3 {
+  font-size: var(--font-section);
+}
+
+.software-materials {
+  display: grid;
+  gap: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.software-history-link {
+  padding: 5px 0;
+  min-height: 32px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--font-label);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.software-history-link:hover {
+  color: var(--text);
+}
+
+.software-preferences .software-row {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.software-preferences .software-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.software-progress {
+  height: 5px;
+  width: min(130px, 100%);
+  accent-color: var(--solid);
+}
+
+.software-releases {
+  border-collapse: collapse;
+  width: 100%;
+  text-align: left;
+  font-size: var(--font-body);
+}
+
+.software-releases :is(th, td) {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.software-releases :is(th, td):not(:first-child) {
+  padding-left: 8px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.software-releases thead th {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: var(--font-label);
+}
+
+.software-releases tbody th {
+  font-size: var(--font-item);
+  overflow-wrap: anywhere;
+}
+
+.software-releases tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.software-latest {
+  display: block;
+  font-size: var(--font-label);
+  font-weight: 400;
+}
+
+.software-download-summary {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 0;
+}
+
+.software-download-summary dt,
+.software-alert {
+  color: var(--muted);
+}
+
+.software-download-summary dd {
+  margin: 0;
+}
+
+@media (max-width: 560px) {
+  .sd-dialog.software-dialog {
+    width: min(660px, calc(100vw - 48px));
+  }
+  .software-dialog .sd-dialog-body {
+    padding-inline: 18px;
+  }
+}

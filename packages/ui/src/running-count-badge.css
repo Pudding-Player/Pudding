@@ -1,0 +1,10 @@
+.app-nav-badge {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--solid);
+  color: var(--liquid-ink);
+  font-size: var(--font-label);
+  line-height: 16px;
+  text-align: center;
+}

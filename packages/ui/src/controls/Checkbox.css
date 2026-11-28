@@ -40,11 +40,32 @@
 .app-checkbox input:checked + .app-checkbox-box {
   border-color: var(--solid);
   background: var(--solid);
+  color: var(--liquid-ink);
 }
 
 .app-checkbox-mark {
   width: 12px;
   height: 12px;
+  transform: scale(0.72);
+  transition:
+    opacity var(--motion-fast, 120ms) var(--ease-enter, ease),
+    transform var(--motion-base, 240ms) var(--ease-enter, ease);
+}
+
+.app-checkbox-box > .liquid-fill {
+  transition: opacity var(--motion-base, 240ms) var(--ease-enter, ease);
+}
+
+.app-checkbox-box > :is(.liquid-fill, .app-checkbox-mark) {
+  opacity: 0;
+}
+
+.app-checkbox input:checked + .app-checkbox-box > :is(.liquid-fill, .app-checkbox-mark) {
+  opacity: 1;
+}
+
+.app-checkbox input:checked + .app-checkbox-box > .app-checkbox-mark {
+  transform: scale(1);
 }
 
 /* 焦点画在自定义框上，原生 input 不可见但仍是焦点来源。 */

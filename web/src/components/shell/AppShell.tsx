@@ -1,4 +1,4 @@
-import { SearchField } from "@pudding/ui";
+import { RunningCountBadge, SearchField } from "@pudding/ui";
 import { IconButton } from "@pudding/ui";
 import {
   useEffect,
@@ -872,9 +872,9 @@ export function AppShell({
             <Icon className="app-nav-icon" />
             <span>{t.nav[labelKey]}</span>
             {target === "tasks" && bootstrap.tasks.some(isTaskRunActive) && (
-              <span className="app-nav-badge" title={t.nav.runningBadge}>
+              <RunningCountBadge title={t.nav.runningBadge}>
                 {bootstrap.tasks.filter(isTaskRunActive).length}
-              </span>
+              </RunningCountBadge>
             )}
           </button>
         ))}

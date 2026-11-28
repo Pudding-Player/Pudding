@@ -43,6 +43,10 @@ struct Extensions {
 
 pub struct AppController {
     pub distribution: Arc<crate::distribution::Distribution>,
+    software_support: Arc<crate::software_support::Support>,
+    active_connections: HashMap<String, PathBuf>,
+    #[cfg(windows)]
+    launched_bgi: Mutex<Option<crate::bridge::host_close::LaunchedHost>>,
     _process_lock: std::fs::File,
     config_edit: Mutex<()>,
     config_path: PathBuf,
@@ -61,6 +65,14 @@ impl AppController {
             self.supervisor.shutdown_bound_only();
         } else {
             self.supervisor.shutdown();
+        }
+        #[cfg(windows)]
+        if self
+            .software_preferences("bgi")
+            .is_ok_and(|prefs| prefs.close_launched)
+            && let Some(host) = self.launched_bgi.lock().unwrap().take()
+        {
+            host.request_close();
         }
     }
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
@@ -89,12 +101,39 @@ impl AppController {
         let mut skills = SkillRegistry::default();
         let config_dir = config_directory(&config_path);
         let distribution = Arc::new(crate::distribution::Distribution::load(&config_dir)?);
+        let software_support = Arc::new(crate::software_support::Support::new(&config_dir));
+        let active_connections: HashMap<String, PathBuf> = crate::software_support::APPS
+            .into_iter()
+            .filter_map(|app| {
+                let path = software_support.connection_path(app)?;
+                let manifest = |base: &Path| {
+                    serde_json::from_reader::<_, crate::extension::plugins::PluginManifest>(
+                        std::fs::File::open(base.join(".pudding-plugin/plugin.json")).ok()?,
+                    )
+                    .ok()
+                };
+                let offered = semver::Version::parse(&manifest(&path)?.version).ok()?;
+                let bundled = config
+                    .plugins
+                    .directories
+                    .iter()
+                    .find_map(|root| manifest(&root.join(app)))?;
+                (offered > semver::Version::parse(&bundled.version).ok()?)
+                    .then_some((app.to_owned(), path))
+            })
+            .collect();
+        if !bound_only && let Some(path) = active_connections.get("bgi") {
+            crate::bridge::control::select_bundle(path.join("bridge"));
+        }
         skills.load(&skill_directories(&config, &config_dir))?;
         for text in crate::extension::skills::EMBEDDED_SKILLS {
             skills.load_embedded(text)?;
         }
         let mut tools = ToolRegistry::default();
         let mut plugins = PluginManager::default();
+        for (app, path) in &active_connections {
+            plugins.override_connection(app, path.clone());
+        }
         let scheduler = crate::scheduler::Scheduler::open(&config_path, &config)?;
         plugins.provide_mcp("windows-scheduler", scheduler.server()?);
         let bridge = Arc::new(BgiClient::new(config.bridge.clone()));
@@ -118,6 +157,8 @@ impl AppController {
                 &config_path,
                 (config.host_plugin_enabled() && config.bridge.enabled).then(|| bridge.clone()),
             )),
+            software_support.clone(),
+            bridge.clone(),
         )?;
         let tools = Arc::new(tools);
         let operation_store = Arc::new(
@@ -151,6 +192,10 @@ impl AppController {
             _process_lock: process_lock,
             config_edit: Mutex::new(()),
             distribution,
+            software_support,
+            active_connections,
+            #[cfg(windows)]
+            launched_bgi: Mutex::new(None),
             config_path,
             config: Mutex::new(config),
             extensions: RwLock::new(Extensions {
@@ -206,6 +251,13 @@ impl AppController {
             None
         };
         match method {
+            "softwareSupport.status"
+            | "softwareSupport.refresh"
+            | "softwareSupport.download"
+            | "softwareSupport.cancel"
+            | "softwareSupport.connect"
+            | "softwareSupport.savePreferences"
+            | "softwareSupport.installConnection" => self.software_support_request(method, &params),
             "memory.state" => {
                 let mut state = self.supervisor.memory.state_snapshot()?;
                 let enabled = self.supervisor.memory_enabled();
@@ -362,6 +414,7 @@ impl AppController {
                     .as_str()
                     .map(str::to_owned)
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                let submitted_at = crate::runtime::types::now();
                 // interruptActive=true：用户运行中发送新消息，立即打断同一对话
                 // 较早的 Agent 运行；false 保留原排队行为。
                 let run = if params["interruptActive"].as_bool().unwrap_or(false) {
@@ -381,6 +434,12 @@ impl AppController {
                         params["modelId"].as_str(),
                     )?
                 };
+                let mut submission = crate::runtime::trace::Trace::new(
+                    &self.supervisor.journal,
+                    &run,
+                )
+                .activity_at("desktop-entry", "提交桌面运行", Some(&submitted_at));
+                submission.finish("ok", Value::Null);
                 Ok(crate::runtime::types::public_run(&run))
             }
             "run.usage" => self
@@ -1219,6 +1278,116 @@ impl AppController {
         }
     }
 
+    fn software_support_request(&self, method: &str, params: &Value) -> Result<Value> {
+        let app = required(params, "app")?;
+        crate::software_support::Support::validate_app(app)?;
+        let config = self.config.lock().unwrap().clone();
+        let plugin = self
+            .extensions
+            .read()
+            .unwrap()
+            .plugins
+            .list()
+            .iter()
+            .find(|item| item.manifest.id == app)
+            .map(|item| item.manifest.version.clone())
+            .ok_or_else(|| Error::Tool("该软件的连接组件尚未安装。".into()))?;
+        match method {
+            "softwareSupport.refresh" => self.software_support.refresh()?,
+            "softwareSupport.download" => {
+                self.software_support
+                    .download(app, &plugin, required(params, "id")?)?
+            }
+            "softwareSupport.cancel" => self.software_support.cancel(required(params, "id")?),
+            "softwareSupport.connect" => {
+                if !config.plugin_enabled(app) {
+                    return Err(Error::Tool("请先启用该插件。".into()));
+                }
+                self.connect_bridge()?;
+                return Ok(json!({"connected":true}));
+            }
+            "softwareSupport.savePreferences" => {
+                let _guard = self.config_edit.lock().unwrap();
+                let prefs: crate::software_support::Preferences =
+                    serde_json::from_value(params["preferences"].clone())?;
+                let prefs_path = self.software_preferences_path(app);
+                std::fs::create_dir_all(prefs_path.parent().unwrap())?;
+                crate::config::atomic_write(&prefs_path, &serde_json::to_value(&prefs)?)?;
+                self.set_bridge_launch_behavior(prefs.launch, config.bridge.launch_silently)?;
+                return Ok(json!({"saved":true}));
+            }
+            _ => {}
+        }
+        if matches!(
+            method,
+            "softwareSupport.download" | "softwareSupport.cancel"
+        ) {
+            return Ok(json!({"accepted":true}));
+        }
+        let config = self.config.lock().unwrap().clone();
+        let host = if config.bridge.enabled && config.plugin_enabled(app) {
+            BgiClient::new(config.bridge.clone())
+                .info()
+                .ok()
+                .filter(|info| crate::bridge::origin::require_info(info).is_ok())
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+        if method == "softwareSupport.installConnection" {
+            self.software_support.install_connection(
+                app,
+                &plugin,
+                host["hostBuildIdentity"].as_str(),
+            )?;
+        }
+        let mut state =
+            self.software_support
+                .view(app, &plugin, host["hostBuildIdentity"].as_str())?;
+        state["connected"] = json!(!host.is_null() && host["enabled"] != false);
+        state["hostVersion"] = host
+            .get("hostVersion")
+            .or_else(|| host.pointer("/host/hostVersion"))
+            .or_else(|| host.pointer("/catalog/projectVersion"))
+            .and_then(Value::as_str)
+            .filter(|version| !version.is_empty() && *version != "unknown")
+            .map_or(Value::Null, |version| json!(version));
+        state["preferences"] = serde_json::to_value(self.software_preferences(app)?)?;
+        Ok(state)
+    }
+
+    fn software_preferences_path(&self, app: &str) -> PathBuf {
+        crate::data_directory::path(&config_directory(&self.config_path))
+            .join("software-support")
+            .join(format!("{app}-preferences.json"))
+    }
+
+    fn software_preferences(&self, app: &str) -> Result<crate::software_support::Preferences> {
+        match std::fs::read(self.software_preferences_path(app)) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let conf = self.config.lock().unwrap();
+                Ok(crate::software_support::Preferences {
+                    auto_connect: conf.bridge.enabled || conf.bridge.auto_start,
+                    launch: conf.bridge.auto_start,
+                    reconnect: conf.bridge.enabled,
+                    close_launched: false,
+                })
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub fn bgi_auto_connect(&self) -> bool {
+        self.software_preferences("bgi")
+            .is_ok_and(|prefs| prefs.auto_connect)
+    }
+
+    pub fn bgi_auto_reconnect(&self) -> bool {
+        self.software_preferences("bgi")
+            .is_ok_and(|prefs| prefs.reconnect)
+    }
+
     /// Connect to BetterGI, honoring the opt-in launch preference.
     pub fn connect_bridge(&self) -> Result<()> {
         let _edit = self.config_edit.lock().unwrap();
@@ -1228,8 +1397,16 @@ impl AppController {
     fn connect_bridge_inner(&self) -> Result<()> {
         let mut config = self.config.lock().unwrap().bridge.clone();
         log::info!("正在连接 BetterGI（{}）", config.base_url);
-        crate::bridge::control::prepare(&mut config)
-            .inspect_err(|error| log::warn!("准备桥失败：{error}"))?;
+        crate::bridge::control::prepare_with_launch(&mut config, |pid| {
+            #[cfg(windows)]
+            {
+                *self.launched_bgi.lock().unwrap() =
+                    crate::bridge::host_close::LaunchedHost::capture(pid);
+            }
+            #[cfg(not(windows))]
+            let _ = pid;
+        })
+        .inspect_err(|error| log::warn!("准备桥失败：{error}"))?;
         AppConfig::set_bridge(&self.config_path, &config)?;
         self.reload_runtime()?;
         crate::bridge::control::enable(&config)
@@ -1480,6 +1657,9 @@ impl AppController {
         }
         let mut tools = ToolRegistry::default();
         let mut plugins = PluginManager::default();
+        for (app, path) in &self.active_connections {
+            plugins.override_connection(app, path.clone());
+        }
         self.scheduler
             .configure(config.plugin_enabled("windows-scheduler"))?;
         plugins.provide_mcp("windows-scheduler", self.scheduler.server()?);
@@ -1504,6 +1684,8 @@ impl AppController {
                 &self.config_path,
                 (config.host_plugin_enabled() && config.bridge.enabled).then(|| bridge.clone()),
             )),
+            self.software_support.clone(),
+            bridge.clone(),
         )?;
         let tools = Arc::new(tools);
         self.operations
@@ -1680,12 +1862,23 @@ fn register_builtin_tools(
     registry: &mut ToolRegistry,
     plugins: Arc<PluginManager>,
     workspace: Arc<crate::runtime::workspace::Workspace>,
+    software_support: Arc<crate::software_support::Support>,
+    bridge: Arc<BgiClient>,
 ) -> Result<()> {
     let core_read = || ToolExecution {
         deferred: false,
         always_load: true,
         ..ToolExecution::read_only()
     };
+    let versions = plugins
+        .list()
+        .iter()
+        .filter(|plugin| {
+            crate::software_support::APPS.contains(&plugin.manifest.id.as_str())
+                && plugin.state == crate::extension::plugins::PluginState::Enabled
+        })
+        .map(|plugin| (plugin.manifest.id.clone(), plugin.manifest.version.clone()))
+        .collect();
     registry.register(
         FunctionTool::new(
             "plugins.list",
@@ -1698,6 +1891,12 @@ fn register_builtin_tools(
         .with_execution(core_read()),
     )?;
     crate::runtime::workspace::register_tools(registry, workspace)?;
+    crate::runtime::workspace::register_software_sources(
+        registry,
+        software_support,
+        bridge,
+        versions,
+    )?;
     Ok(())
 }
 

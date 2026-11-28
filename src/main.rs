@@ -306,8 +306,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         thread::spawn(move || distribution.startup());
     }
     if startup_config.host_plugin_enabled()
-        && (startup_config.bridge.auto_start
-            || (startup_config.bridge.enabled && pudding::bridge::control::is_host_running()))
+        && controller.bgi_auto_connect()
+        && (startup_config.bridge.auto_start || pudding::bridge::control::is_host_running())
     {
         let startup = controller.clone();
         thread::spawn(move || {
@@ -331,7 +331,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let mut last_failure = String::new();
             loop {
                 thread::sleep(Duration::from_secs(5));
-                if !watcher.bridge_enabled() || watcher.has_active_runs() {
+                if !watcher.bridge_enabled()
+                    || !watcher.bgi_auto_reconnect()
+                    || watcher.has_active_runs()
+                {
                     continue;
                 }
                 let connected = watcher.bridge_connected();
@@ -1489,7 +1492,13 @@ fn dispatch_ipc(
                     ));
                 });
             let response = match controller.handle(&request.method, request.params, emit) {
-                Ok(result) => json!({"kind":"response","id":request.id,"ok":true,"result":result}),
+                Ok(result) => {
+                    #[cfg(target_os = "windows")]
+                    if request.method == "softwareSupport.connect" && controller.bridge_enabled() {
+                        let _ = proxy.send_event(UserEvent::BridgeState(true));
+                    }
+                    json!({"kind":"response","id":request.id,"ok":true,"result":result})
+                }
                 Err(error) => {
                     // 界面只显示一句用户可读的提示，方法名与内部错误留给日志。
                     log::warn!("IPC {} 失败：{error}", request.method);

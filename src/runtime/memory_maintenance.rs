@@ -184,9 +184,7 @@ impl crate::runtime::Supervisor {
         } else {
             Ok(history
                 .iter()
-                .filter(|m| {
-                    !(m.role == crate::model::Role::Context && m.content.starts_with(MEMORY_HEADER))
-                })
+                .filter(|m| !is_reference(m))
                 .cloned()
                 .collect())
         }

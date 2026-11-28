@@ -1780,7 +1780,8 @@ async fn verified_experience_is_learned_and_recalled_in_a_new_conversation() {
                 "keywords":["脚本","配置"],"conditions":["本次请求需要读取脚本配置，目标文件已定位"],
                 "steps":[{"tool":"workspace.environment","action":"读取当前软件根与可用环境","inputRoles":{}},
                     {"tool":"workspace.read","action":"读取本次脚本的当前配置","inputRoles":{"path":"本次已验证的目标文件"}}],
-                "verification":["以本轮读取到的内容和版本为准"],"pitfalls":["旧路径不存在或对象不同就重新定位"],"anchors":[]
+                "verification":["以本轮读取到的内容和版本为准"],"pitfalls":["旧路径不存在或对象不同就重新定位"],"anchors":[],
+                "reuse":{"differentSituation":"当前环境没有有效的软件根","decision":"先确认宿主位置再找配置，避免读取旧安装的文件"}
             }]}).to_string()));
         }
         if request["messages"]
@@ -2064,7 +2065,8 @@ async fn one_observation_can_be_learned_while_the_overall_task_needs_review() {
             "intent":"读取脚本配置", "summary":"从已定位的目标读取当前配置，后续按本次路径与内容核对。",
             "keywords":["脚本","配置"], "conditions":["配置文件已定位"],
             "steps":[{"tool":"workspace.read","action":"读取当前配置","inputRoles":{"path":"本次定位的文件"}}],
-            "verification":["确认返回当前内容"], "pitfalls":["配置写入尚未核对，不能声称修改成功"], "anchors":[]
+            "verification":["确认返回当前内容"], "pitfalls":["配置写入尚未核对，不能声称修改成功"], "anchors":[],
+            "reuse":{"differentSituation":"目标从读取变成修改脚本配置","decision":"将读到的内容用作修改前基线，写入后独立回读确认"}
         }]}).to_string()))
     });
     let supervisor = supervisor(&fixture);

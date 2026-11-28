@@ -34,6 +34,8 @@ export function useConversationScroll(
       unreadState = false;
     let selecting = false,
       touchY = 0;
+    let readingActivity: { summary: Element; wasFollowing: boolean } | null =
+      null;
     let anchor: { node: Node; character?: number; offset: number } | null =
       null;
     let reduced = motionDisabled();
@@ -100,12 +102,15 @@ export function useConversationScroll(
       const top = root.getBoundingClientRect().top;
       if (userScroll) {
         userScroll = false;
+        readingActivity = null;
         detached = selecting || max - current > (detached ? 4 : 100);
         follow.current = !detached;
         anchor = detached ? findAnchor(top) : null;
         velocity = 0;
         position = current;
       }
+      if (readingActivity && !readingActivity.summary.isConnected)
+        readingActivity = null;
       let next = current;
       if (follow.current) {
         detached = false;
@@ -212,12 +217,44 @@ export function useConversationScroll(
         request();
       }
     };
+    const onActivityToggle = (event: MouseEvent) => {
+      if (!(event.target instanceof Element)) return;
+      const summary = event.target.closest(
+        ".process-disclosure-summary[aria-expanded]",
+      );
+      if (!summary) return;
+      if (summary.getAttribute("aria-expanded") === "true") {
+        if (readingActivity?.summary === summary) {
+          if (readingActivity.wasFollowing) latest.current();
+          readingActivity = null;
+        }
+        return;
+      }
+      // Opening details is reading, not new output. Keep the summary at the
+      // same viewport position while its content changes height underneath.
+      anchor = {
+        node: summary,
+        offset:
+          summary.getBoundingClientRect().top -
+          root.getBoundingClientRect().top,
+      };
+      readingActivity = { summary, wasFollowing: follow.current };
+      follow.current = false;
+      detached = true;
+      velocity = 0;
+      userScroll = false;
+      request();
+    };
     const observer = new ResizeObserver(request);
     observer.observe(root);
     if (flow.current) observer.observe(flow.current);
     if (dock.current) observer.observe(dock.current);
-    const mutation = new MutationObserver(() => {
-      newContent = true;
+    const mutation = new MutationObserver((records) => {
+      newContent ||= records.some((record) => {
+        const node = record.target;
+        const element = node instanceof Element ? node : node.parentElement;
+        return !element?.closest(".process-disclosure");
+      });
       request();
     });
     if (flow.current)
@@ -228,6 +265,7 @@ export function useConversationScroll(
       });
     root.addEventListener("scroll", onScroll, { passive: true });
     root.addEventListener("wheel", onWheel, { passive: true });
+    root.addEventListener("click", onActivityToggle, true);
     root.addEventListener("touchstart", onTouchStart, { passive: true });
     root.addEventListener("touchmove", onTouchMove, { passive: true });
     document.addEventListener("selectionchange", onSelection);
@@ -242,6 +280,7 @@ export function useConversationScroll(
     });
     latest.current = () => {
       position = root.scrollTop;
+      readingActivity = null;
       velocity = 0;
       selecting = false;
       follow.current = true;
@@ -257,6 +296,7 @@ export function useConversationScroll(
       mutation.disconnect();
       root.removeEventListener("scroll", onScroll);
       root.removeEventListener("wheel", onWheel);
+      root.removeEventListener("click", onActivityToggle, true);
       root.removeEventListener("touchstart", onTouchStart);
       root.removeEventListener("touchmove", onTouchMove);
       document.removeEventListener("selectionchange", onSelection);

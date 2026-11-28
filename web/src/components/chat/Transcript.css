@@ -21,14 +21,6 @@
   width: 100%;
 }
 
-/* 段内与段间用同一个间隙，折叠行到上下文字的间距一致。 */
-.turn-segment,
-.turn-process-content {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-}
-
 .message-actions {
   display: flex;
   align-items: center;
@@ -54,10 +46,7 @@
   visibility: hidden;
 }
 
-.process-disclosure[hidden],
-.process-disclosure-summary[hidden],
-.turn-status[hidden],
-.assistant-message[hidden] {
+.process-disclosure[hidden] {
   display: none;
 }
 
@@ -168,132 +157,120 @@
   background: transparent;
 }
 
-/* 工具过程沿用 Codex 的行式披露：默认是正文里的轻量记录，展开后才出现细节。 */
-.activity-group {
-  width: 100%;
-  max-width: 100%;
-  overflow: visible;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--secondary);
-}
-
-.activity-group[data-expanded="true"] {
-  width: 100%;
-}
-
-.turn-segment > .activity-group .activity-summary {
-  min-height: 27px;
-  font-size: 14px;
-}
-
-.process-disclosure {
+.process-disclosure,
+.process-disclosure-body {
   min-width: 0;
 }
 
+.process-disclosure-body {
+  margin-block-end: 2px;
+}
+
 .process-disclosure-summary {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 7px;
-  width: fit-content;
+  min-height: 28px;
+  width: 100%;
   max-width: 100%;
-  min-height: 0;
-  padding: 4px 0;
+  padding: 0;
   border: 0;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--muted);
   text-align: left;
   font-size: var(--font-meta);
 }
 
-.process-disclosure-summary:hover,
-.process-disclosure-summary:focus-visible {
+.process-disclosure-summary::after {
+  content: "";
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--border);
+  opacity: 0;
+  transition: opacity var(--motion-base) var(--ease-standard);
+}
+
+.process-disclosure-body[data-finished="true"]
+  .process-disclosure-summary::after {
+  opacity: 1;
+}
+
+.process-disclosure-summary[aria-disabled="false"]:is(:hover, :focus-visible) {
   color: var(--text);
 }
 
+.process-disclosure-summary[aria-disabled="true"] {
+  cursor: default;
+}
+
 .process-disclosure-summary time {
-  flex-shrink: 0;
+  flex: none;
   font-variant-numeric: tabular-nums;
 }
 
-/* 状态在整个运行期间复用同一节点，不随阶段/计时重播全局 status-enter。 */
-.process-disclosure-summary [role="status"] {
-  animation: none;
-}
-
-.process-disclosure-label {
+.process-disclosure-label[role="status"] {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  animation: none;
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .process-disclosure-label[data-working="true"] {
+    background-image: linear-gradient(
+      105deg,
+      var(--muted) 38%,
+      var(--text) 50%,
+      var(--muted) 62%
+    );
+    background-size: 250% 100%;
+    background-clip: text;
+    color: transparent;
+    animation: chat-activity-shimmer 2s linear infinite;
+  }
+
+  :root[data-reduced-motion="true"]
+    .process-disclosure-label[data-working="true"] {
+    color: inherit;
+    background-image: none;
+  }
+}
+
+@keyframes chat-activity-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  75%,
+  to {
+    background-position: 0 0;
+  }
 }
 
 .process-caret {
-  flex: 0 0 auto;
-  color: var(--muted);
-  opacity: 0;
+  opacity: 0.6;
 }
 
-.process-disclosure-summary:hover .process-caret,
-.process-disclosure-summary:focus-visible .process-caret,
+@media (hover: hover) {
+  .process-caret {
+    opacity: 0;
+  }
+}
+
+.process-disclosure-summary:is(:hover, :focus-visible) .process-caret,
 .process-disclosure[data-expanded="true"] .process-caret {
   opacity: 1;
 }
 
-.process-status {
-  color: var(--muted);
-  font-size: var(--font-meta);
-}
-
-.turn-status {
-  display: inline-flex;
-  justify-self: start;
-  align-items: center;
-  gap: 7px;
-  width: fit-content;
-  min-height: 22px;
-  color: var(--muted);
-  font-size: var(--font-meta);
-  animation: none;
-}
-
-.turn-status time {
-  font-variant-numeric: tabular-nums;
-}
-
-/* Outrank the global [role="status"] entrance rule, including when loaded later. */
-.turn-status[role="status"] {
-  animation: none;
-}
-
-.context-activity {
+.context-activity,
+.memory-activity {
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 27px;
   color: var(--muted);
   font-size: var(--font-meta);
-}
-
-.activity-summary {
-  width: fit-content;
-  max-width: 100%;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  padding: 1px 2px;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  font-size: 15px;
-  cursor: pointer;
-}
-
-.activity-summary:hover {
-  color: var(--text);
 }
 
 .activity-disclosure-motion {
@@ -304,19 +281,28 @@
   visibility: hidden;
   pointer-events: none;
   transition:
-    grid-template-rows 220ms var(--ease-enter),
-    opacity 140ms var(--ease-standard),
-    transform 220ms var(--ease-enter),
-    visibility 0s linear 220ms;
+    grid-template-rows var(--motion-base) var(--ease-enter),
+    opacity var(--motion-fast) var(--ease-standard),
+    transform var(--motion-base) var(--ease-enter),
+    visibility 0s linear var(--motion-base);
 }
 
-[data-expanded="true"] > .activity-disclosure-motion {
+[data-expanded="true"] > .activity-disclosure-motion,
+.process-disclosure[data-visible="true"] > .activity-disclosure-motion {
   grid-template-rows: 1fr;
   opacity: 1;
   transform: none;
   visibility: visible;
   pointer-events: auto;
   transition-delay: 0s;
+}
+
+@starting-style {
+  .process-disclosure[data-visible="true"] > .activity-disclosure-motion {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transform: translateY(-4px);
+  }
 }
 
 .activity-disclosure-inner {
@@ -333,36 +319,6 @@
   stroke-width: 1.7;
 }
 
-.activity-icon {
-  color: var(--muted);
-}
-
-.activity-expand {
-  width: 16px;
-  height: 16px;
-  margin-left: 0;
-  color: var(--muted);
-}
-
-.activity-outcome {
-  color: var(--muted);
-  font-size: 14px;
-  white-space: nowrap;
-}
-
-.activity-label,
-.activity-subject {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.activity-subject {
-  color: var(--muted);
-  font-size: 14px;
-}
-
 .assistant-message img,
 .user-message img {
   max-width: 100%;
@@ -372,22 +328,27 @@
 }
 
 .activity-detail {
-  margin: 4px 0 4px 7px;
-  padding: 6px 0 8px 16px;
+  display: grid;
+  gap: 8px;
+  margin: 3px 0 5px 4px;
+  padding-left: 12px;
   border-left: 1px solid var(--chat-detail-rule);
-  background: transparent;
+  overflow-wrap: anywhere;
 }
 
-.activity-item + .activity-item {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--chat-detail-rule);
+.activity-item-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-meta);
 }
 
-.activity-item strong {
-  display: block;
-  margin-bottom: 8px;
-  font-size: 14px;
+.activity-item-heading strong {
+  color: var(--secondary);
+  font-weight: 500;
 }
 
 .activity-subdetails + .activity-subdetails {
@@ -445,12 +406,11 @@
 
 .user-message {
   padding: 10px 15px;
-  background: var(--chat-user);
-  color: var(--chat-user-text);
-  border-radius: 18px 18px 5px 18px;
+  background: var(--hover);
+  color: var(--text);
+  border-radius: var(--layout-radius);
   font-size: 15px;
   line-height: 1.65;
-  box-shadow: 0 1px 0 #00000012;
 }
 
 .user-message a {
@@ -460,7 +420,7 @@
 .user-message code {
   padding: 1px 5px;
   border-radius: 4px;
-  background: #ffffff1c;
+  background: var(--well);
   color: inherit;
 }
 
@@ -473,10 +433,6 @@
   font-size: 15px;
   line-height: 1.72;
   overflow-wrap: anywhere;
-}
-
-.assistant-message[data-final="true"] {
-  margin-top: 8px;
 }
 
 .assistant-message > p:first-child,
@@ -598,33 +554,10 @@
   }
 }
 
-/* 轮次完成分隔：长耗时轮次的收尾标记，弱化不抢戏。 */
-.turn-separator {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 10px 0 0;
-  font-size: var(--font-label);
-  color: var(--muted);
-}
-
-.turn-separator::before {
-  content: "";
-  flex: 0 0 16px;
-  height: 1px;
-  background: var(--border-strong);
-}
-
-.turn-separator time {
-  font-variant-numeric: tabular-nums;
-}
-
-/* Memory maintenance is one quiet line per run, without exposing its contents. */
-.memory-activity {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 0;
-  color: var(--muted);
-  font-size: var(--font-meta);
+@media (prefers-reduced-motion: reduce) {
+  .activity-disclosure-motion,
+  .process-disclosure-summary::after {
+    transition: none;
+    transform: none;
+  }
 }

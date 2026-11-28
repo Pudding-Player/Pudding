@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { LiquidFill } from "../LiquidFill";
 import { CheckIcon } from "../icons";
 import "./Checkbox.css";
 
@@ -18,15 +19,24 @@ export function Checkbox({
   label: ReactNode;
 }) {
   return (
-    <label className={`app-checkbox${disabled ? " is-disabled" : ""}`}>
+    <label
+      className={`app-checkbox${disabled ? " is-disabled" : ""}`}
+      data-liquid-control=""
+      aria-disabled={disabled || undefined}
+    >
       <input
         type="checkbox"
         checked={checked}
         disabled={disabled}
         onChange={(event) => onChange(event.target.checked)}
       />
-      <span className="app-checkbox-box" aria-hidden="true">
-        {checked ? <CheckIcon className="app-checkbox-mark" /> : null}
+      <span
+        className="app-checkbox-box"
+        data-liquid-surface=""
+        aria-hidden="true"
+      >
+        <LiquidFill interactive={checked && !disabled} />
+        <CheckIcon className="app-checkbox-mark" />
       </span>
       <span className="app-checkbox-text">{label}</span>
     </label>

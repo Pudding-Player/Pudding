@@ -209,7 +209,7 @@ fn memory_contract_only_accepts_observed_tools_and_methods() {
         &std::collections::BTreeSet::from(["workspace.read".into()]),
         &std::collections::BTreeSet::new(),
     );
-    let mut value = json!({"goalRelevant":true,"experiences":[{"intent":"读取配置","summary":"读取已定位文件","conditions":["当前契约匹配"],"steps":[{"tool":"workspace.read","methodId":null,"action":"读取"}],"verification":["本轮结果为准"]}]});
+    let mut value = json!({"goalRelevant":true,"experiences":[{"intent":"读取配置","summary":"读取已定位文件","conditions":["当前契约匹配"],"steps":[{"tool":"workspace.read","methodId":null,"action":"读取"}],"verification":["本轮结果为准"],"reuse":{"differentSituation":"目标同时有默认和运行配置","decision":"按目标选择对应的文件核对"}}]});
     let response = |value: Value| crate::model::ModelResponse {
         text: String::new(),
         tool_calls: vec![ToolCall {

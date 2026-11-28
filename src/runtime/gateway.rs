@@ -191,6 +191,12 @@ async fn complete_inner(
     // `timeoutMs` 限制连接建立与流式帧之间的静默时间；整轮时限由运行预算约束。
     let idle = Duration::from_millis(config.options.timeout_ms.max(1000));
     let client = model_http_client(idle)?;
+    // 本机 /gateway/ 是 QQ 宿主自己的代理，其响应写入由代理侧测量。
+    let proxied = url::Url::parse(&config.base_url).is_ok_and(|url| {
+        url.host_str()
+            .is_some_and(|host| matches!(host, "127.0.0.1" | "localhost" | "[::1]"))
+            && url.path().starts_with("/gateway/")
+    });
     let mut req = client.post(endpoint).json(&body);
     for (key, value) in model.headers() {
         req = req.header(key, value);
@@ -203,7 +209,13 @@ async fn complete_inner(
             .ok_or_else(|| Error::Config("模型请求无法重试".into()))?;
         let result = tokio::select! {
             _ = cancel.cancelled() => return Err(Error::Cancelled),
-            result = request.send() => result,
+            result = async {
+                let queued = request.send();
+                if !proxied && let Some(trace) = super::trace::current() {
+                    trace.handoff("model-gateway", "upstream-llm", "HTTP 请求提交", None);
+                }
+                queued.await
+            } => result,
         };
         let retry = match &result {
             Ok(response) => {
@@ -296,8 +308,13 @@ async fn complete_inner(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_owned();
+    let mut body_trace = if proxied {
+        None
+    } else {
+        super::trace::BodyTrace::from_upstream()
+    };
     if !content_type.contains("event-stream") && !content_type.contains("ndjson") {
-        let raw = read_json(response, cancel).await?;
+        let raw = read_json_with_trace(response, cancel, body_trace.as_mut()).await?;
         let mut result = parse_response(config.protocol, &raw)?;
         for c in &mut result.tool_calls {
             if let Some(name) = names.get(&c.name) {
@@ -326,13 +343,17 @@ async fn complete_inner(
         if decoder.completed && chunk.as_ref().is_err_and(reqwest::Error::is_timeout) {
             break;
         }
-        pending.extend_from_slice(&chunk.map_err(|error| {
+        let chunk = chunk.map_err(|error| {
             if error.is_timeout() {
                 Error::Timeout("模型响应流长时间未继续返回数据，本轮未完成".into())
             } else {
                 error.into()
             }
-        })?);
+        })?;
+        if let Some(trace) = &mut body_trace {
+            trace.received(chunk.len());
+        }
+        pending.extend_from_slice(&chunk);
         if pending.len() > 4 * 1024 * 1024 {
             return Err(Error::ModelProtocol("stream frame exceeds limit".into()));
         }
@@ -375,6 +396,9 @@ async fn complete_inner(
                 break 'frames;
             }
         }
+    }
+    if let Some(trace) = &mut body_trace {
+        trace.finish("received");
     }
     if !pending.iter().all(u8::is_ascii_whitespace) {
         return Err(Error::ModelProtocol("truncated stream frame".into()));
@@ -525,16 +549,30 @@ pub(crate) async fn read_json(
     response: reqwest::Response,
     cancel: &CancellationToken,
 ) -> Result<Value> {
+    read_json_with_trace(response, cancel, None).await
+}
+
+async fn read_json_with_trace(
+    response: reqwest::Response,
+    cancel: &CancellationToken,
+    mut body_trace: Option<&mut super::trace::BodyTrace>,
+) -> Result<Value> {
     let mut stream = response.bytes_stream();
     let mut buffer = Vec::new();
     loop {
         let next = tokio::select! {_ = cancel.cancelled()=>return Err(Error::Cancelled),next=stream.next()=>next};
         let Some(chunk) = next else { break };
         let chunk = chunk?;
+        if let Some(trace) = &mut body_trace {
+            trace.received(chunk.len());
+        }
         if buffer.len() + chunk.len() > 8 * 1024 * 1024 {
             return Err(Error::Http("response exceeds size limit".into()));
         }
         buffer.extend_from_slice(&chunk);
+    }
+    if let Some(trace) = &mut body_trace {
+        trace.finish("received");
     }
     serde_json::from_slice(&buffer).map_err(|_| Error::Http("response is not valid JSON".into()))
 }

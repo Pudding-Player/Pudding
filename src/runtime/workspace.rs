@@ -301,7 +301,11 @@ impl Workspace {
         restore_common_environment(&mut process, &self.root)?;
         crate::runtime::host::process::hide_console(&mut process);
         let mut child = process.spawn()?;
-        let constraint = crate::runtime::host::process::constrain_process(&child)?;
+        let mut observed = super::trace::current().map(|trace| {
+            trace.handoff("workspace-tools", "exec-other", "启动 PowerShell", None);
+            trace.activity("exec-other", "PowerShell · workspace.shell")
+        });
+        let constraint = crate::runtime::host::process::constrain_workspace_process(&child)?;
         let mut stdout = child.stdout.take();
         let mut stderr = child.stderr.take();
         let stdout_task = tokio::spawn(drain_bounded(stdout.take(), byte_limit));
@@ -321,6 +325,9 @@ impl Workspace {
                 drop(constraint);
                 let _ = child.kill().await;
                 let _ = child.wait().await;
+                if let Some(span) = &mut observed {
+                    span.finish("cancelled", Value::Null);
+                }
                 let _ = stdout_task.await;
                 let _ = stderr_task.await;
                 return Err(Error::Cancelled);
@@ -329,6 +336,9 @@ impl Workspace {
                 drop(constraint);
                 let _ = child.kill().await;
                 let _ = child.wait().await;
+                if let Some(span) = &mut observed {
+                    span.finish("failed", Value::Null);
+                }
                 let _ = stdout_task.await;
                 let _ = stderr_task.await;
                 return Err(error);
@@ -337,6 +347,9 @@ impl Workspace {
                 drop(constraint);
                 let _ = child.kill().await;
                 let _ = child.wait().await;
+                if let Some(span) = &mut observed {
+                    span.finish("timeout", Value::Null);
+                }
                 let _ = stdout_task.await;
                 let _ = stderr_task.await;
                 return Err(Error::Tool(format!(
@@ -344,6 +357,12 @@ impl Workspace {
                 )));
             }
         };
+        if let Some(span) = &mut observed {
+            span.finish(
+                if status.success() { "ok" } else { "failed" },
+                json!({"exitCode":status.code()}),
+            );
+        }
         drop(constraint);
         let (stdout_bytes, stdout_overflow) = stdout_task.await.unwrap_or_default();
         let (stderr_bytes, stderr_overflow) = stderr_task.await.unwrap_or_default();
@@ -603,6 +622,92 @@ pub fn register_tools(registry: &mut ToolRegistry, workspace: Arc<Workspace>) ->
         }),
     )?;
     registry.register_shared(Arc::new(WorkspaceShellTool { workspace }))?;
+    Ok(())
+}
+
+pub(crate) fn register_software_sources(
+    registry: &mut ToolRegistry,
+    support: Arc<crate::software_support::Support>,
+    bridge: Arc<BgiClient>,
+    versions: std::collections::HashMap<String, String>,
+) -> Result<()> {
+    for (name, label, description, schema) in [
+        (
+            "software_source.list",
+            "列出匹配源码",
+            "列出当前软件构建已下载的源码目录。",
+            json!({
+                "type":"object","properties":{"app":{"enum":crate::software_support::APPS},"path":{"type":"string"}},"required":["app"],"additionalProperties":false
+            }),
+        ),
+        (
+            "software_source.search",
+            "搜索匹配源码",
+            "在当前软件构建的只读源码中正则搜索。",
+            json!({
+                "type":"object","properties":{"app":{"enum":crate::software_support::APPS},"path":{"type":"string"},"pattern":{"type":"string"}},
+                "required":["app","pattern"],"additionalProperties":false
+            }),
+        ),
+        (
+            "software_source.read",
+            "读取匹配源码",
+            "读取当前软件构建的源码文件，可指定起始行与行数。",
+            json!({
+                "type":"object","properties":{"app":{"enum":crate::software_support::APPS},"path":{"type":"string"},"startLine":{"type":"integer","minimum":1},
+                "maxLines":{"type":"integer","minimum":1,"maximum":400}},"required":["app","path"],"additionalProperties":false
+            }),
+        ),
+    ] {
+        let support = support.clone();
+        let bridge = bridge.clone();
+        let versions = versions.clone();
+        registry.register(
+            FunctionTool::new(
+                name,
+                description,
+                schema,
+                "core:software-source",
+                move |arguments| {
+                    let app = arguments["app"].as_str().unwrap_or_default();
+                    let connection = versions
+                        .get(app)
+                        .ok_or_else(|| Error::Tool("请先启用对应的软件连接组件。".into()))?;
+                    let info = bridge.info()?;
+                    crate::bridge::origin::require_info(&info)?;
+                    let build = info["hostBuildIdentity"]
+                        .as_str()
+                        .filter(|_| info["enabled"] != false)
+                        .ok_or_else(|| Error::Tool("当前连接未提供可信的软件构建身份。".into()))?;
+                    let root = support
+                        .active_root(app, connection, build)?
+                        .canonicalize()?;
+                    let raw = arguments["path"].as_str().unwrap_or_default();
+                    if !crate::software_support::safe_relative(Path::new(raw.trim())) {
+                        return Err(Error::Tool("请输入相对源码目录的路径。".into()));
+                    }
+                    let resolved = workspace_io::resolve(&root, raw)?;
+                    if !resolved.starts_with(&root) {
+                        return Err(Error::Tool("路径超出源码目录。".into()));
+                    }
+                    let mut args = arguments.clone();
+                    args["path"] = json!(resolved.strip_prefix(&root).expect("scoped path"));
+                    if name == "software_source.list" {
+                        workspace_io::list(&root, &args)
+                    } else if name == "software_source.search" {
+                        workspace_io::search_excluding(&root, &args, &[])
+                    } else {
+                        workspace_io::read(&root, &args)
+                    }
+                },
+            )
+            .with_label(label)
+            .with_execution(ToolExecution {
+                exposure: crate::extension::ToolExposure::OnDemand,
+                ..ToolExecution::read_only()
+            }),
+        )?;
+    }
     Ok(())
 }
 
@@ -1121,6 +1226,59 @@ mod tests {
         assert_eq!(value["stdoutTruncated"].as_bool(), Some(true));
         let stdout = value["stdout"].as_str().unwrap_or_default();
         assert!(stdout.chars().count() <= 2048, "{}", stdout.chars().count());
+    }
+
+    // The live Windows probe deliberately uses only local interpreters with no filesystem writes.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires local Node.js and Python executables"]
+    fn shell_trace_separates_observed_code_processes() {
+        let scratch = Scratch::new("workspace-trace");
+        let journal = Arc::new(
+            crate::runtime::store::journal::Journal::open(&scratch.path().join("trace.sqlite"))
+                .unwrap(),
+        );
+        let run = journal
+            .create("local tracing verification", "verify", "one", 60, None)
+            .unwrap();
+        let registry = registry(scratch.path());
+        let command =
+            "node -e \"setTimeout(() => {}, 550)\"\npython -B -c \"import time; time.sleep(0.55)\"";
+        let args = json!({"command":command,"timeoutMs":20000});
+        let trace = crate::runtime::trace::Trace::new(&journal, &run).with_call("verify-call");
+        let result = crate::runtime::executor()
+            .block_on(trace.scoped(registry.call_async(
+                "workspace.shell",
+                &args,
+                CancellationToken::new(),
+            )))
+            .unwrap();
+        assert_eq!(result["exitCode"], 0, "{result}");
+        let events = journal.events(&run.conversation_id, 0).unwrap();
+        for node in ["exec-other", "exec-nodejs", "exec-python"] {
+            let start = events
+                .iter()
+                .find(|e| e.kind == "trace.activity.started" && e.data["nodeId"] == node)
+                .unwrap_or_else(|| panic!("missing start for {node}"));
+            let end = events
+                .iter()
+                .find(|e| {
+                    e.kind == "trace.activity.finished" && e.data["spanId"] == start.data["spanId"]
+                })
+                .unwrap_or_else(|| panic!("missing end for {node}"));
+            let start_time = time::OffsetDateTime::parse(
+                start.data["observedAt"].as_str().unwrap(),
+                &time::format_description::well_known::Rfc3339,
+            )
+            .unwrap();
+            let end_time = time::OffsetDateTime::parse(
+                end.data["observedAt"].as_str().unwrap(),
+                &time::format_description::well_known::Rfc3339,
+            )
+            .unwrap();
+            assert!(end_time > start_time, "{node}");
+            assert_eq!(end.data["exitCode"], 0);
+        }
     }
 
     /// 真实命令参数含双引号、中文、多行与反引号时仍按原样执行。

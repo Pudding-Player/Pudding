@@ -1,0 +1,694 @@
+use crate::{Error, Result};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Component, Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+const MAX_CATALOG: usize = 2 * 1024 * 1024;
+const MAX_ARCHIVE: u64 = 1024 * 1024 * 1024;
+const MAX_TREE: u64 = 4 * MAX_ARCHIVE;
+pub(crate) const APPS: [&str; 1] = ["bgi"];
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Preferences {
+    pub(crate) auto_connect: bool,
+    pub(crate) launch: bool,
+    pub(crate) reconnect: bool,
+    pub(crate) close_launched: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Artifact {
+    url: String,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceRelease {
+    build_identity: String,
+    display_version: String,
+    source_revision: String,
+    published_at: String,
+    attachment_revision: u32,
+    source_format: u32,
+    compatible_connections: String,
+    artifact: Artifact,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AppReleases {
+    sources: Vec<SourceRelease>,
+    #[serde(default)]
+    connections: Vec<ConnectionRelease>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectionRelease {
+    connection_version: String,
+    platform: String,
+    pudding_compatibility: String,
+    #[serde(default)]
+    supported_builds: Vec<String>,
+    artifact: Artifact,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Catalog {
+    schema_version: u32,
+    sequence: u64,
+    apps: HashMap<String, AppReleases>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Envelope {
+    payload: String,
+    signature: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DownloadState {
+    state: &'static str,
+    received: u64,
+}
+
+struct Download {
+    state: DownloadState,
+    cancel: Arc<AtomicBool>,
+}
+
+pub(crate) struct Support {
+    root: PathBuf,
+    catalog_lock: Mutex<()>,
+    connection_install: Mutex<()>,
+    downloads: Mutex<HashMap<String, Download>>,
+}
+
+impl Support {
+    pub(crate) fn new(user: &Path) -> Self {
+        Self {
+            root: crate::data_directory::path(user).join("software-support"),
+            catalog_lock: Mutex::new(()),
+            connection_install: Mutex::new(()),
+            downloads: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn validate_app(app: &str) -> Result<()> {
+        if APPS.contains(&app) {
+            Ok(())
+        } else {
+            Err(Error::Tool("未知的软件。".into()))
+        }
+    }
+
+    fn read_catalog(&self) -> Result<Option<Catalog>> {
+        match File::open(self.root.join("catalog.json")) {
+            Ok(file) => Ok(Some(decode_catalog(&read_limited(file)?)?.0)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(crate) fn refresh(&self) -> Result<()> {
+        let (url, _) = trust_root()?;
+        https_host(url)?;
+        let bytes = read_limited(
+            client()?
+                .get(url)
+                .timeout(Duration::from_secs(15))
+                .send()?
+                .error_for_status()?,
+        )?;
+        let (next, envelope) = decode_catalog(&bytes)?;
+        let _guard = self.catalog_lock.lock().unwrap();
+        if let Some(previous) = self.read_catalog()? {
+            if previous.sequence > next.sequence {
+                return Err(Error::Tool("分发目录版本比本机缓存旧。".into()));
+            }
+            if previous.sequence == next.sequence {
+                let stored: Envelope =
+                    serde_json::from_reader(File::open(self.root.join("catalog.json"))?)?;
+                if stored.payload == envelope.payload {
+                    return Ok(());
+                }
+                return Err(Error::Tool("分发目录序号冲突。".into()));
+            }
+        }
+        fs::create_dir_all(&self.root)?;
+        crate::config::atomic_write(
+            &self.root.join("catalog.json"),
+            &serde_json::to_value(envelope)?,
+        )
+    }
+
+    fn compatible_releases(&self, app: &str, connection: &str) -> Result<Vec<SourceRelease>> {
+        Self::validate_app(app)?;
+        let connection = semver::Version::parse(connection).ok();
+        let mut releases: Vec<_> = self
+            .read_catalog()?
+            .and_then(|mut catalog| catalog.apps.remove(app))
+            .into_iter()
+            .flat_map(|entry| entry.sources.into_iter())
+            .filter(|item| {
+                connection.as_ref().is_some_and(|version| {
+                    semver::VersionReq::parse(&item.compatible_connections)
+                        .is_ok_and(|rule| rule.matches(version))
+                })
+            })
+            .collect();
+        releases.sort_by(|a, b| {
+            b.attachment_revision
+                .cmp(&a.attachment_revision)
+                .then_with(|| b.published_at.cmp(&a.published_at))
+        });
+        Ok(releases)
+    }
+
+    fn releases(&self, app: &str, connection: &str) -> Result<Vec<SourceRelease>> {
+        let mut releases = self.compatible_releases(app, connection)?;
+        let mut seen = HashSet::new();
+        releases.retain(|release| seen.insert(release.build_identity.clone()));
+        releases.sort_by(|a, b| {
+            b.published_at
+                .cmp(&a.published_at)
+                .then_with(|| b.build_identity.cmp(&a.build_identity))
+        });
+        Ok(releases)
+    }
+
+    fn tree(&self, release: &SourceRelease) -> PathBuf {
+        self.root.join("sources").join(&release.artifact.sha256)
+    }
+
+    fn installed(&self, release: &SourceRelease) -> bool {
+        let directory = self.tree(release);
+        directory.join("tree").is_dir()
+            && fs::read_to_string(directory.join(".pudding-source"))
+                .is_ok_and(|digest| digest == release.artifact.sha256)
+    }
+
+    pub(crate) fn view(&self, app: &str, connection: &str, host: Option<&str>) -> Result<Value> {
+        let releases = self.releases(app, connection)?;
+        let previous = host
+            .map(|build| {
+                self.compatible_releases(app, connection).map(|items| {
+                    items
+                        .into_iter()
+                        .find(|release| release.build_identity == build && self.installed(release))
+                })
+            })
+            .transpose()?
+            .flatten();
+        let downloads = self.downloads.lock().unwrap();
+        let packages: Vec<_> = releases.iter().map(|release| json!({
+            "id":release.artifact.sha256,"version":release.display_version,
+            "publishedAt":release.published_at,"bytes":release.artifact.bytes,
+            "installed":self.installed(release),"current":host==Some(release.build_identity.as_str()),
+            "updateAvailable":host==Some(release.build_identity.as_str()) && previous.as_ref().is_some_and(|item|item.artifact.sha256!=release.artifact.sha256),
+            "download":downloads.get(&release.artifact.sha256).map(|job| &job.state),
+        })).collect();
+        let update = self.connection_update(app, connection, host)?;
+        let pending = self.connection_path(app).is_some_and(|path| {
+            fs::read(path.join(".pudding-plugin/plugin.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .is_some_and(|manifest| manifest["version"] != connection)
+        });
+        Ok(
+            json!({"configured":trust_root().is_ok(),"packages":packages,
+            "connectionUpdate":update.map(|release|json!({"version":release.connection_version,"bytes":release.artifact.bytes})),
+            "connectionPending":pending}),
+        )
+    }
+
+    fn connection_update(
+        &self,
+        app: &str,
+        connection: &str,
+        host: Option<&str>,
+    ) -> Result<Option<ConnectionRelease>> {
+        let Some(current) = semver::Version::parse(connection).ok() else {
+            return Ok(None);
+        };
+        let pudding = semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("product version");
+        let releases = self
+            .read_catalog()?
+            .and_then(|mut catalog| catalog.apps.remove(app));
+        Ok(releases
+            .into_iter()
+            .flat_map(|app| app.connections)
+            .filter_map(|release| {
+                let version = semver::Version::parse(&release.connection_version).ok()?;
+                let compatible = semver::VersionReq::parse(&release.pudding_compatibility)
+                    .ok()?
+                    .matches(&pudding);
+                (version > current
+                    && compatible
+                    && release.platform == "windows-x64"
+                    && cfg!(all(windows, target_arch = "x86_64"))
+                    && (release.supported_builds.is_empty()
+                        || host.is_some_and(|build| {
+                            release.supported_builds.iter().any(|id| id == build)
+                        })))
+                .then_some((version, release))
+            })
+            .max_by(|a, b| a.0.cmp(&b.0))
+            .map(|(_, release)| release))
+    }
+
+    pub(crate) fn connection_path(&self, app: &str) -> Option<PathBuf> {
+        let index = self.root.join("connections").join(format!("{app}.json"));
+        let digest: String = serde_json::from_reader(File::open(index).ok()?).ok()?;
+        if !hex_digest(&digest, 64) {
+            return None;
+        }
+        let pudding = semver::Version::parse(env!("CARGO_PKG_VERSION")).ok()?;
+        let release = self
+            .read_catalog()
+            .ok()??
+            .apps
+            .remove(app)?
+            .connections
+            .into_iter()
+            .find(|release| {
+                release.artifact.sha256 == digest
+                    && release.platform == "windows-x64"
+                    && cfg!(all(windows, target_arch = "x86_64"))
+                    && semver::VersionReq::parse(&release.pudding_compatibility)
+                        .is_ok_and(|rule| rule.matches(&pudding))
+            })?;
+        let path = self.root.join("connections").join(digest).join("tree");
+        let manifest: Value =
+            serde_json::from_reader(File::open(path.join(".pudding-plugin/plugin.json")).ok()?)
+                .ok()?;
+        (manifest["id"] == app && manifest["version"] == release.connection_version).then_some(path)
+    }
+
+    pub(crate) fn install_connection(
+        &self,
+        app: &str,
+        current: &str,
+        host: Option<&str>,
+    ) -> Result<()> {
+        Self::validate_app(app)?;
+        let _guard = self.connection_install.lock().unwrap();
+        let release = self
+            .connection_update(app, current, host)?
+            .ok_or_else(|| Error::Tool("当前软件没有可用的连接组件更新。".into()))?;
+        let digest = &release.artifact.sha256;
+        let destination = self.root.join("connections").join(digest);
+        let manifest_path = Path::new(".pudding-plugin/plugin.json");
+        let validate = |tree: &Path| -> Result<()> {
+            let manifest: crate::extension::plugins::PluginManifest =
+                serde_json::from_reader(File::open(tree.join(manifest_path))?)?;
+            if manifest.schema_version != 1
+                || manifest.id != app
+                || manifest.version != release.connection_version
+                || !manifest.adapters.is_empty()
+                || manifest
+                    .mcp_servers
+                    .iter()
+                    .any(|server| server.validate().is_err())
+                || manifest
+                    .http_tools
+                    .iter()
+                    .any(|tool| tool.execution.validate().is_err())
+            {
+                return Err(Error::Tool("连接组件的版本或软件标识不匹配。".into()));
+            }
+            if !manifest
+                .skills
+                .iter()
+                .all(|path| safe_relative(path) && tree.join(path).is_dir())
+                || manifest.skills.is_empty()
+            {
+                return Err(Error::Tool("连接组件缺少有效的基础技能目录。".into()));
+            }
+            let binary_root = tree.join("bridge");
+            let lock: Value = serde_json::from_str(include_str!("../scripts/bridges.lock.json"))?;
+            let binaries = lock["bridges"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|item| item["id"] == app)
+                .and_then(|item| item["binaries"].as_array())
+                .ok_or_else(|| Error::Tool("缺少连接组件文件清单。".into()))?;
+            if !binaries.iter().all(|item| {
+                item.as_str()
+                    .is_some_and(|name| binary_root.join(name).is_file())
+            }) {
+                return Err(Error::Tool("连接组件文件不完整。".into()));
+            }
+            Ok(())
+        };
+        self.fetch_archive(
+            &release.artifact,
+            &destination,
+            &AtomicBool::new(false),
+            validate,
+        )?;
+        let _catalog = self.catalog_lock.lock().unwrap();
+        if self
+            .connection_update(app, current, host)?
+            .as_ref()
+            .map(|next| &next.artifact.sha256)
+            != Some(digest)
+        {
+            return Err(Error::Conflict("可用版本已变更，请重新检查更新。".into()));
+        }
+        crate::config::atomic_write(
+            &self.root.join("connections").join(format!("{app}.json")),
+            &json!(digest),
+        )
+    }
+
+    pub(crate) fn active_root(&self, app: &str, connection: &str, build: &str) -> Result<PathBuf> {
+        let release = self
+            .compatible_releases(app, connection)?
+            .into_iter()
+            .find(|release| release.build_identity == build && self.installed(release))
+            .ok_or_else(|| Error::Tool("当前构建没有已下载的匹配源码。".into()))?;
+        Ok(self.tree(&release).join("tree"))
+    }
+
+    pub(crate) fn download(
+        self: &Arc<Self>,
+        app: &str,
+        connection: &str,
+        digest: &str,
+    ) -> Result<()> {
+        let release = self
+            .releases(app, connection)?
+            .into_iter()
+            .find(|release| release.artifact.sha256 == digest)
+            .ok_or_else(|| Error::Tool("这份资料已不在兼容目录中。".into()))?;
+        if self.installed(&release) {
+            return Ok(());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut downloads = self.downloads.lock().unwrap();
+        if downloads
+            .get(digest)
+            .is_some_and(|job| job.state.state == "downloading")
+        {
+            return Ok(());
+        }
+        downloads.insert(
+            digest.into(),
+            Download {
+                state: DownloadState {
+                    state: "downloading",
+                    received: 0,
+                },
+                cancel: cancel.clone(),
+            },
+        );
+        drop(downloads);
+        let service = self.clone();
+        std::thread::spawn(move || {
+            let result = service.fetch(&release, &cancel);
+            let mut jobs = service.downloads.lock().unwrap();
+            if let Some(job) = jobs.get_mut(&release.artifact.sha256) {
+                job.state.state = match result {
+                    Ok(()) => "completed",
+                    Err(Error::Cancelled) => "cancelled",
+                    Err(error) => {
+                        log::warn!("分析资料下载失败：{error}");
+                        "failed"
+                    }
+                };
+            }
+        });
+        Ok(())
+    }
+
+    pub(crate) fn cancel(&self, digest: &str) {
+        if let Some(job) = self.downloads.lock().unwrap().get(digest) {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn fetch(&self, release: &SourceRelease, cancel: &AtomicBool) -> Result<()> {
+        let destination = self.tree(release);
+        self.fetch_archive(&release.artifact, &destination, cancel, |_| Ok(()))
+    }
+
+    fn fetch_archive(
+        &self,
+        artifact: &Artifact,
+        destination: &Path,
+        cancel: &AtomicBool,
+        validate: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
+        if fs::read_to_string(destination.join(".pudding-source"))
+            .is_ok_and(|digest| digest == artifact.sha256)
+        {
+            return validate(&destination.join("tree"));
+        }
+        let parent = destination.parent().expect("source store parent");
+        fs::create_dir_all(parent)?;
+        let staging = parent.join(format!(".{}", artifact.sha256));
+        if staging.exists() {
+            fs::remove_dir_all(&staging)?;
+        }
+        fs::create_dir(&staging)?;
+        let result = (|| {
+            let mut response = client()?.get(&artifact.url).send()?.error_for_status()?;
+            let archive = staging.join("download");
+            let mut file = File::create(&archive)?;
+            let mut hash = Sha256::new();
+            let mut total = 0;
+            let mut buffer = [0; 64 * 1024];
+            loop {
+                check_cancel(cancel)?;
+                let count = response.read(&mut buffer)?;
+                if count == 0 {
+                    break;
+                }
+                total += count as u64;
+                if total > artifact.bytes {
+                    return Err(Error::Tool("下载大小超过目录声明。".into()));
+                }
+                file.write_all(&buffer[..count])?;
+                hash.update(&buffer[..count]);
+                if let Some(job) = self.downloads.lock().unwrap().get_mut(&artifact.sha256) {
+                    job.state.received = total;
+                }
+            }
+            if total != artifact.bytes || format!("{:x}", hash.finalize()) != artifact.sha256 {
+                return Err(Error::Tool("分析资料校验失败。".into()));
+            }
+            file.sync_all()?;
+            drop(file);
+            let tree = staging.join("tree");
+            fs::create_dir(&tree)?;
+            unpack(File::open(&archive)?, &tree, cancel)?;
+            validate(&tree)?;
+            fs::remove_file(&archive)?;
+            fs::write(staging.join(".pudding-source"), &artifact.sha256)?;
+            check_cancel(cancel)?;
+            fs::rename(&staging, destination)?;
+            Ok(())
+        })();
+        if result.is_err() && staging.exists() {
+            fs::remove_dir_all(&staging)?;
+        }
+        result
+    }
+}
+
+fn check_cancel(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn read_limited(reader: impl Read) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_CATALOG as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_CATALOG {
+        return Err(Error::Tool("分发目录过大。".into()));
+    }
+    Ok(bytes)
+}
+
+fn trust_root() -> Result<(&'static str, Vec<u8>)> {
+    let url = option_env!("PUDDING_SUPPORT_CATALOG_URL").filter(|value| !value.is_empty());
+    let key = option_env!("PUDDING_SUPPORT_PUBLIC_KEY")
+        .and_then(|value| STANDARD.decode(value).ok())
+        .filter(|key| key.len() == 32);
+    url.zip(key)
+        .ok_or_else(|| Error::Tool("分析资料分发尚未配置。".into()))
+}
+
+fn https_host(raw: &str) -> Result<String> {
+    let url = url::Url::parse(raw).map_err(|_| Error::Tool("无效的制品地址。".into()))?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(Error::Tool("无效的制品地址。".into()));
+    }
+    url.host_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Tool("无效的制品地址。".into()))
+}
+
+fn client() -> Result<reqwest::blocking::Client> {
+    Ok(reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(300))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
+}
+
+fn decode_catalog(bytes: &[u8]) -> Result<(Catalog, Envelope)> {
+    let (_, key) = trust_root()?;
+    let envelope: Envelope = serde_json::from_slice(bytes)?;
+    let invalid = || Error::Tool("分析资料分发目录未通过签名校验。".into());
+    let payload = STANDARD.decode(&envelope.payload).map_err(|_| invalid())?;
+    let signature = STANDARD
+        .decode(&envelope.signature)
+        .map_err(|_| invalid())?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+        .verify(&payload, &signature)
+        .map_err(|_| invalid())?;
+    let mut catalog: Catalog = serde_json::from_slice(&payload)?;
+    if catalog.schema_version != 1 || catalog.sequence == 0 {
+        return Err(invalid());
+    }
+    catalog.apps.retain(|app, _| APPS.contains(&app.as_str()));
+    for releases in catalog.apps.values() {
+        for release in &releases.sources {
+            let artifact = &release.artifact;
+            https_host(&artifact.url)?;
+            if release.source_format != 1
+                || release.attachment_revision == 0
+                || release.build_identity.is_empty()
+                || release.display_version.is_empty()
+                || !hex_digest(&release.source_revision, 40)
+                || !valid_date(&release.published_at)
+                || semver::VersionReq::parse(&release.compatible_connections).is_err()
+                || artifact.bytes == 0
+                || artifact.bytes > MAX_ARCHIVE
+                || !hex_digest(&artifact.sha256, 64)
+            {
+                return Err(Error::Tool("分析资料分发目录包含无效版本。".into()));
+            }
+        }
+        for release in &releases.connections {
+            https_host(&release.artifact.url)?;
+            if release.artifact.bytes == 0
+                || release.artifact.bytes > MAX_ARCHIVE
+                || !hex_digest(&release.artifact.sha256, 64)
+                || semver::Version::parse(&release.connection_version).is_err()
+                || semver::VersionReq::parse(&release.pudding_compatibility).is_err()
+            {
+                return Err(Error::Tool("分发目录包含无效的连接组件。".into()));
+            }
+        }
+    }
+    Ok((catalog, envelope))
+}
+
+fn hex_digest(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn valid_date(value: &str) -> bool {
+    let [year, month, day]: [&str; 3] = match value.split('-').collect::<Vec<_>>().try_into() {
+        Ok(date) => date,
+        Err(_) => return false,
+    };
+    if year.len() != 4
+        || month.len() != 2
+        || day.len() != 2
+        || ![year, month, day]
+            .iter()
+            .all(|part| part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return false;
+    }
+    let Ok(month) = time::Month::try_from(month.parse::<u8>().unwrap_or(0)) else {
+        return false;
+    };
+    time::Date::from_calendar_date(year.parse().unwrap_or(0), month, day.parse().unwrap_or(0))
+        .is_ok()
+}
+
+fn unpack(file: File, root: &Path, cancel: &AtomicBool) -> Result<()> {
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    let mut bytes = 0;
+    let mut files = 0;
+    for (index, entry) in archive.entries()?.enumerate() {
+        check_cancel(cancel)?;
+        let mut entry = entry?;
+        bytes += entry.size();
+        if index >= 100_000 || bytes > MAX_TREE {
+            return Err(Error::Tool("源码压缩包超过解包限制。".into()));
+        }
+        let path = entry.path()?;
+        if !safe_relative(&path)
+            || !(entry.header().entry_type().is_file() || entry.header().entry_type().is_dir())
+        {
+            return Err(Error::Tool("源码压缩包包含不受支持的路径或链接。".into()));
+        }
+        if entry.header().entry_type().is_file() {
+            files += 1;
+        }
+        if !entry.unpack_in(root)? {
+            return Err(Error::Tool("源码压缩包路径超出目录。".into()));
+        }
+    }
+    if files == 0 {
+        return Err(Error::Tool("源码压缩包没有文件。".into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn safe_relative(path: &Path) -> bool {
+    path.components().all(|part| match part {
+        Component::CurDir => true,
+        Component::Normal(name) => {
+            let name = name.to_string_lossy();
+            let prefix = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+            !name.ends_with([' ', '.'])
+                && !name.contains(['\\', ':', '<', '>', '|', '?', '*', '"'])
+                && !name.chars().any(char::is_control)
+                && !matches!(prefix.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+                && !((prefix.starts_with("COM") || prefix.starts_with("LPT"))
+                    && prefix[3..].chars().count() == 1
+                    && prefix[3..]
+                        .chars()
+                        .all(|c| matches!(c, '1'..='9' | '¹' | '²' | '³')))
+        }
+        _ => false,
+    })
+}
