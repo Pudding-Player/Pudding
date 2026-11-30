@@ -19,7 +19,7 @@ const zh = {
   latest: "暂无可用更新。",
   download: "下载更新",
   downloading: "正在下载并校验…",
-  install: "安装并重启",
+  install: "重启更新",
   installing: "正在准备重启…",
   available: "发现新版本",
   revised: "当前版本有修订",
@@ -40,7 +40,7 @@ const en: typeof zh = {
   latest: "No update available.",
   download: "Download update",
   downloading: "Downloading and verifying…",
-  install: "Install and restart",
+  install: "Restart to update",
   installing: "Preparing restart…",
   available: "New version available",
   revised: "A revision is available",
@@ -324,6 +324,11 @@ export function ReleaseNotifications({ paused = false }: { paused?: boolean }) {
   const announced = useRef("");
   const [error, setError] = useState("");
   const [restarting, setRestarting] = useState(false);
+  useEffect(() => {
+    if (!open || paused || !ready || restarting) return;
+    const timer = window.setTimeout(() => setOpen(false), 8000);
+    return () => window.clearTimeout(timer);
+  }, [open, paused, ready, restarting]);
   useEffect(() => {
     if (
       !state?.downloaded ||
