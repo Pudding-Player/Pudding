@@ -1,23 +1,20 @@
 {
-  "name": "pudding-ui",
+  "name": "pudding-desktop",
   "version": "0.3.0",
   "description": "Desktop agent for game scripting tools, with a BetterGI plugin",
   "private": true,
   "type": "module",
-  "workspaces": [
-    "packages/*"
-  ],
   "scripts": {
     "bridges:fetch": "node scripts/bridges.mjs fetch",
     "bridges:status": "node scripts/bridges.mjs status",
     "bridges:lock": "node scripts/bridges.mjs lock",
     "bridges:build": "node scripts/bridges.mjs build",
     "dev": "vite",
-    "frame": "node scripts/frame.mjs dev",
-    "frame:setup": "node scripts/frame.mjs setup",
-    "frame:typecheck": "node scripts/frame.mjs typecheck",
-    "frame:build": "node scripts/frame.mjs build",
-    "frame:serve": "node scripts/frame.mjs serve",
+    "frame": "pnpm --dir packages/ui run preview",
+    "frame:setup": "pnpm --dir packages/ui install --frozen-lockfile",
+    "frame:typecheck": "pnpm --dir packages/ui exec tsc -p preview/tsconfig.json --noEmit",
+    "frame:build": "pnpm --dir packages/ui/preview run build",
+    "frame:serve": "pnpm --dir packages/ui/preview run serve",
     "test:frame": "node tests/ui/frame-ui-check.mjs",
     "android:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/android.ps1 -Action build",
     "android:publish": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/android.ps1 -Action publish",
@@ -25,9 +22,9 @@
     "android:check": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/android.ps1 -Action check",
     "prebackend": "node scripts/bridges.mjs prepare",
     "backend": "cargo run --no-default-features --features dev-ipc --bin pudding-dev",
-    "desktop": "npm run dist && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -Action Desktop",
+    "desktop": "pnpm run dist && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -Action Desktop",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "build": "node scripts/release-version.mjs && npm run typecheck && vite build",
+    "build": "node scripts/release-version.mjs && pnpm run ui:build && pnpm run typecheck && vite build",
     "dist": "cmd /c scripts\\build.cmd",
     "clean:rust": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/clean-rust.ps1",
     "test": "node --test cloudflare/worker.test.mjs scripts/r2-budget.test.mjs scripts/release-version.test.mjs scripts/build-boundary.test.mjs scripts/replace-release.test.mjs",
@@ -39,13 +36,14 @@
     "video:film": "node video/make-video.mjs",
     "video:preview": "node video/make-video.mjs --preview",
     "video:check": "node video/make-video.mjs --check",
-    "check:repo": "node scripts/check-repository.mjs"
+    "check:repo": "node scripts/check-repository.mjs",
+    "ui:build": "pnpm --dir packages/ui run build"
   },
   "engines": {
     "node": ">=22.18"
   },
   "dependencies": {
-    "@pudding/ui": "*",
+    "@pudding/ui": "workspace:*",
     "@vitejs/plugin-react": "^6.1.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
@@ -67,5 +65,6 @@
     "three": "^0.186.1",
     "typescript": "^5.8.0"
   },
-  "license": "GPL-3.0-only"
+  "license": "GPL-3.0-only",
+  "packageManager": "pnpm@11.22.0"
 }

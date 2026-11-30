@@ -20,9 +20,14 @@ jobs:
       TMP: ${{ github.workspace }}\target\tmp
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - name: Prepare build cache
         shell: pwsh
         run: New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.22.0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -34,10 +39,10 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
-      - run: npm ci
-      - run: npm run check:repo
-      - run: npm run build
-      - run: npm test
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check:repo
+      - run: pnpm run build
+      - run: pnpm test
       - run: cargo fmt --all -- --check
       - run: cargo check
       - run: cargo check --no-default-features
@@ -65,7 +70,7 @@ jobs:
           }
           exit $result
       - name: Build assembled installer
-        run: npm run dist
+        run: pnpm run dist
       - uses: actions/upload-artifact@v4
         with:
           name: pudding-windows-installer

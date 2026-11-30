@@ -409,8 +409,6 @@ export const api = {
     }),
   pinConversation: (id: string, pinned: boolean) =>
     invoke("conversation.setPinned", { id, pinned }),
-  archiveConversation: (id: string, archived: boolean) =>
-    invoke("conversation.setArchived", { id, archived }),
   setConversationModel: (id: string, modelId: string) =>
     invoke("conversation.setModel", { id, modelId }),
   deleteConversation: (id: string, confirmed = false) =>

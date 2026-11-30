@@ -7,7 +7,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const scratch = resolve(root, "target/.tmp/cloudflare-deploy");
 const dryRun = process.argv.includes("--dry-run");
 const packageVersion = "4.147.0";
-const command = process.platform === "win32" ? "npm.cmd" : "npm";
+const command = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
 const temporary = process.env.PUDDING_BUILD_TMP || resolve(root, "target/tmp");
 const env = {
   ...process.env,

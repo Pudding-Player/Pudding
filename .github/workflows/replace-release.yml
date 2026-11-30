@@ -41,6 +41,7 @@ jobs:
           if ($env:REPLACE_EXPECTED_SHA256 -notmatch '^[a-f0-9]{64}$') { throw 'Exact original SHA-256 required' }
       - uses: actions/checkout@v4
         with:
+          submodules: true
           ref: ${{ inputs.source_commit }}
       - name: Load replacement tooling into this single checkout
         shell: pwsh
@@ -53,6 +54,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Missing replacement tooling: $path" }
             [IO.File]::WriteAllText((Join-Path $PWD $path), ($text -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
           }
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.22.0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -64,7 +68,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
-      - run: npm ci
+      - run: pnpm install --frozen-lockfile
       - name: Validate migration and replacement rollback
         run: |
           cargo fmt --all -- --check
@@ -73,11 +77,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Migration regression tests failed' }
           node --test scripts/replace-release.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Replacement rollback tests failed' }
-          npm test
+          pnpm test
           if ($LASTEXITCODE -ne 0) { throw 'Release contract tests failed' }
       - name: Build the pinned hotfix source
         shell: cmd
-        run: npm run dist
+        run: pnpm run dist
       - name: Replace and verify the active stable package
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}

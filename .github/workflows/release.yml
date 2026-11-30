@@ -52,9 +52,14 @@ jobs:
       R2_BUCKET: sleepy-doll-releases
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - name: Prepare build cache
         shell: pwsh
         run: New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.22.0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -68,7 +73,7 @@ jobs:
         env:
           RELEASE_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.channel || '' }}
         run: node scripts/release-version.mjs --github
-      - run: npm ci
+      - run: pnpm install --frozen-lockfile
         if: ${{ inputs.uploaded_run == '' }}
       - name: Recover verified uploaded package
         if: ${{ inputs.uploaded_run != '' }}
@@ -80,7 +85,7 @@ jobs:
       - name: Build product
         if: ${{ inputs.uploaded_run == '' }}
         shell: cmd
-        run: npm run dist
+        run: pnpm run dist
       - name: Upload and verify R2 files
         if: ${{ inputs.uploaded_run == '' }}
         env:

@@ -14,7 +14,7 @@ Pudding 是游戏脚本工具的通用本地桌面助手，目前适配 BetterGI
 - `.cmd` 必须为 ASCII；脚本从自身位置解析仓库根目录。
 - 构建、开发运行、组包暂存、报告和验证数据按 `AGENTS.md` 归入 `target/`；`dist/` 仅放最终软件交付物；宣传片沿用 `video/output/`。工具临时目录必须重定向到项目缓存。
 - 构建覆盖程序文件，保留 `user/` 与含 token 的现有配置；打包按 `scripts/pack-payload.ps1` 的清单执行，不能直接压缩工作安装目录。
-- `package-lock.json` 与 `Cargo.lock` 随仓库提交，保证开源构建可复现；改动依赖后同步更新锁文件。
+- `pnpm-lock.yaml` 与 `Cargo.lock` 随仓库提交，保证开源构建可复现；改动依赖后同步更新锁文件。
 - 生成报告不进 Git；桥内嵌的 `managed/generated/host-documentation.json`、插件功能索引与 `dev/fixtures/` 是构建或测试输入，更新时核对生成来源。
 - 工程脚本通过 `scripts/remove-build-output.ps1` 清理白名单输出，本维护工作站自动转交 `E:\tools\Remove-Directory.ps1`；仅删除已核实属于目标范围的资源，检查退出码与路径是否还存在。
 
@@ -26,3 +26,5 @@ Pudding 是游戏脚本工具的通用本地桌面助手，目前适配 BetterGI
 - 文档、注释与界面使用简体中文技术文体；内部字段和接口名不直接倾倒给普通用户。
 - 交付前执行改动相关的检查；Rust 改动还需格式检查、两种默认特性组合检查与本地 clippy，具体命令见开发文档。
 - 核对结果与证据边界，清理本次调试资源；说明保留文件、未清理路径与未验证事项。
+
+- Web UI 源码由 packages/ui/ 子模块对应的 Pudding-Player/Pudding-UI 维护。使用 pnpm install --frozen-lockfile，主程序构建先运行 UI 的 build；gitlink 是 UI 版本事实源。

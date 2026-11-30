@@ -334,7 +334,7 @@ async function main() {
       );
     },
     gateway(digest, paused) {
-      run(process.platform === "win32" ? "npm.cmd" : "npm", [
+      run(process.platform === "win32" ? "pnpm.cmd" : "pnpm", [
         "exec",
         "--yes",
         "--package=wrangler@4.147.0",

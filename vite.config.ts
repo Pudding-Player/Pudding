@@ -105,6 +105,7 @@ const releaseNotesPath = new URL(
 );
 
 export default defineConfig({
+  resolve: { dedupe: ["react", "react-dom"] },
   plugins: [react(), designCssLast(), ipcProxy()],
   // 版本号唯一来源是 package.json：更新弹窗拿它和本地记录比对。
   define: {

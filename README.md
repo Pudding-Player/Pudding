@@ -47,14 +47,14 @@
 Windows 构建需要 Rust stable、Node.js 22.18+、.NET 8 SDK 和 Visual Studio 2022 C++ Build Tools；主程序运行需要 WebView2 Runtime。
 
 ```powershell
-git clone https://github.com/Pudding-Player/Pudding.git
+git clone --recurse-submodules https://github.com/Pudding-Player/Pudding.git
 cd Pudding
-npm run bridges:fetch
-npm ci
-npm run dist
+pnpm run bridges:fetch
+pnpm install --frozen-lockfile
+pnpm run dist
 ```
 
-完整构建在 `dist/` 生成当前版本安装包、SHA-256 校验文件和本地构建清单。`npm run desktop` 在 `target/dev/desktop/` 组装并启动开发程序，用户数据不进入交付目录。目录职责见 [AGENTS.md](AGENTS.md)，仓库拆分与完整构建链路见[仓库与构建链路](docs/repositories.md)。
+完整构建在 `dist/` 生成当前版本安装包、SHA-256 校验文件和本地构建清单。`pnpm run desktop` 在 `target/dev/desktop/` 组装并启动开发程序，用户数据不进入交付目录。目录职责见 [AGENTS.md](AGENTS.md)，仓库拆分与完整构建链路见[仓库与构建链路](docs/repositories.md)。
 
 </details>
 
@@ -68,3 +68,7 @@ npm run dist
 ## 许可
 
 本项目以 [GNU GPL v3.0（GPL-3.0-only）](LICENSE) 发布，Copyright © 2026 Pudding contributors。BetterGI 等宿主工具、第三方依赖与外部资源是独立项目，分别遵循其原许可与资源使用条件。
+
+## 共享 UI
+
+[Pudding UI](https://github.com/Pudding-Player/Pudding-UI) 独立维护组件源码。主仓在 packages/ui 固定子模块提交，构建时先编译 @pudding/ui，再打包主窗口与托盘。已有检出执行 git submodule update --init packages/ui 获取固定版本。独立预览和 [Moduloom 框架](https://github.com/Moduloom/moduloom) 接入说明见 UI 仓库。

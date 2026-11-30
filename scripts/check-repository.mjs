@@ -12,6 +12,9 @@ const allowedRoot = new Set([
   ".cursor",
   ".zcode",
   ".gitignore",
+  ".gitmodules",
+  "pnpm-workspace.yaml",
+  "pnpm-lock.yaml",
   ".gitattributes",
   ".npmrc",
   ".prettierrc",
@@ -72,7 +75,7 @@ const bridgeFiles = bridgeLock.bridges.flatMap(bridge => {
   }).split('\0').filter(Boolean).map(file => `${bridge.path}/${file}`);
 });
 const files = [...new Set([...listed.split("\0").filter(Boolean), ...bridgeFiles])].filter((file) =>
-  existsSync(resolve(root, file)),
+  existsSync(resolve(root, file)) && file !== "packages/ui",
 );
 const sensitive =
   /(?:^|\/)(?:user|node_modules|dist|target|test|\.pudding)\/|\.(?:db(?:-shm|-wal)?|log|pem|key|pfx|p12)$/i;

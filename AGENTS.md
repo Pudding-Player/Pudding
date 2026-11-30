@@ -4,7 +4,7 @@
 
 ## 1. 源码事实源
 
-- Pudding 主仓正式源码位于 `E:\BetterGIProject\Sleepy-Doll`。原地修改，保留用户及其他任务已有改动。桥层已授权拆分为四个独立仓库，各自唯一正式检出位于 `bridges/<ID>/`；UI 继续由本仓 monorepo 维护。
+- Pudding 主仓正式源码位于 `E:\BetterGIProject\Sleepy-Doll`。原地修改，保留用户及其他任务已有改动。桥层已授权拆分为四个独立仓库，各自唯一正式检出位于 `bridges/<ID>/`；Web UI 已拆为独立仓库 Pudding-Player/Pudding-UI，唯一正式检出为 packages/ui/。
 - 未经用户明确要求，不复制仓库，不创建 worktree、镜像仓库、分支副本或另一个项目目录。工具确实要求临时副本时，先检查可复用路径，登记用途与清理时机；同一项目同时最多一个。
 - 新文件必须能说明所属模块、用途和生命周期。先复用下表中的位置；禁止随手新增一个“暂时放东西”的目录。目录已存在或被 `.gitignore` 忽略，都不表示可以继续向其中堆文件。
 
@@ -14,7 +14,7 @@
 | --- | --- |
 | `src/` | Rust 桌面壳、Agent、持久化、桥适配、安装引擎及 Slint 原生安装界面源码。 |
 | `web/` | 主程序、托盘的 React 页面与应用层样式。生产构建写入 `target/ui/`，不写 `web/dist/`。 |
-| `packages/` | 仓库内共享模块，如 `ui/`、`ui-android/`；禁止复制一套组件实现到其他页面目录。 |
+| `packages/` | 共享模块及固定版本的 UI 子模块，如 `ui/`、`ui-android/`；禁止复制一套组件实现到其他页面目录。 |
 | `bridges/` | 四个独立桥仓的唯一正式检出：`bgi/`、`march7th/`、`zzz/`、`maaend/`。主仓忽略源码，通过 `scripts/bridges.lock.json` 锁定并自动获取。独立构建使用各桥 `target/`，主仓组装通过显式输出参数汇总到主仓 `target/bridge/`。 |
 | `plugins/` | 主仓维护的通用插件、技能和资源；宿主桥插件源码归各自 `bridges/<ID>/plugins/<ID>/`，不在此复制。开发装载资源生成到 `target/dev/plugins/`。 |
 | `android/` | Android 工程源码与工具链必需配置。自有构建、Gradle 缓存和运行期临时文件归 `target/android/`、`target/tmp/android/`；工具不可避免的标准目录不得另复制一份。 |
