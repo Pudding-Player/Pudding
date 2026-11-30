@@ -84,6 +84,9 @@ importers:
       react-dom:
         specifier: ^19.0.0
         version: 19.2.8(react@19.2.8)
+      semver:
+        specifier: ^7.8.6
+        version: 7.8.6
       typescript:
         specifier: ^5.9.0
         version: 5.9.3

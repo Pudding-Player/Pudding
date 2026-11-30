@@ -66,6 +66,18 @@ fn version_parts(version: &str) -> Result<semver::Version> {
     semver::Version::parse(version).map_err(|_| Error::Config("版本号必须符合 SemVer".into()))
 }
 
+/// 与 BGI Semver 3 的 CompareSortOrderTo 一致，同优先级时逐段按 ASCII 比较构建标识。
+pub(crate) fn compare_versions(left: &str, right: &str) -> Result<std::cmp::Ordering> {
+    let left = version_parts(left)?;
+    let right = version_parts(right)?;
+    Ok(left.cmp_precedence(&right).then_with(|| {
+        left.build
+            .as_str()
+            .split('.')
+            .cmp(right.build.as_str().split('.'))
+    }))
+}
+
 fn validate_channel(version: &str, channel: &str) -> Result<()> {
     let version = version_parts(version)?;
     if !matches!(channel, "stable" | "test") || (channel == "stable" && !version.pre.is_empty()) {
@@ -289,9 +301,7 @@ impl Distribution {
         }
         let release: Release = serde_json::from_slice(&bytes)?;
         validate_release(&release, &channel)?;
-        let newer = version_parts(&release.version)?
-            .cmp_precedence(&version_parts(env!("CARGO_PKG_VERSION"))?)
-            .is_gt();
+        let newer = compare_versions(&release.version, env!("CARGO_PKG_VERSION"))?.is_gt();
         if self
             .release
             .lock()
@@ -423,12 +433,7 @@ mod tests {
                     .is_lt()
             );
         }
-        assert!(
-            version_parts("0.2.0+one")
-                .unwrap()
-                .cmp_precedence(&version_parts("0.2.0+two").unwrap())
-                .is_eq()
-        );
+        assert!(compare_versions("0.2.0+one", "0.2.0+two").unwrap().is_lt());
     }
 
     #[test]

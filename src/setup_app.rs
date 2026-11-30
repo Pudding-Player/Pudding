@@ -195,10 +195,8 @@ fn show_form(ui: &SetupWindow, c: &Context) {
 }
 
 fn newer(version: &str) -> bool {
-    semver::Version::parse(version)
-        .ok()
-        .zip(semver::Version::parse(setup::version()).ok())
-        .is_some_and(|(a, b)| a > b)
+    crate::distribution::compare_versions(version, setup::version())
+        .is_ok_and(|ordering| ordering.is_gt())
 }
 
 fn show_runtime(ui: &SetupWindow) {

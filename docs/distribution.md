@@ -18,7 +18,7 @@
 - `stable`：正式通道，GitHub Release 取消 Pre-release 并标记 Latest，不接受带预发布后缀的版本。
 - `test`：测试通道，GitHub Release 标记 Pre-release，不标记 Latest。
 - 支持 BetterGI 使用的 SemVer 后缀，例如 `0.2.0-alpha.1`，也支持 `-beta.1`、`-rc.1`。这些仅是命名示例，不指定下一稳定版的版本号。
-- 同一基础版本按 `alpha.2 < alpha.10 < beta.1 < rc.1 < 无预发布后缀的版本` 比较；构建信息 `+build` 不改变更新优先级。
+- 同一基础版本按 `alpha.2 < alpha.10 < beta.1 < rc.1 < 无预发布后缀的版本` 比较；构建标识 `+build` 在主版本和预发布标识相同时按点分段、以 ASCII 字典序比较，与 BGI 的 Semver 3 CompareSortOrderTo 一致。
 
 ## 发布步骤
 

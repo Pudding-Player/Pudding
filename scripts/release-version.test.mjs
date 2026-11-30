@@ -20,7 +20,7 @@ test('SemVer 排序支持数字测试序号和测试转正式', () => {
     assert.equal(compareVersions(versions[i - 1], versions[i]), -1);
     assert.equal(compareVersions(versions[i], versions[i - 1]), 1);
   }
-  assert.equal(compareVersions('0.2.0+one', '0.2.0+two'), 0);
+  assert.equal(compareVersions('0.2.0+one', '0.2.0+two'), -1);
 });
 
 test('非法版本和路径不能通过发布校验', () => {
