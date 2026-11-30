@@ -81,6 +81,7 @@ async function canPromote(currentUrl, manifest) {
 async function githubFeed(manifest) {
   const channelTag = `channel-${manifest.channel}`;
   const content = Buffer.from(JSON.stringify({...manifest, url:`https://github.com/${githubRepo}/releases/download/v${manifest.version}/Pudding-${manifest.version}-setup.exe`}, null, 2)+'\n');
+  if (content.length > 128 * 1024) throw Error('更新清单超过客户端允许的大小');
   const publicUrl = `https://github.com/${githubRepo}/releases/download/${channelTag}/latest.json`;
   if (!await canPromote(publicUrl, manifest)) return;
   let feed = await github(`/releases/tags/${channelTag}`, 'GET', undefined, true);

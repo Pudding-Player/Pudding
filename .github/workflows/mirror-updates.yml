@@ -22,7 +22,14 @@ jobs:
        (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      TEMP: ${{ github.workspace }}/target/tmp
+      TMP: ${{ github.workspace }}/target/tmp
+      TMPDIR: ${{ github.workspace }}/target/tmp
+      NODE_DISABLE_COMPILE_CACHE: "1"
     steps:
+      - name: Prepare workflow temporary directory
+        run: mkdir -p "$TMPDIR"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0

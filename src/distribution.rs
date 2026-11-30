@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -82,6 +82,7 @@ pub struct Distribution {
     delivery: Mutex<EventDelivery>,
     progress: Mutex<UpdateProgress>,
     background: Arc<Background>,
+    preference_revision: AtomicU64,
 }
 
 /// 出口与积压队列共用一把锁：注册时的 drain 与新事件的入队/直发原子完成，
@@ -223,6 +224,7 @@ impl Distribution {
                 ..Default::default()
             }),
             background: Arc::new(Background::default()),
+            preference_revision: AtomicU64::new(0),
         };
         service.save()?;
         Ok(service)
@@ -254,6 +256,7 @@ impl Distribution {
         }
         *self.release.lock().unwrap() = None;
         *self.downloaded.lock().unwrap() = None;
+        self.preference_revision.fetch_add(1, Ordering::AcqRel);
         *self.progress.lock().unwrap() = UpdateProgress {
             phase: "idle",
             ..Default::default()
@@ -305,12 +308,21 @@ impl Distribution {
 
     pub fn configure_updates(&self, route: UpdateRoute, automatic: bool) -> Result<Value> {
         let _operation = self.operation.lock().unwrap();
+        let route_changed = self.preferences.lock().unwrap().route != route;
         {
             let mut preferences = self.preferences.lock().unwrap();
             preferences.route = route;
             preferences.automatic_updates = automatic;
         }
         self.save()?;
+        self.preference_revision.fetch_add(1, Ordering::AcqRel);
+        if route_changed && self.downloaded.lock().unwrap().is_none() {
+            *self.release.lock().unwrap() = None;
+            *self.progress.lock().unwrap() = UpdateProgress {
+                phase: "idle",
+                ..Default::default()
+            };
+        }
         *self.background.wake.lock().unwrap() = true;
         self.background.changed.notify_all();
         Ok(self.state())
@@ -344,14 +356,21 @@ impl Distribution {
                 let enabled = service.preferences.lock().unwrap().automatic_updates;
                 let ready = service.downloaded.lock().unwrap().is_some();
                 if enabled && !ready {
+                    let revision = service.preference_revision.load(Ordering::Acquire);
                     let outcome = service.check().and_then(|state| {
-                        if state["release"].is_object() {
+                        if state["release"].is_object()
+                            && service.preferences.lock().unwrap().automatic_updates
+                            && revision == service.preference_revision.load(Ordering::Acquire)
+                        {
                             service.download()
                         } else {
                             Ok(state)
                         }
                     });
                     if let Err(error) = outcome {
+                        if revision != service.preference_revision.load(Ordering::Acquire) {
+                            continue;
+                        }
                         let mut progress = service.progress.lock().unwrap();
                         progress.phase = "idle";
                         progress.error = Some(error.user_message());
