@@ -217,7 +217,6 @@ export function ChatPage({
     setError("");
     setSending(false);
     setPendingModel(null);
-    follow.current = true;
   }, [draftKey]);
   useEffect(() => {
     onComposerDraft?.(!conversationId && prompt.trim().length > 0);

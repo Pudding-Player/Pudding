@@ -17,11 +17,23 @@ export function useConversationScroll(
   unread: (value: boolean) => void,
 ) {
   const latest = useRef<() => void>(() => {});
+  const previousView = useRef<{
+    key: string;
+    root: HTMLDivElement;
+  } | null>(null);
   const unreadCallback = useRef(unread);
   unreadCallback.current = unread;
   useLayoutEffect(() => {
     const root = scroll.current;
     if (!root) return;
+    const entering =
+      previousView.current?.key !== viewKey ||
+      previousView.current?.root !== root;
+    previousView.current = { key: viewKey, root };
+    if (entering) {
+      follow.current = true;
+      unreadCallback.current(false);
+    }
     let frame = 0,
       velocity = 0,
       lastTime = 0,
@@ -32,6 +44,13 @@ export function useConversationScroll(
       newContent = false;
     let expected = -1,
       unreadState = false;
+    // 进入时先在布局阶段定位历史，再让入场动效显现内容。
+    // 已显示对话的后续内容增长继续使用下方的平滑跟随。
+    if (follow.current) {
+      root.scrollTop = Math.max(0, root.scrollHeight - root.clientHeight);
+      expected = root.scrollTop;
+    }
+    position = root.scrollTop;
     let selecting = false,
       touchY = 0;
     let readingActivity: { summary: Element; wasFollowing: boolean } | null =
