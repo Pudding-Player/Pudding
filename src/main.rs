@@ -301,6 +301,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let controller = Arc::new(AppController::load(&config_path)?);
+    controller.distribution.start_background();
     {
         let distribution = controller.distribution.clone();
         thread::spawn(move || distribution.startup());

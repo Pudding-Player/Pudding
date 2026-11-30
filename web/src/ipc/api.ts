@@ -218,6 +218,14 @@ export const api = {
     invoke("memory.delete", { id, revision }),
   releaseState: () => invoke<ReleaseState>("release.state"),
   releaseCheck: () => invoke<ReleaseState>("release.check"),
+  releaseConfigureUpdates: (
+    route: "auto" | "github" | "cnb",
+    automaticUpdates: boolean,
+  ) =>
+    invoke<ReleaseState>("release.configureUpdates", {
+      route,
+      automaticUpdates,
+    }),
   releaseConfigure: (analyticsEnabled: boolean, channel: string) =>
     invoke<ReleaseState>("release.configure", { analyticsEnabled, channel }),
   releaseDownload: () => invoke<ReleaseState>("release.download"),
@@ -479,6 +487,15 @@ export const api = {
 };
 
 export interface ReleaseState {
+  route?: "auto" | "github" | "cnb";
+  automaticUpdates?: boolean;
+  update?: {
+    phase: "idle" | "checking" | "downloading" | "ready";
+    received: number;
+    total: number;
+    source: "github" | "cnb" | "legacy" | null;
+    error: string | null;
+  };
   currentVersion: string;
   currentChannel: "test" | "stable";
   channel: "test" | "stable";

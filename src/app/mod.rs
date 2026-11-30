@@ -60,6 +60,7 @@ pub struct AppController {
 
 impl AppController {
     pub fn shutdown(&self) {
+        self.distribution.stop_background();
         self.scheduler.shutdown();
         if self.bound_only {
             self.supervisor.shutdown_bound_only();
@@ -312,6 +313,12 @@ impl AppController {
                 Ok(json!({"deleted":true}))
             }
             "release.state" => Ok(self.distribution.state()),
+            "release.configureUpdates" => self.distribution.configure_updates(
+                serde_json::from_value(params["route"].clone())?,
+                params["automaticUpdates"]
+                    .as_bool()
+                    .ok_or_else(|| Error::Config("automaticUpdates 必须是布尔值".into()))?,
+            ),
             "release.check" => {
                 let result = self.distribution.check();
                 let distribution = self.distribution.clone();

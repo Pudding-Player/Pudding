@@ -1,0 +1,51 @@
+.update-ready-notice {
+  position: fixed;
+  inset: auto 24px 24px auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: max-content;
+  max-width: min(560px, calc(100vw - 32px));
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--layout-radius);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  opacity: 0;
+  font-size: 15px;
+  line-height: 1.6;
+}
+.update-ready-notice > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.update-ready-notice > button {
+  flex: 0 0 auto;
+}
+.update-ready-notice > .icon-button {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  color: var(--muted);
+}
+.update-ready-notice .icon-button svg {
+  width: 20px;
+  height: 20px;
+}
+@media (max-width: 560px) {
+  .update-ready-notice {
+    right: 16px;
+    bottom: 16px;
+    flex-wrap: wrap;
+  }
+  .update-ready-notice > span {
+    flex-basis: calc(100% - 40px);
+  }
+  .update-ready-notice > .primary-action {
+    order: 2;
+    margin-left: auto;
+  }
+}

@@ -7,9 +7,14 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
+mod sources;
+pub use sources::Route as UpdateRoute;
 
 const SERVICE: &str = "https://sleepy-doll.restless-nh3.com";
 const DOWNLOAD_HOST: &str = "sleepy-doll-download.restless-nh3.com";
@@ -40,6 +45,31 @@ struct Preferences {
     analytics_enabled: bool,
     channel: String,
     pending_version: Option<String>,
+    #[serde(default)]
+    route: UpdateRoute,
+    #[serde(default = "automatic_updates")]
+    automatic_updates: bool,
+}
+const fn automatic_updates() -> bool {
+    true
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateProgress {
+    phase: &'static str,
+    received: u64,
+    total: u64,
+    source: Option<sources::Source>,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+struct Background {
+    started: AtomicBool,
+    stopped: AtomicBool,
+    wake: Mutex<bool>,
+    changed: Condvar,
 }
 
 pub struct Distribution {
@@ -50,6 +80,8 @@ pub struct Distribution {
     operation: Mutex<()>,
     session_id: u64,
     delivery: Mutex<EventDelivery>,
+    progress: Mutex<UpdateProgress>,
+    background: Arc<Background>,
 }
 
 /// 出口与积压队列共用一把锁：注册时的 drain 与新事件的入队/直发原子完成，
@@ -122,13 +154,29 @@ fn validate_release(release: &Release, channel: &str) -> Result<()> {
     });
     if release.channel != channel
         || url.scheme() != "https"
-        || url.host_str() != Some(DOWNLOAD_HOST)
         || !url.username().is_empty()
         || url.password().is_some()
         || url.port().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
-        || !installer_paths.iter().any(|path| url.path() == path)
+        || !(url.host_str() == Some(DOWNLOAD_HOST)
+            && installer_paths.iter().any(|path| url.path() == path)
+            || url.host_str() == Some("github.com")
+                && url.path()
+                    == format!(
+                        "/{}/releases/download/v{}/Pudding-{}-setup.exe",
+                        sources::GITHUB_REPO,
+                        release.version,
+                        release.version
+                    )
+            || url.host_str() == Some("cnb.cool")
+                && url.path()
+                    == format!(
+                        "/{}/-/releases/download/v{}/Pudding-{}-setup.exe",
+                        sources::CNB_REPO,
+                        release.version,
+                        release.version
+                    ))
         || release.size == 0
         || release.size > MAX_INSTALLER
         || release.sha256.len() != 64
@@ -152,6 +200,8 @@ impl Distribution {
                 analytics_enabled: true,
                 channel: build_channel()?,
                 pending_version: None,
+                route: UpdateRoute::Auto,
+                automatic_updates: true,
             }
         };
         let service = Self {
@@ -168,24 +218,28 @@ impl Distribution {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs(),
+            progress: Mutex::new(UpdateProgress {
+                phase: "idle",
+                ..Default::default()
+            }),
+            background: Arc::new(Background::default()),
         };
         service.save()?;
         Ok(service)
     }
 
     fn save(&self) -> Result<()> {
-        fs::write(
-            self.root.join("preferences.json"),
-            serde_json::to_vec_pretty(&*self.preferences.lock().unwrap())?,
-        )?;
-        Ok(())
+        crate::config::atomic_write(
+            &self.root.join("preferences.json"),
+            &serde_json::to_value(&*self.preferences.lock().unwrap())?,
+        )
     }
 
     pub fn state(&self) -> Value {
         let preferences = self.preferences.lock().unwrap();
         json!({"currentVersion":env!("CARGO_PKG_VERSION"), "currentChannel":build_channel().unwrap_or_else(|_| "test".into()), "channel":preferences.channel,
             "analyticsEnabled":preferences.analytics_enabled,"release":*self.release.lock().unwrap(),
-            "downloaded":self.downloaded.lock().unwrap().is_some()})
+            "downloaded":self.downloaded.lock().unwrap().is_some(),"route":preferences.route,"automaticUpdates":preferences.automatic_updates,"update":*self.progress.lock().unwrap()})
     }
 
     pub fn configure(&self, enabled: bool, channel: &str) -> Result<Value> {
@@ -200,7 +254,13 @@ impl Distribution {
         }
         *self.release.lock().unwrap() = None;
         *self.downloaded.lock().unwrap() = None;
+        *self.progress.lock().unwrap() = UpdateProgress {
+            phase: "idle",
+            ..Default::default()
+        };
         self.save()?;
+        *self.background.wake.lock().unwrap() = true;
+        self.background.changed.notify_all();
         // 开关变化立即通知界面：关闭时前端可以马上停用 Google tag。
         self.emit(json!({"analyticsEnabled": enabled}));
         Ok(self.state())
@@ -240,10 +300,72 @@ impl Distribution {
     }
 
     fn client(&self, seconds: u64) -> Result<reqwest::blocking::Client> {
-        Ok(reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(seconds))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?)
+        sources::client(seconds)
+    }
+
+    pub fn configure_updates(&self, route: UpdateRoute, automatic: bool) -> Result<Value> {
+        let _operation = self.operation.lock().unwrap();
+        {
+            let mut preferences = self.preferences.lock().unwrap();
+            preferences.route = route;
+            preferences.automatic_updates = automatic;
+        }
+        self.save()?;
+        *self.background.wake.lock().unwrap() = true;
+        self.background.changed.notify_all();
+        Ok(self.state())
+    }
+
+    /// 只由桌面宿主启动。网络失败留待下次重试；下载完成后保留包供用户选择重启。
+    pub fn start_background(self: &Arc<Self>) {
+        if self.background.started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        let control = self.background.clone();
+        std::thread::spawn(move || {
+            let mut delay = Duration::from_secs(5);
+            loop {
+                let wake = control.wake.lock().unwrap();
+                let (mut wake, _) = control
+                    .changed
+                    .wait_timeout_while(wake, delay, |wake| {
+                        !*wake && !control.stopped.load(Ordering::Acquire)
+                    })
+                    .unwrap();
+                *wake = false;
+                drop(wake);
+                if control.stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                let Some(service) = weak.upgrade() else {
+                    break;
+                };
+                let enabled = service.preferences.lock().unwrap().automatic_updates;
+                let ready = service.downloaded.lock().unwrap().is_some();
+                if enabled && !ready {
+                    let outcome = service.check().and_then(|state| {
+                        if state["release"].is_object() {
+                            service.download()
+                        } else {
+                            Ok(state)
+                        }
+                    });
+                    if let Err(error) = outcome {
+                        let mut progress = service.progress.lock().unwrap();
+                        progress.phase = "idle";
+                        progress.error = Some(error.user_message());
+                    }
+                }
+                delay = Duration::from_secs(3600);
+            }
+        });
+    }
+
+    pub fn stop_background(&self) {
+        self.background.stopped.store(true, Ordering::Release);
+        *self.background.wake.lock().unwrap() = true;
+        self.background.changed.notify_all();
     }
 
     pub fn record(&self, name: &str, target_version: Option<&str>) {
@@ -280,39 +402,50 @@ impl Distribution {
 
     pub fn check(&self) -> Result<Value> {
         let _operation = self.operation.lock().unwrap();
-        let channel = self.preferences.lock().unwrap().channel.clone();
-        let response = self
-            .client(15)?
-            .get(format!("{SERVICE}/api/releases/{channel}"))
-            .header("Cache-Control", "no-cache")
-            .send()?;
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            *self.release.lock().unwrap() = None;
-            *self.downloaded.lock().unwrap() = None;
-            return Ok(self.state());
-        }
-        let mut bytes = Vec::new();
-        response
-            .error_for_status()?
-            .take(128 * 1024 + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() > 128 * 1024 {
-            return Err(Error::Config("更新清单超过大小限制".into()));
-        }
-        let release: Release = serde_json::from_slice(&bytes)?;
-        validate_release(&release, &channel)?;
-        let newer = compare_versions(&release.version, env!("CARGO_PKG_VERSION"))?.is_gt();
-        if self
-            .release
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|item| &item.version)
-            != Some(&release.version)
+        let (channel, route) = {
+            let preferences = self.preferences.lock().unwrap();
+            (preferences.channel.clone(), preferences.route)
+        };
         {
-            *self.downloaded.lock().unwrap() = None;
+            let mut progress = self.progress.lock().unwrap();
+            progress.phase = "checking";
+            progress.error = None;
         }
-        *self.release.lock().unwrap() = newer.then_some(release);
+        let found = match sources::discover(route, &channel) {
+            Ok(found) => found,
+            Err(error) => {
+                let mut progress = self.progress.lock().unwrap();
+                progress.phase = "idle";
+                progress.error = Some(error.user_message());
+                return Err(error);
+            }
+        };
+        let found = found.filter(|(_, release)| {
+            compare_versions(&release.version, env!("CARGO_PKG_VERSION"))
+                .is_ok_and(|order| order.is_gt())
+        });
+        let mut cached = None;
+        if let Some((_, release)) = &found {
+            let path = self
+                .root
+                .join(format!("Pudding-{}-setup.exe", release.version));
+            if fs::metadata(&path).is_ok_and(|metadata| metadata.len() == release.size)
+                && fs::read(&path).is_ok_and(|bytes| {
+                    format!("{:x}", Sha256::digest(&bytes)) == release.sha256.to_lowercase()
+                })
+            {
+                cached = Some(path);
+            }
+        }
+        {
+            let mut progress = self.progress.lock().unwrap();
+            progress.phase = if cached.is_some() { "ready" } else { "idle" };
+            progress.source = found.as_ref().map(|(source, _)| *source);
+            progress.total = found.as_ref().map_or(0, |(_, release)| release.size);
+            progress.received = if cached.is_some() { progress.total } else { 0 };
+        }
+        *self.release.lock().unwrap() = found.map(|(_, release)| release);
+        *self.downloaded.lock().unwrap() = cached;
         Ok(self.state())
     }
 
@@ -325,57 +458,94 @@ impl Distribution {
             .clone()
             .ok_or_else(|| Error::Conflict("请先检查更新".into()))?;
         validate_release(&release, &self.preferences.lock().unwrap().channel)?;
+        let ready = self.downloaded.lock().unwrap().is_some();
+        if ready {
+            return Ok(self.state());
+        }
         let path = self
             .root
             .join(format!("Pudding-{}-setup.exe", release.version));
         let partial = path.with_extension("partial");
-        let outcome = (|| -> Result<()> {
-            let mut response = self
-                .client(180)?
-                .get(&release.url)
-                .send()?
-                .error_for_status()?;
-            if response
-                .content_length()
-                .is_some_and(|length| length != release.size)
-            {
-                return Err(Error::Config("安装包大小与更新清单不一致".into()));
-            }
-            let mut file = fs::File::create(&partial)?;
-            let mut hash = Sha256::new();
-            let mut total = 0_u64;
-            let mut buffer = [0_u8; 64 * 1024];
-            loop {
-                let count = response.read(&mut buffer)?;
-                if count == 0 {
-                    break;
-                }
-                total += count as u64;
-                if total > release.size {
-                    return Err(Error::Config("安装包超过声明大小".into()));
-                }
-                hash.update(&buffer[..count]);
-                file.write_all(&buffer[..count])?;
-            }
-            file.sync_all()?;
-            drop(file);
-            if total != release.size
-                || format!("{:x}", hash.finalize()) != release.sha256.to_lowercase()
-            {
-                return Err(Error::Config("安装包 SHA-256 校验失败，请重新下载".into()));
-            }
-            if path.exists() {
-                fs::remove_file(&path)?;
-            }
-            fs::rename(&partial, &path)?;
-            *self.downloaded.lock().unwrap() = Some(path);
-            Ok(())
-        })();
-        if outcome.is_err() {
-            let _ = fs::remove_file(partial);
+        {
+            let mut progress = self.progress.lock().unwrap();
+            progress.phase = "downloading";
+            progress.received = 0;
+            progress.total = release.size;
+            progress.error = None;
         }
-        outcome?;
-        Ok(self.state())
+        let mut urls = vec![release.url.clone()];
+        if self.preferences.lock().unwrap().route == UpdateRoute::Auto {
+            for url in sources::package_urls(&release.version) {
+                if !urls.contains(&url) {
+                    urls.push(url);
+                }
+            }
+        }
+        let mut failure = None;
+        for url in urls {
+            let outcome = (|| -> Result<()> {
+                let mut response = self.client(180)?.get(&url).send()?.error_for_status()?;
+                if response
+                    .content_length()
+                    .is_some_and(|length| length != release.size)
+                {
+                    return Err(Error::Config("安装包大小与更新清单不一致".into()));
+                }
+                let mut file = fs::File::create(&partial)?;
+                let mut hash = Sha256::new();
+                let mut total = 0_u64;
+                let mut buffer = [0_u8; 64 * 1024];
+                loop {
+                    if self.background.stopped.load(Ordering::Acquire) {
+                        return Err(Error::Conflict("更新下载已停止".into()));
+                    }
+                    let count = response.read(&mut buffer)?;
+                    if count == 0 {
+                        break;
+                    }
+                    total += count as u64;
+                    self.progress.lock().unwrap().received = total;
+                    if total > release.size {
+                        return Err(Error::Config("安装包超过声明大小".into()));
+                    }
+                    hash.update(&buffer[..count]);
+                    file.write_all(&buffer[..count])?;
+                }
+                file.sync_all()?;
+                drop(file);
+                if total != release.size
+                    || format!("{:x}", hash.finalize()) != release.sha256.to_lowercase()
+                {
+                    return Err(Error::Config("安装包 SHA-256 校验失败，请重新下载".into()));
+                }
+                if path.exists() {
+                    fs::remove_file(&path)?;
+                }
+                fs::rename(&partial, &path)?;
+                *self.downloaded.lock().unwrap() = Some(path.clone());
+                Ok(())
+            })();
+            if outcome.is_err() {
+                let _ = fs::remove_file(&partial);
+            }
+            match outcome {
+                Ok(()) => {
+                    self.progress.lock().unwrap().phase = "ready";
+                    return Ok(self.state());
+                }
+                Err(error) => failure = Some(error),
+            }
+            if self.background.stopped.load(Ordering::Acquire) {
+                break;
+            }
+        }
+        let error = failure.unwrap_or_else(|| Error::Config("更新下载失败".into()));
+        {
+            let mut progress = self.progress.lock().unwrap();
+            progress.phase = "idle";
+            progress.error = Some(error.user_message());
+        }
+        Err(error)
     }
 
     pub fn installer(&self) -> Result<PathBuf> {

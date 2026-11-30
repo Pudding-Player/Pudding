@@ -1,0 +1,39 @@
+name: mirror-updates
+on:
+  workflow_run:
+    workflows: [release, replace-release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '同步已发布标签；留空同步各通道最新版本'
+        required: false
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: pudding-update-publication
+  cancel-in-progress: false
+jobs:
+  sync:
+    if: >-
+      github.repository == 'Pudding-Player/Pudding' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'workflow_dispatch'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify published packages and synchronize update sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}
+          UPDATE_TAG: ${{ inputs.tag }}
+          ALLOW_UPDATE_FEED_REVISION: ${{ github.event.workflow_run.name == 'replace-release' && '1' || '0' }}
+        run: node scripts/update-publication.mjs --mirror

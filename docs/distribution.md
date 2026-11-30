@@ -6,6 +6,19 @@
 
 ## 地址与资源
 
+### 后台更新与国内源
+
+GitHub 软件发布仍由维护者手动触发。`mirror-updates` 仅续接成功的手动 `release` / `replace-release` 运行，也可手动指定已发布标签；普通代码推送和标签推送不发布软件。该流程验证 GitHub 已发布的安装包、SHA-256 与版本清单，将源码主分支和标签同步到 CNB，并上传同一份附件。匿名下载回读校验通过后才更新通道清单和 CNB 的最新版本标记。
+
+- GitHub 源：`Pudding-Player/Pudding`；通道清单位于 `releases/download/channel-<stable|test>/latest.json`。
+- CNB 源：`pudding-player/Pudding`；通道清单位于 `-/releases/download/channel-<stable|test>/latest.json`。
+- `channel-stable` 与 `channel-test` 是清单容器，不是新的软件版本；不重复存放安装包，也不标记为软件最新版本。它们的清单始终指向经过校验的版本附件。
+- GitHub Actions Secret `CNB_RELEASE_TOKEN` 仅用于当前 CNB 仓库的代码与发布写入，不进入代码、清单或客户端。令牌由仓库管理员维护，轮换后无需重新发布客户端。
+
+宿主启动约五秒后在后台检查更新，之后每小时检查一次。自动线路并行读取 GitHub、CNB 和原有兼容源，先选择最高版本；同版本的大小与哈希一致时，读取有限下载样本选择线路。下载失败可切换另一线路，只有大小与 SHA-256 完全匹配的包才能进入“已准备好”。缓存包重启后会重新校验并复用。检查和下载不弹出模态窗口；下载完成后提供“重启更新”，运行中任务仍由宿主阻止中途安装。
+
+“设置 → 关于 → 软件更新”可切换自动 / GitHub / CNB 线路、关闭后台下载或手动检查。安装沿用 `--apply-update`：等待旧进程退出、更新原安装目录、保留用户配置与数据库，再启动新版本。未登记的开发目录不能通过此入口覆盖正式安装。
+
 - 官网（Vercel）：`https://sleepy-doll.restless-nh3.com`，源码见 [官网仓库](https://github.com/A-Little-AnQi/pudding-website)。
 - 更新与统计 API（Cloudflare Worker）：`https://sleepy-doll-api.restless-nh3.com`。官网通过 Vercel `/api/*` 外部重写保留旧 API 地址，兼容已发布的 0.0.1。
 - 安装包：`https://sleepy-doll-download.restless-nh3.com/releases/<版本>/Pudding-<版本>-setup.exe`；历史 `Sleepy-Doll` 文件名继续兼容。
