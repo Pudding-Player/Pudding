@@ -35,13 +35,14 @@
   text-overflow: clip;
 }
 
-.release-settings .setting-row-control > button,
+/* 只约束操作按钮；开关和下拉框保持共用组件自身的尺寸。 */
+.release-settings .setting-row-control > .secondary-action,
 .release-actions .primary-action {
   width: var(--setting-control-width, 140px);
   max-width: 100%;
 }
 
-.release-settings .setting-row-control > button {
+.release-settings .setting-row-control > .secondary-action {
   height: var(--control-height);
   min-height: var(--control-height);
   padding: 0 12px;
@@ -148,7 +149,7 @@
 }
 
 @media (max-width: 700px) {
-  .release-settings .setting-row-control > button,
+  .release-settings .setting-row-control > .secondary-action,
   .release-actions .primary-action {
     width: 100%;
     flex: 1 1 100%;

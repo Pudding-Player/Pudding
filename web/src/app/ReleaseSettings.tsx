@@ -19,6 +19,8 @@ const zh = {
   latest: "暂无可用更新。",
   download: "下载更新",
   downloading: "正在下载并校验…",
+  downloadBusy: "下载中…",
+  restartBusy: "重启中…",
   install: "重启更新",
   installing: "正在准备重启…",
   available: "发现新版本",
@@ -40,6 +42,8 @@ const en: typeof zh = {
   latest: "No update available.",
   download: "Download update",
   downloading: "Downloading and verifying…",
+  downloadBusy: "Downloading…",
+  restartBusy: "Restarting…",
   install: "Restart to update",
   installing: "Preparing restart…",
   available: "New version available",
@@ -213,10 +217,10 @@ function ReleaseActions({
         >
           {busy
             ? phase === "installing"
-              ? text.installing
+              ? text.restartBusy
               : state.update?.phase === "checking"
                 ? text.checking
-                : text.downloading
+                : text.downloadBusy
             : state.downloaded
               ? text.install
               : text.download}
@@ -345,7 +349,7 @@ export function ReleaseNotifications({ paused = false }: { paused?: boolean }) {
       <UpdateReadyNotice
         open={Boolean(state?.release && open && !paused && ready)}
         message={state?.release ? text.ready(state.release.version) : ""}
-        action={restarting ? text.installing : text.restart}
+        action={restarting ? text.restartBusy : text.restart}
         dismiss={text.later}
         busy={restarting}
         onDismiss={() => setOpen(false)}
