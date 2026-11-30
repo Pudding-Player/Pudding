@@ -502,6 +502,14 @@ impl PackedContext {
         self.cleared_results > 0
     }
 
+    /// 提前生成摘要，为后续工具结果和摘要请求留出空间；触发线与硬输入上限分开。
+    pub fn should_compact(&self, budget: ContextBudget<'_>) -> bool {
+        budget
+            .message_cost(&self.messages)
+            .saturating_add(budget.margin())
+            >= budget.compaction_limit()
+    }
+
     /// 大观测的持久化预览不是模型输入上限。只恢复已选入本轮的原始观测，
     /// 按真实剩余窗口装载；装不下的仍保留可读回引用，不重跑工具。
     pub fn restore_observations(
@@ -540,7 +548,7 @@ impl PackedContext {
             let next = used
                 .saturating_sub(budget.message_cost(std::slice::from_ref(message)))
                 .saturating_add(budget.message_cost(std::slice::from_ref(&full)));
-            if next.saturating_add(budget.margin()) > budget.limit() {
+            if next.saturating_add(budget.margin()) >= budget.compaction_limit() {
                 continue;
             }
             restored.push(call_id.to_owned());
@@ -638,6 +646,11 @@ impl ContextBudget<'_> {
             Self::Chars(_) => 2048,
             Self::Tokens(_) | Self::TokensWithHints(_, _) => 512,
         }
+    }
+
+    /// 输入预算已扣除输出和协议预留，再保留 10% 供本轮上下文增长。
+    fn compaction_limit(self) -> usize {
+        self.limit().saturating_sub(self.limit().div_ceil(10))
     }
 
     fn text_cost(self, text: &str) -> usize {

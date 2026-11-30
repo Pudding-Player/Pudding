@@ -2266,11 +2266,13 @@ impl Supervisor {
             let mut context_activity =
                 trace::Trace::new(&self.journal, run).activity("context-build", "装配模型上下文");
             let mut packed = context::build(system.clone(), presentation_history, context_budget)?;
-            // 微压缩仍放在 build 内；完整历史装不下时，build 只发出压缩信号，
-            // 不会生成删减过的候选消息。摘要成功后从 SQLite 边界重新装载，
-            // 避免内存历史与崩溃恢复路径出现两套语义。
+            // 微压缩仍放在 build 内；达到提前触发线就生成摘要，硬输入上限
+            // 仅负责兜底。摘要成功后从 SQLite 边界重新装载，避免内存历史
+            // 与崩溃恢复路径出现两套语义。
             for _ in 0..4 {
-                if !packed.needs_model_compaction && !force_compaction {
+                // 交付复核使用固定的本轮观测，摘要普通历史不会缩小该视图。
+                let preemptive = !reviewing && packed.should_compact(context_budget);
+                if !packed.needs_model_compaction && !preemptive && !force_compaction {
                     break;
                 }
                 let (previous, entries) = self.journal.history_window(run)?;
@@ -2317,6 +2319,7 @@ impl Supervisor {
                     if let Ok(with_memory) =
                         context::build(system.clone(), candidate.clone(), context_budget)
                         && !with_memory.needs_model_compaction
+                        && !with_memory.should_compact(context_budget)
                     {
                         self.journal.append_message(run, &reference)?;
                         history = candidate;
