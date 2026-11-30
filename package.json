@@ -55,6 +55,7 @@
     "@remotion/bundler": "4.0.539",
     "@remotion/cli": "4.0.539",
     "@remotion/renderer": "4.0.539",
+    "@types/mdast": "4.0.4",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
