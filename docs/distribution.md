@@ -1,6 +1,6 @@
 # 发布与更新
 
-正式源码为当前 Git 仓库。普通提交触发检查，`v<版本>` 标签触发 Windows 安装包构建、R2 上传、GitHub Release 发布和更新通道切换。
+正式源码为当前 Git 仓库。普通提交触发检查。Windows 安装包发布、R2 上传、GitHub Release 和更新通道切换仅由 GitHub Actions 的 release 工作流手动触发。
 
 当前发布主仓为 [Pudding-Player/Pudding](https://github.com/Pudding-Player/Pudding)。Cloudflare、R2 与 GA 的发布配置在此仓库的 Actions Secrets 中维护；现有 Worker、R2 桶和兼容域名沿用。分发服务源码及部署入口变更合入 main 时自动运行 `deploy-service`，也可手动触发；服务部署不切换软件更新通道。
 
@@ -26,7 +26,7 @@
    在 `release-channel.json` 选择 `stable` 或 `test`；带 Alpha、Beta、RC 后缀的版本必须选择 `test`。
 2. 有更新说明时添加 `web/src/app/release-notes/changelog-<版本>.md`，构建自动读取当前版本；修复版可不提供说明，发布清单和 GitHub Release 保持空正文，客户端不展示空日志。
 3. 提交源码，推送分支，等待检查成功。
-4. 创建并推送对应标签，例如 `v0.1.0`；标签发布读取仓库中的通道配置。手动运行 release 工作流时须明确选择发布通道，该选择同步写入构建中的通道配置，保证客户端、R2 清单与 GitHub 标记一致。
+4. 创建并推送对应标签，然后在 GitHub Actions 选择该标签或需要发布的分支，手动运行 release 并明确选择发布通道。该选择同步写入构建中的通道配置，保证客户端、R2 清单与 GitHub 标记一致。推送标签只更新 Git 引用。
 5. 安装包、SHA-256 和版本清单写入 `dist/`。工作流上传安装包并从公开地址取回校验。
 6. 部署 Worker，发布 GitHub Release，最后写入 `channels/test.json` 或 `channels/stable.json`。
 
@@ -98,7 +98,7 @@ GitHub Actions Secrets：`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`CLOUDFLA
 
 GitHub 构建、公开下载哈希、软件更新状态和 GA4 实际事件分别核验。国内连通性需要关闭代理后实测；成功的单条线路不能代表所有地区和运营商。安装更新应在隔离 Windows 环境验证原位置安装、重启及配置、数据库、桥令牌的保留。曾经固定验证 0.0.0 → 0.0.1 的一次性工作流已移除；当前仓库没有自动执行最新版桌面更新全流程的 CI 任务，不能用历史结果代替本次版本验收。
 
-官网 main 提交由 Vercel 自动构建。分发服务单独由 `deploy-service` 部署，修改官网或 API 无需重新发布安装包。正式域名使用 Vercel 提供的 DNS-only CNAME，API 和下载分别使用一级子域名，避免多级通配证书问题。
+官网 main 提交由 Vercel 自动构建。分发服务单独通过手动运行 `deploy-service` 部署，修改官网或 API 无需重新发布安装包。正式域名使用 Vercel 提供的 DNS-only CNAME，API 和下载分别使用一级子域名，避免多级通配证书问题。
 
 ## 下载费用保护
 
