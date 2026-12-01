@@ -143,14 +143,18 @@ async function retireLegacyFeeds(mirror) {
       if(legacy.tag_name!==tag || legacy.assets.some(asset=>asset.name!=='latest.json'))throw Error('旧通道发布包含未知附件，拒绝删除');
       await github(`/releases/${legacy.id}`,'DELETE');
     }
-    await github(`/git/refs/tags/${tag}`,'DELETE',undefined,true);
+    if(await github(`/git/ref/tags/${tag}`,'GET',undefined,true)) {
+      await github(`/git/refs/tags/${tag}`,'DELETE');
+    }
     if(mirror){
       const mirrored=await cnb(`/releases/tags/${tag}`,'GET',undefined,true);
       if(mirrored){
         if(mirrored.tag_name!==tag || (mirrored.assets||[]).some(asset=>asset.name!=='latest.json'))throw Error('CNB 旧通道发布包含未知附件，拒绝删除');
         await cnb(`/releases/${mirrored.id}`,'DELETE');
       }
-      await cnb(`/git/tags/${tag}`,'DELETE',undefined,true);
+      if(await cnb(`/git/tags/${tag}`,'GET',undefined,true)) {
+        await cnb(`/git/tags/${tag}`,'DELETE');
+      }
     }
   }
 }
