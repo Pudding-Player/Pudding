@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, EmptyState, SearchField } from "@pudding/ui";
-import { Switch } from "@pudding/ui/controls/Switch";
+import { ScheduleCard } from "@pudding/ui/scheduling/ScheduleCard";
 import { Dialog } from "@pudding/ui/overlay/Dialog";
 import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
 import { useMessage } from "@pudding/ui/overlay/Message";
@@ -17,7 +17,7 @@ import type { Bootstrap, TaskSummary } from "../../ipc/types";
 import { readError } from "../../session";
 import { useT } from "../../i18n";
 import { ScheduleEditor } from "./ScheduleEditor";
-import { ScheduleMenu } from "./ScheduleMenu";
+import { ScheduleMenu } from "@pudding/ui/scheduling/ScheduleMenu";
 import "./SchedulesPanel.css";
 
 const stateLabels: Record<string, string> = {
@@ -313,7 +313,8 @@ export function SchedulesPanel({
         <div>
           <h2>{t.nav.schedules}</h2>
           <p>
-            在对话里输入「创建定时任务」并描述目标，使用 Windows 计划任务能力，在电脑开启情况下自动运行任务
+            在对话里输入「创建定时任务」并描述目标，使用 Windows
+            计划任务能力，在电脑开启情况下自动运行任务
           </p>
         </div>
       </div>
@@ -339,8 +340,19 @@ export function SchedulesPanel({
                 .map((entry) => entry.title)
                 .join(" → ");
               return (
-                <div
-                  className="schedule-row list-item"
+                <ScheduleCard
+                  title={schedule.name}
+                  description={
+                    summary !== schedule.name &&
+                    schedule.entries.map((entry) => entry.title).join("、") !==
+                      schedule.name
+                      ? summary
+                      : undefined
+                  }
+                  trigger={schedule.trigger}
+                  enabled={schedule.enabled}
+                  busy={busy.has(schedule.id)}
+                  onEnabledChange={(value) => toggle(schedule, value)}
                   key={schedule.id}
                   data-sd-slot=""
                   data-sd-id={schedule.id}
@@ -376,24 +388,6 @@ export function SchedulesPanel({
                     setMenu(schedule.id);
                   }}
                 >
-                  <div className="schedule-row-main">
-                    <span className="schedule-row-title">{schedule.name}</span>
-                    {summary !== schedule.name &&
-                      schedule.entries
-                        .map((entry) => entry.title)
-                        .join("、") !== schedule.name && (
-                        <p title={summary}>{summary}</p>
-                      )}
-                    <span className="schedule-row-time">
-                      {scheduleTime(schedule.trigger)}
-                    </span>
-                  </div>
-                  <Switch
-                    checked={schedule.enabled}
-                    label={`${schedule.name} 定时执行`}
-                    disabled={busy.has(schedule.id)}
-                    onChange={(value) => toggle(schedule, value)}
-                  />
                   <ScheduleMenu
                     open={menu === schedule.id}
                     point={menuPoint}
@@ -475,7 +469,7 @@ export function SchedulesPanel({
                       删除
                     </button>
                   </ScheduleMenu>
-                </div>
+                </ScheduleCard>
               );
             })}
           </div>
