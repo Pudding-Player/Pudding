@@ -37,7 +37,7 @@
     "video:preview": "node video/make-video.mjs --preview",
     "video:check": "node video/make-video.mjs --check",
     "check:repo": "node scripts/check-repository.mjs",
-    "ui:build": "pnpm --dir packages/ui run build"
+    "ui:build": "pnpm --dir packages/ui run build --text-dir ../../web/src"
   },
   "engines": {
     "node": ">=22.18"
