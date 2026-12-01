@@ -8,11 +8,11 @@
 
 ### 后台更新与国内源
 
-GitHub 软件发布仍由维护者手动触发。`mirror-updates` 仅续接成功的手动 `release` / `replace-release` 运行，也可手动指定已发布标签；普通代码推送和标签推送不发布软件。该流程验证 GitHub 已发布的安装包、SHA-256 与版本清单，将源码主分支和标签同步到 CNB，并上传同一份附件。匿名下载回读校验通过后才更新通道清单和 CNB 的最新版本标记。
+GitHub 软件发布仍由维护者手动触发。`mirror-updates` 仅续接成功的手动 `release` / `replace-release` 运行，也可手动指定已发布标签；普通代码推送和标签推送不发布软件。该流程验证 GitHub 已发布的安装包、SHA-256 与版本清单，把更新索引写入主分支 `.github/updates/`，将版本标签和附件同步到 CNB。CNB 附件匿名下载回读校验通过后，才同步包含更新索引的主分支和最新版本标记。
 
-- GitHub 源：`Pudding-Player/Pudding`；通道清单位于 `releases/download/channel-<stable|test>/latest.json`。
-- CNB 源：`pudding-player/Pudding`；通道清单位于 `-/releases/download/channel-<stable|test>/latest.json`。
-- `channel-stable` 与 `channel-test` 是清单容器，不是新的软件版本；不重复存放安装包，也不标记为软件最新版本。它们的清单始终指向经过校验的版本附件。
+- GitHub 源：`Pudding-Player/Pudding`；通过 `raw.githubusercontent.com` 读取主分支 `.github/updates/<stable|test>.json`。
+- CNB 源：`pudding-player/Pudding`；通过 `/-/git/raw/main/.github/updates/<stable|test>.json` 读取同一份索引，安装包从 CNB 的对应版本下载。
+- Releases 只保留真实软件版本及其安装包、SHA-256 和版本清单，不创建更新通道占位发布。索引由发布流程维护；版本号、体积和 SHA-256 必须与实际版本附件一致。旧方案的通道占位发布在新索引和附件公开校验通过后删除。
 - GitHub Actions Secret `CNB_RELEASE_TOKEN` 仅用于当前 CNB 仓库的代码与发布写入，不进入代码、清单或客户端。令牌由仓库管理员维护，轮换后无需重新发布客户端。
 
 宿主启动约五秒后在后台检查更新，之后每小时检查一次。自动线路并行读取 GitHub、CNB 和原有兼容源，先选择最高版本；同版本的大小与哈希一致时，读取有限下载样本选择线路。下载失败可切换另一线路，只有大小与 SHA-256 完全匹配的包才能进入“已准备好”。缓存包重启后会重新校验并复用。检查和下载不弹出模态窗口；下载完成后提供“重启更新”，运行中任务仍由宿主阻止中途安装。

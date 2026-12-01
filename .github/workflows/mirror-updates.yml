@@ -42,5 +42,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}
           UPDATE_TAG: ${{ inputs.tag }}
-          ALLOW_UPDATE_FEED_REVISION: ${{ github.event.workflow_run.name == 'replace-release' && '1' || '0' }}
+          ALLOW_UPDATE_MANIFEST_REVISION: ${{ github.event.workflow_run.name == 'replace-release' && '1' || '0' }}
         run: node scripts/update-publication.mjs --mirror

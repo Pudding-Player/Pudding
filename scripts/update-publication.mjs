@@ -68,39 +68,35 @@ async function releaseFiles(release) {
   return { release, files, manifest: { version, channel: metadata.channel, size: files[0].content.length, sha256: digest, notes: release.body || '', publishedAt: release.published_at } };
 }
 
-async function canPromote(currentUrl, manifest) {
-  const response = await request(fresh(currentUrl), {}, true);
-  if (!response) return true;
-  const previous = await response.json();
+function canPromote(previous, manifest) {
+  if (!previous) return true;
   const order = compareVersions(manifest.version, previous.version);
   if (order < 0) return false;
-  if (order === 0 && previous.sha256 !== manifest.sha256 && process.env.ALLOW_UPDATE_FEED_REVISION !== '1') throw Error('同版不同内容必须由明确的热修复流程同步');
+  if (order === 0 && previous.sha256 !== manifest.sha256 && process.env.ALLOW_UPDATE_MANIFEST_REVISION !== '1') throw Error('同版不同内容必须由明确的热修复流程同步');
   return true;
 }
 
-async function githubFeed(manifest) {
-  const channelTag = `channel-${manifest.channel}`;
+async function githubManifest(manifest) {
+  const path = `.github/updates/${manifest.channel}.json`;
   const content = Buffer.from(JSON.stringify({...manifest, url:`https://github.com/${githubRepo}/releases/download/v${manifest.version}/Pudding-${manifest.version}-setup.exe`}, null, 2)+'\n');
   if (content.length > 128 * 1024) throw Error('更新清单超过客户端允许的大小');
-  const publicUrl = `https://github.com/${githubRepo}/releases/download/${channelTag}/latest.json`;
-  if (!await canPromote(publicUrl, manifest)) return;
-  let feed = await github(`/releases/tags/${channelTag}`, 'GET', undefined, true);
-  if (!feed) feed = await github('/releases', 'POST', {tag_name:channelTag,target_commitish:'main',name:`Pudding ${manifest.channel} 更新通道`,body:'由手动发布流程维护的更新清单；安装包见版本发布。',prerelease:true,make_latest:'false'});
-  const old = feed.assets?.find(asset => asset.name === 'latest.json');
-  if (old) {
-    if (sha(await bytes(fresh(old.browser_download_url),128*1024)) === sha(content)) return;
-    await github(`/releases/assets/${old.id}`, 'DELETE');
+  const current = await github(`/contents/${path}?ref=main`, 'GET', undefined, true);
+  const previous = current ? Buffer.from(current.content, 'base64') : null;
+  if (!canPromote(previous ? JSON.parse(previous.toString('utf8')) : null, manifest)) return;
+  if (!previous || !content.equals(previous)) {
+    await github(`/contents/${path}`, 'PUT', {
+      message: `Update ${manifest.channel} release manifest to ${manifest.version}`,
+      branch: 'main', content: content.toString('base64'), ...(current ? {sha:current.sha} : {}),
+    });
   }
-  await request(`https://uploads.github.com/repos/${githubRepo}/releases/${feed.id}/assets?name=latest.json`, {method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json','User-Agent':'Pudding-Publication'},body:content});
-  await verifyPublic(publicUrl,content);
+  await verifyPublic(`https://raw.githubusercontent.com/${githubRepo}/main/${path}`,content);
 }
 
-function pushReferences(tag, channel) {
-  const feedTag = `channel-${channel}`;
-  execFileSync('git',['fetch','--no-tags',`https://github.com/${githubRepo}.git`,`refs/tags/${feedTag}:refs/tags/${feedTag}`],{env:{...process.env,GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'Never'},stdio:['ignore','pipe','pipe']});
+function pushReferences(tag, promote = false) {
+  if (promote) execFileSync('git',['fetch','--no-tags',`https://github.com/${githubRepo}.git`,'refs/heads/main:refs/remotes/origin/main'],{env:{...process.env,GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'Never'},stdio:['ignore','pipe','pipe']});
   const auth = Buffer.from(`cnb:${cnbToken}`).toString('base64');
   if (process.env.GITHUB_ACTIONS) console.log(`::add-mask::${auth}`);
-  execFileSync('git',['push',`https://cnb.cool/${cnbRepo}.git`,'refs/remotes/origin/main:refs/heads/main',`refs/tags/${tag}:refs/tags/${tag}`,`refs/tags/${feedTag}:refs/tags/${feedTag}`],{
+  execFileSync('git',['push',`https://cnb.cool/${cnbRepo}.git`,...(promote ? ['refs/remotes/origin/main:refs/heads/main'] : []),`refs/tags/${tag}:refs/tags/${tag}`],{
     env:{...process.env,GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'http.extraHeader',GIT_CONFIG_VALUE_0:`Authorization: Basic ${auth}`},stdio:['ignore','pipe','pipe'],
   });
 }
@@ -119,7 +115,7 @@ async function cnbAsset(id, file) {
   throw failure;
 }
 async function mirrorCnb({release,files,manifest}) {
-  pushReferences(release.tag_name, manifest.channel);
+  pushReferences(release.tag_name);
   let mirrored=await cnb(`/releases/tags/${release.tag_name}`,'GET',undefined,true);
   if (!mirrored) mirrored=await cnb('/releases','POST',{tag_name:release.tag_name,name:release.name||release.tag_name,body:release.body||'',prerelease:release.prerelease,make_latest:'false'});
   else await cnb(`/releases/${mirrored.id}`,'PATCH',{body:release.body||''});
@@ -127,18 +123,34 @@ async function mirrorCnb({release,files,manifest}) {
     await cnbAsset(mirrored.id,file);
     await verifyPublic(`https://cnb.cool/${cnbRepo}/-/releases/download/${release.tag_name}/${file.name}`,file.content);
   }
-  const authoritative=JSON.parse((await bytes(fresh(`https://github.com/${githubRepo}/releases/download/channel-${manifest.channel}/latest.json`),128*1024)).toString('utf8'));
+  const path=`.github/updates/${manifest.channel}.json`;
+  const authoritativeContent=await bytes(fresh(`https://raw.githubusercontent.com/${githubRepo}/main/${path}`),128*1024);
+  const authoritative=JSON.parse(authoritativeContent.toString('utf8'));
   if(compareVersions(manifest.version,authoritative.version)<0)return;
   if(authoritative.sha256!==manifest.sha256)throw Error('当前 GitHub 通道已更新，本轮旧附件不能覆盖 CNB 通道');
-  const feedTag=`channel-${manifest.channel}`;
-  const publicUrl=`https://cnb.cool/${cnbRepo}/-/releases/download/${feedTag}/latest.json`;
-  if(!await canPromote(publicUrl,manifest))return;
-  let feed=await cnb(`/releases/tags/${feedTag}`,'GET',undefined,true);
-  if(!feed)feed=await cnb('/releases','POST',{tag_name:feedTag,target_commitish:'main',name:`Pudding ${manifest.channel} 更新通道`,body:'由发布同步流程维护的更新清单。',prerelease:true,make_latest:'false'});
-  const content=Buffer.from(JSON.stringify({...manifest,url:`https://cnb.cool/${cnbRepo}/-/releases/download/${release.tag_name}/Pudding-${manifest.version}-setup.exe`},null,2)+'\n');
-  await cnbAsset(feed.id,{name:'latest.json',content});
-  await verifyPublic(publicUrl,content);
+  // 先校验版本附件，再同步包含清单的主分支，避免客户端看到未上传完成的安装包。
+  pushReferences(release.tag_name,true);
+  await verifyPublic(`https://cnb.cool/${cnbRepo}/-/git/raw/main/${path}`,authoritativeContent);
   if(manifest.channel==='stable')await cnb(`/releases/${mirrored.id}`,'PATCH',{make_latest:'true'});
+}
+
+// 只清理旧方案的清单容器，带软件附件的真实版本不允许由此删除。
+async function retireLegacyFeeds(mirror) {
+  for (const channel of ['stable','test']) {
+    const tag=`channel-${channel}`;
+    const legacy=await github(`/releases/tags/${tag}`,'GET',undefined,true);
+    if(legacy){
+      if(legacy.tag_name!==tag || legacy.assets.some(asset=>asset.name!=='latest.json'))throw Error('旧通道发布包含未知附件，拒绝删除');
+      await github(`/releases/${legacy.id}`,'DELETE');
+    }
+    if(mirror){
+      const mirrored=await cnb(`/releases/tags/${tag}`,'GET',undefined,true);
+      if(mirrored){
+        if(mirrored.tag_name!==tag || (mirrored.assets||[]).some(asset=>asset.name!=='latest.json'))throw Error('CNB 旧通道发布包含未知附件，拒绝删除');
+        await cnb(`/releases/${mirrored.id}`,'DELETE');
+      }
+    }
+  }
 }
 
 async function main(){
@@ -152,9 +164,10 @@ async function main(){
   if(!releases.length)throw Error('没有已发布的 Pudding 软件版本');
   for(const release of releases){
     const verified=await releaseFiles(release);
-    await githubFeed(verified.manifest);
+    await githubManifest(verified.manifest);
     if(process.argv.includes('--mirror')){if(!cnbToken)throw Error('缺少当前 CNB 仓库的发布凭据');await mirrorCnb(verified);}
     console.log(JSON.stringify({version:verified.manifest.version,channel:verified.manifest.channel,githubVerified:true,cnbVerified:process.argv.includes('--mirror')}));
   }
+  await retireLegacyFeeds(process.argv.includes('--mirror'));
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)await main();

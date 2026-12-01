@@ -67,10 +67,10 @@ pub(super) fn client(seconds: u64) -> Result<reqwest::blocking::Client> {
 fn manifest(source: Source, channel: &str) -> Result<Option<Release>> {
     let url = match source {
         Source::Github => format!(
-            "https://github.com/{GITHUB_REPO}/releases/download/channel-{channel}/latest.json"
+            "https://raw.githubusercontent.com/{GITHUB_REPO}/main/.github/updates/{channel}.json"
         ),
         Source::Cnb => {
-            format!("https://cnb.cool/{CNB_REPO}/-/releases/download/channel-{channel}/latest.json")
+            format!("https://cnb.cool/{CNB_REPO}/-/git/raw/main/.github/updates/{channel}.json")
         }
         Source::Legacy => format!("{SERVICE}/api/releases/{channel}"),
     };
@@ -93,7 +93,19 @@ fn manifest(source: Source, channel: &str) -> Result<Option<Release>> {
     if bytes.len() > 128 * 1024 {
         return Err(Error::Config("更新清单超过大小限制".into()));
     }
-    let release: Release = serde_json::from_slice(&bytes)?;
+    let mut release: Release = serde_json::from_slice(&bytes)?;
+    // 镜像共享同一份清单，下载地址按用户选择的平台生成，不绕回另一平台。
+    release.url = match source {
+        Source::Github => format!(
+            "https://github.com/{GITHUB_REPO}/releases/download/v{}/Pudding-{}-setup.exe",
+            release.version, release.version
+        ),
+        Source::Cnb => format!(
+            "https://cnb.cool/{CNB_REPO}/-/releases/download/v{}/Pudding-{}-setup.exe",
+            release.version, release.version
+        ),
+        Source::Legacy => release.url,
+    };
     validate_release(&release, channel)?;
     Ok(Some(release))
 }
