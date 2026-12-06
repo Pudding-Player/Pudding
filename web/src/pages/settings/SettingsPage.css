@@ -1,5 +1,7 @@
 .settings-layout {
-  --settings-gutter-pair: clamp(48px, 6vw, 88px);
+  --settings-gutter-pair: clamp(60px, 6vw, 88px);
+  --settings-content-width: min(calc(100cqi - var(--settings-gutter-pair)), 920px);
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -8,21 +10,24 @@
   padding: 28px 0 0;
 }
 
-/* 统一内容列：导航与正文同宽居中，切换子页时左右基线不跳。 */
 .settings-column {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  width: min(calc(100% - var(--settings-gutter-pair)), 920px);
+  width: 100%;
+}
+
+/* 导航和设置项共用内容列，滚动条沿外部容器的内沿布置。 */
+.settings-nav,
+.settings-panel {
+  width: var(--settings-content-width);
+  max-width: 100%;
   margin-inline: auto;
 }
 
-/* 滚动容器占满列宽、滚动条贴列右缘（与对话页同一模式）。 */
 .settings-nav {
-  width: 100%;
-  margin-inline: 0;
   flex: 0 0 auto;
   padding: 12px 0 14px;
   border-bottom: 1px solid var(--border);
@@ -42,14 +47,11 @@
   height: 18px;
 }
 
-.settings-content {
+.settings-scroll-area {
   flex: 1 1 auto;
-  width: 100%;
-  min-width: 0;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable;
+}
+
+.settings-content {
   padding: 28px 0 48px;
 }
 
@@ -58,7 +60,7 @@
 .settings-content > .bridge-api-explorer,
 .settings-content > .bridge-recovery,
 .settings-content > .help-page,
-.settings-content > .model-settings,
+.settings-panel > .model-settings,
 .settings-content .page-sheet,
 .settings-content .bridge-api-explorer,
 .settings-content .bridge-recovery {
@@ -71,14 +73,15 @@
 }
 
 /* 模型页自身分上下滚动区 + 固定保存行，外层不再整体滚动。 */
-.settings-content.is-models {
+.settings-scroll-area.is-models .settings-content {
   display: grid;
   grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
   padding-bottom: 28px;
 }
 
-.settings-content.is-models > .model-settings {
+.settings-scroll-area.is-models .settings-panel,
+.settings-scroll-area.is-models .model-settings {
   height: 100%;
   min-height: 0;
 }
@@ -157,7 +160,7 @@
 
 @media (max-width: 700px) {
   .settings-layout {
-    --settings-gutter-pair: 36px;
+    --settings-gutter-pair: 56px;
     padding: 18px 0 0;
   }
   .settings-nav {

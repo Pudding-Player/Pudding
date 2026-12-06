@@ -1,6 +1,6 @@
-import { Button } from "@pudding/ui";
+import { Button, ScrollArea } from "@pudding/ui";
 import { useEffect, useState } from "react";
-import { SettingsScope } from "@pudding/ui";
+import { MotionSwitch, SettingsScope } from "@pudding/ui";
 import "./SettingsPage.css";
 import type { Bootstrap } from "../../ipc/types";
 import { hostPluginEnabled } from "../../ipc/providers";
@@ -114,9 +114,14 @@ export function SettingsPage({
             ]}
           />
         </div>
-        <div
-          className={`settings-content${section === "models" ? " is-models" : ""}`}
+        <ScrollArea
+          className={`settings-scroll-area${section === "models" ? " is-models" : ""}`}
+          viewportClassName="settings-content"
+          role="region"
+          aria-label={t.account.settings}
+          tabIndex={section === "models" ? undefined : 0}
         >
+          <MotionSwitch viewKey={section} kind="panel" className="settings-panel">
           {section === "models" ? (
             <ModelsPage bootstrap={bootstrap} reload={reload} />
           ) : section === "bridge" ? (
@@ -194,7 +199,8 @@ export function SettingsPage({
               </section>
             </div>
           )}
-        </div>
+          </MotionSwitch>
+        </ScrollArea>
       </div>
       <ConfigEditor
         path={configPath}
