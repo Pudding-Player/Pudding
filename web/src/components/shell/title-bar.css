@@ -1,4 +1,4 @@
-/* 自绘标题栏。高度记在 :root 上（默认 0），侧栏和遮罩按同一个变量让位。
+/* 自绘标题栏。高度记在 :root 上（默认 0），侧栏和弹窗内容按同一个变量让位。
    窗口圆角由 DWM 切（Windows 11），Windows 10 上是方角。 */
 :root[data-frameless="true"] {
   --title-bar-height: 32px;
