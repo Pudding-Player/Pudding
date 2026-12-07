@@ -10,8 +10,9 @@ import {
   type ReactNode,
   type CSSProperties,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import type { Page } from "../../App";
+import { UsageGuide } from "../../app/UsageGuide";
 import { api, framelessWindow } from "../../ipc/api";
 import {
   isRunning,
@@ -154,6 +155,14 @@ interface Props {
   onConversation(id: string): void;
   onToggleDetails(): void;
   reload(): Promise<void>;
+  navigation: {
+    canGoBack: boolean;
+    canGoForward: boolean;
+    onBack(): void;
+    onForward(): void;
+  };
+  usageGuideOpen: boolean;
+  onUsageGuideClose(reason: "complete" | "dismiss"): void;
   /** 输入框已有内容时，在侧栏放一条未落库的新会话。 */
   composingNewChat?: boolean;
 }
@@ -170,6 +179,9 @@ export function AppShell({
   onConversation,
   onToggleDetails,
   reload,
+  navigation,
+  usageGuideOpen,
+  onUsageGuideClose,
   composingNewChat = false,
 }: Props) {
   const t = useT();
@@ -747,6 +759,14 @@ export function AppShell({
     setPeek(false);
     setCollapsed(true);
   };
+  const revealSidebarForGuide = async () => {
+    if (collapsed) flushSync(pinSidebar);
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const sidebar = shell.current?.querySelector(".app-sidebar");
+    await Promise.allSettled(
+      (sidebar?.getAnimations() ?? []).map((animation) => animation.finished),
+    );
+  };
   const openSidebarPage = (target: Page) => {
     onPage(target);
     if (!wide) foldSidebar();
@@ -871,6 +891,7 @@ export function AppShell({
           <IconButton
             title={collapseLabel}
             aria-label={collapseLabel}
+            data-usage-guide={sidebarVisible ? "sidebar" : undefined}
             onClick={foldSidebar}
           >
             <SidebarIcon className="button-icon" />
@@ -887,6 +908,7 @@ export function AppShell({
             key={target}
             className={`app-nav-item${page === target ? " is-active" : ""}`}
             aria-current={page === target ? "page" : undefined}
+            data-usage-guide={target}
             onClick={() => openSidebarPage(target)}
           >
             <Icon className="app-nav-icon" />
@@ -1023,6 +1045,7 @@ export function AppShell({
     <>
       {frameless && (
         <TitleBar
+          navigation={navigation}
           sidebar={{
             expanded: sidebarVisible,
             label: sidebarVisible ? collapseLabel : t.nav.expandSidebar,
@@ -1076,6 +1099,7 @@ export function AppShell({
                     <IconButton
                       title={t.nav.expandSidebar}
                       aria-label={t.nav.expandSidebar}
+                      data-usage-guide={sidebarVisible ? undefined : "sidebar"}
                       onClick={pinSidebar}
                     >
                       <SidebarIcon className="button-icon" />
@@ -1142,6 +1166,12 @@ export function AppShell({
             )
           : null}
       </div>
+      <UsageGuide
+        open={usageGuideOpen}
+        interactiveSidebar={frameless}
+        revealSidebar={revealSidebarForGuide}
+        onClose={onUsageGuideClose}
+      />
     </>
   );
 }

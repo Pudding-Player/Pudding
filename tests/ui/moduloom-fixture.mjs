@@ -5,6 +5,9 @@ export function installPuddingFixture({ theme, version, state, frameless = false
   localStorage.setItem("pudding-version", version);
   localStorage.setItem("pudding-locale", "zh");
   localStorage.setItem("pudding-sidebar-collapsed", "false");
+  if (state !== "onboarding") {
+    localStorage.setItem("pudding-usage-guide:fixture/config.json", "true");
+  }
   if (frameless) window.__PUDDING_FRAMELESS__ = true;
   window.__TRAY_STATE__ = { dark: theme === "dark", active: true, bridge: true };
   const empty = state === "empty";
@@ -108,6 +111,9 @@ export function installPuddingFixture({ theme, version, state, frameless = false
         } else if (request.method === "memory.setEnabled") {
           memory = { enabled: request.params.enabled, revision: memory.revision + 1 };
           result = memory;
+        } else if (request.method === "onboarding.completeAiSetup") {
+          bootstrap.onboarding.aiSetupCompleted = true;
+          result = { completed: true };
         } else if (request.method === "conversation.get") {
           result = {
             conversation: bootstrap.conversations.find((item) => item.id === request.params.id),

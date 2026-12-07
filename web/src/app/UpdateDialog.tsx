@@ -43,10 +43,12 @@ function tabs(t: Text): Array<{ key: string; title: string; source: string }> {
 export function UpdateDialog({
   open,
   onClose,
+  onStartUsageGuide,
   initialTab = "changelog",
 }: {
   open: boolean;
   onClose(): void;
+  onStartUsageGuide(): void;
   /** 打开时落在哪个标签页；入口是「使用说明」时传 guide。 */
   initialTab?: string;
 }) {
@@ -75,9 +77,16 @@ export function UpdateDialog({
       open={open}
       onClose={onClose}
       footer={
-        <Button variant="primary" onClick={onClose}>
-          {t.update.done}
-        </Button>
+        <>
+          {active.key === "guide" && (
+            <Button variant="subtle" onClick={onStartUsageGuide}>
+              {t.usageGuide.start}
+            </Button>
+          )}
+          <Button variant="primary" onClick={onClose}>
+            {t.update.done}
+          </Button>
+        </>
       }
     >
       <div className="update-dialog" data-tab={active.key}>

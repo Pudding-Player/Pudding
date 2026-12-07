@@ -16,6 +16,8 @@ import { SchedulesPage } from "./pages/tasks/SchedulesPage";
 import { UpdateDialog, hasReleaseNotes } from "./app/UpdateDialog";
 import { ReleaseNotifications } from "./app/ReleaseSettings";
 import { AiSetupWelcome } from "./app/AiSetupWelcome";
+import { useAppNavigation } from "./app/navigation";
+import { usageGuideKey } from "./app/UsageGuide";
 import { restoreTheme } from "./appearance";
 import { restoreLocale } from "./appearance/locale";
 import {
@@ -45,13 +47,12 @@ export type Page =
 export default function App() {
   const t = useT();
   // 每次启动都从对话页开始；要记住的是窗口在桌面上的位置与尺寸，由桌面壳负责。
-  const [page, setPage] = useState<Page>("chat");
+  const { destination, canGoBack, canGoForward, visit, step, forget } =
+    useAppNavigation();
+  const { page, conversationId: conversation, extensionsTab } = destination;
+  const setPage = useCallback((next: Page) => visit({ page: next }), [visit]);
   const currentPage = useRef(page);
   currentPage.current = page;
-  const [extensionsTab, setExtensionsTab] = useState<"skills" | "plugins">(
-    "skills",
-  );
-  const [conversation, setConversation] = useState<string | undefined>();
   const currentConversation = useRef(conversation);
   currentConversation.current = conversation;
   const [bootstrap, setBootstrap] = useState<Bootstrap>();
@@ -72,26 +73,68 @@ export default function App() {
       localStorage.getItem("pudding-version") !== __APP_VERSION__,
   );
   const [composingNewChat, setComposingNewChat] = useState(false);
-  const [aiSetup, setAiSetup] = useState<
-    "pending" | "welcome" | "configuring" | "idle"
+  const [guide, setGuide] = useState<
+    "pending" | "usage" | "firstUsage" | "modelIntro" | "model" | "idle"
   >("pending");
-  const aiSetupScope = useRef("");
+  const guideScope = useRef("");
+  const historyEnabled = guide === "idle" && !releaseNotesOpen;
 
   useEffect(() => {
     if (!bootstrap) return;
     const key = bootstrap.configPath;
-    if (aiSetupScope.current === key) return;
-    aiSetupScope.current = key;
-    if (!bootstrap.onboarding?.aiSetupCompleted) {
-      setAiSetup("welcome");
+    if (guideScope.current === key) return;
+    guideScope.current = key;
+    const modelCompleted = Boolean(bootstrap.onboarding?.aiSetupCompleted);
+    if (localStorage.getItem(usageGuideKey(key)) !== "true") {
+      setGuide(modelCompleted ? "usage" : "firstUsage");
       setReleaseNotesOpen(false);
-    } else setAiSetup("idle");
+    } else if (!modelCompleted) {
+      setGuide("modelIntro");
+      setReleaseNotesOpen(false);
+    } else setGuide("idle");
   }, [bootstrap]);
 
   useEffect(() => {
-    if (aiSetup !== "configuring" || page === "models") return;
-    setPage("models");
-  }, [aiSetup, page]);
+    if (guide === "model" && page !== "models") visit({ page: "models" }, true);
+  }, [guide, page, visit]);
+
+  const moveHistory = useCallback(
+    (offset: -1 | 1) => {
+      if (
+        !historyEnabled ||
+        !(offset === -1 ? canGoBack : canGoForward) ||
+        document.querySelector('.sd-dialog-layer[data-visible="true"]')
+      ) return;
+      setSelectedTask(undefined);
+      step(offset);
+    },
+    [canGoBack, canGoForward, historyEnabled, step],
+  );
+
+  useEffect(() => {
+    if (!historyEnabled) return;
+    const keydown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented || !event.ctrlKey || event.shiftKey ||
+        event.altKey || event.metaKey || event.isComposing ||
+        (event.code !== "BracketLeft" && event.code !== "BracketRight")
+      ) return;
+      event.preventDefault();
+      moveHistory(event.code === "BracketLeft" ? -1 : 1);
+    };
+    const auxclick = (event: MouseEvent) => {
+      if (event.defaultPrevented || (event.button !== 3 && event.button !== 4))
+        return;
+      event.preventDefault();
+      moveHistory(event.button === 3 ? -1 : 1);
+    };
+    window.addEventListener("keydown", keydown);
+    window.addEventListener("auxclick", auxclick);
+    return () => {
+      window.removeEventListener("keydown", keydown);
+      window.removeEventListener("auxclick", auxclick);
+    };
+  }, [historyEnabled, moveHistory]);
 
   useEffect(
     () =>
@@ -110,18 +153,18 @@ export default function App() {
               }
             : previous,
         );
+        forget(id);
         if (currentConversation.current !== id) return;
-        setConversation(undefined);
         setSelectedTask(undefined);
         setDetailsOpen(false);
       }),
-    [],
+    [forget],
   );
 
   useEffect(() => {
-    if (!releaseNotesOpen || aiSetup !== "idle") return;
+    if (!releaseNotesOpen || guide !== "idle") return;
     localStorage.setItem("pudding-version", __APP_VERSION__);
-  }, [releaseNotesOpen, aiSetup]);
+  }, [releaseNotesOpen, guide]);
 
   const reload = useCallback(async () => {
     const generation = ++bootstrapGeneration.current;
@@ -198,7 +241,7 @@ export default function App() {
           setReleaseNotesOpen(true);
         }
       }),
-    [appMessage, t],
+    [appMessage, setPage, t],
   );
 
   useEffect(() => {
@@ -253,7 +296,7 @@ export default function App() {
       window.removeEventListener("pudding:shortcut-saved", saved);
       window.removeEventListener("pudding:open-models", models);
     };
-  }, [reload]);
+  }, [reload, setPage]);
 
   if (!bootstrap) {
     return (
@@ -278,11 +321,10 @@ export default function App() {
     );
   }
 
-  const openConversation = (id: string) => {
-    setConversation(id || undefined);
+  const openConversation = (id: string, replace = false) => {
     setSelectedTask(undefined);
     if (!id) setDetailsOpen(false);
-    setPage("chat");
+    visit({ page: "chat", conversationId: id || undefined }, replace);
   };
 
   const hostOn = hostPluginEnabled(bootstrap);
@@ -291,10 +333,7 @@ export default function App() {
     setSelectedTask(undefined);
     setDetailsOpen(false);
     if (hostOn) setPage("bridge");
-    else {
-      setExtensionsTab("plugins");
-      setPage("extensions");
-    }
+    else visit({ page: "extensions", extensionsTab: "plugins" });
   };
   const openSchedule = (task: TaskSummary) => {
     setScheduleTask(task);
@@ -323,12 +362,7 @@ export default function App() {
       onPage={(next) => {
         setPage(next);
       }}
-      onNew={() => {
-        setConversation(undefined);
-        setSelectedTask(undefined);
-        setDetailsOpen(false);
-        setPage("chat");
-      }}
+      onNew={() => openConversation("")}
       onConversation={openConversation}
       onToggleDetails={() => {
         if (!detailsOpen) setSelectedTask(undefined);
@@ -336,6 +370,19 @@ export default function App() {
       }}
       reload={reload}
       composingNewChat={composingNewChat}
+      navigation={{
+        canGoBack: historyEnabled && canGoBack,
+        canGoForward: historyEnabled && canGoForward,
+        onBack: () => moveHistory(-1),
+        onForward: () => moveHistory(1),
+      }}
+      usageGuideOpen={guide === "usage" || guide === "firstUsage"}
+      onUsageGuideClose={(reason) => {
+        if (reason === "complete") {
+          localStorage.setItem(usageGuideKey(bootstrap.configPath), "true");
+          setGuide(guide === "firstUsage" ? "modelIntro" : "idle");
+        } else setGuide("idle");
+      }}
     >
       <MotionSwitch
         viewKey={
@@ -356,7 +403,7 @@ export default function App() {
           <ChatPage
             bootstrap={bootstrap}
             conversationId={conversation}
-            onConversation={openConversation}
+            onConversation={(id) => openConversation(id, !conversation)}
             reload={reload}
             onComposerDraft={setComposingNewChat}
             onOpenModels={() => setPage("models")}
@@ -387,16 +434,16 @@ export default function App() {
             bootstrap={bootstrap}
             reload={reload}
             tab={extensionsTab}
-            onTab={setExtensionsTab}
+            onTab={(tab) => visit({ extensionsTab: tab })}
             onOpenHost={() => setPage("bridge")}
           />
         ) : (
           <SettingsPage
-            modelGuideRequested={aiSetup === "configuring"}
-            onModelGuideStart={() => setAiSetup("configuring")}
+            modelGuideRequested={guide === "model"}
+            onModelGuideStart={() => setGuide("model")}
             onModelGuideClose={(reason) => {
+              setGuide("idle");
               if (reason === "complete") {
-                setAiSetup("idle");
                 appMessage.success(t.aiSetup.completed);
               }
             }}
@@ -415,19 +462,26 @@ export default function App() {
         )}
       </MotionSwitch>
       <UpdateDialog
-        open={releaseNotesOpen && aiSetup === "idle"}
+        open={releaseNotesOpen && guide === "idle"}
         initialTab={releaseNotesTab}
         onClose={() => setReleaseNotesOpen(false)}
+        onStartUsageGuide={() => {
+          setReleaseNotesOpen(false);
+          const firstUsage =
+            localStorage.getItem(usageGuideKey(bootstrap.configPath)) !== "true" &&
+            !bootstrap.onboarding?.aiSetupCompleted;
+          setGuide(firstUsage ? "firstUsage" : "usage");
+        }}
       />
       <AiSetupWelcome
-        open={aiSetup === "welcome"}
+        open={guide === "modelIntro"}
         onStart={() => {
           setPage("models");
           setDetailsOpen(false);
-          setAiSetup("configuring");
+          setGuide("model");
         }}
       />
-      <ReleaseNotifications paused={releaseNotesOpen || aiSetup !== "idle"} />
+      <ReleaseNotifications paused={releaseNotesOpen || guide !== "idle"} />
     </AppShell>
   );
 }

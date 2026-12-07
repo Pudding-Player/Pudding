@@ -32,7 +32,7 @@ const entries = {
   bridge: [".bridge-page", null, "bridge"],
   sponsor: [".settings-content", null, "sponsor"],
   about: [".settings-about-page", null, "about"],
-  onboarding: [".sd-dialog", null],
+  onboarding: [".sd-guide", null],
   tray: [".tray-menu", null],
 };
 const components = [
@@ -111,7 +111,7 @@ const contracts = [
     id: "guide-window-controls", component: "pudding-desktop:models", motion: true,
     profiles: ["desktop", "dark", "narrow-dark"], watch: [".sd-guide", ".title-bar-controls"],
     steps: [
-      click(button("配置引导")), guideStep(1, 5), wait(580),
+      click(button("配置教程")), guideStep(1, 5), wait(580),
       ...windowControl(0, "minimize"),
       ...windowControl(1, "toggleMaximize"),
       ...modelGuideSteps(160),
@@ -121,7 +121,14 @@ const contracts = [
   {
     id: "guide-first-setup-placement", component: "pudding-desktop:onboarding", motion: true,
     profiles: ["dark", "narrow-dark"], watch: [".sd-guide"],
-    steps: [click(button("开始配置")), guideStep(1, 5), wait(580), ...modelGuideSteps(580)],
+    steps: [
+      guideStep(1, 5), wait(580),
+      ...[2, 3, 4, 5].flatMap((index) => [
+        click(nextGuide), guideStep(index, 5), wait(580),
+      ]),
+      click(nextGuide), visible(button("开始教程")),
+      click(button("开始教程")), guideStep(1, 5), wait(580), ...modelGuideSteps(580),
+    ],
   },
   {
     id: "error-over-dialog", component: "pudding-desktop:settings", motion: true,
@@ -343,7 +350,7 @@ export default {
     if (scenario.kind === "page")
       await page.addInitScript(installPuddingFixture, {
         theme: scenario.profile.theme, state: scenario.state, version,
-        frameless: scenario.contractId === "guide-window-controls",
+        frameless: ["guide-window-controls", "guide-first-setup-placement"].includes(scenario.contractId),
         longConversation: scenario.contractId === historySwitch,
       });
   },

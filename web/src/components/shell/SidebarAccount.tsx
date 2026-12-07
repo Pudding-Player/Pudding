@@ -67,6 +67,7 @@ export function SidebarAccount({
           className="app-account"
           aria-haspopup="menu"
           aria-expanded={open}
+          data-usage-guide="settings"
           aria-controls="app-account-menu"
           onClick={() => setOpen((value) => !value)}
           onKeyDown={(event) => {

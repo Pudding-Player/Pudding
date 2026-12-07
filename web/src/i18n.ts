@@ -66,6 +66,8 @@ const zh = {
 
   titlebar: {
     controls: "窗口控制",
+    back: "后退",
+    forward: "前进",
     minimize: "最小化",
     maximize: "最大化",
     restore: "向下还原",
@@ -323,9 +325,22 @@ const zh = {
     memoryAnchors: "定位线索（使用前须核对，每行一项）",
   },
 
+  usageGuide: {
+    start: "开始使用引导",
+    done: "完成",
+    dismiss: "跳过引导",
+    sidebar: "收起或展开侧栏",
+    sidebarText: "点击左上角的图标可收起或展开侧栏。收起后，原位置会显示侧栏开关。",
+    tasksText: "把常用操作保存为快捷任务，需要时从这里运行。",
+    schedulesText: "给快捷任务指定日期或设置重复时间，到点自动运行。",
+    extensions: "技能与插件",
+    extensionsText: "在「工具与扩展」查看和管理技能与插件。",
+    settingsText: "点击左下角的账户按钮，再打开「设置」。主题、模型和其他偏好都在这里调整。",
+  },
+
   aiSetup: {
-    welcomeTitle: "AI 配置教程",
-    welcomeText: "接下来用一份示例配置，带你认识服务商、接口、密钥和模型设置。",
+    welcomeTitle: "接下来开始模型配置引导",
+    welcomeText: "用一份示例演示如何选模型和填写配置。",
     welcomePrepare: "教程无需真实密钥，不会保存模型配置或发送请求。",
     start: "开始教程",
     guide: "配置教程",
@@ -648,6 +663,8 @@ const en: Dict = {
 
   titlebar: {
     controls: "Window controls",
+    back: "Go back",
+    forward: "Go forward",
     minimize: "Minimize",
     maximize: "Maximize",
     restore: "Restore",
@@ -916,8 +933,21 @@ const en: Dict = {
     memoryAnchors: "Location hints (verify before use, one per line)",
   },
 
+  usageGuide: {
+    start: "Start app tour",
+    done: "Finish",
+    dismiss: "Skip tour",
+    sidebar: "Show or hide the sidebar",
+    sidebarText: "Select the icon in the top-left corner to show or hide the sidebar. When hidden, the same spot shows the sidebar control.",
+    tasksText: "Save common actions as quick tasks and run them here when you need them.",
+    schedulesText: "Choose a date or repeat interval to run a quick task automatically.",
+    extensions: "Skills and plugins",
+    extensionsText: "Open Tools and Extensions to manage skills and plugins.",
+    settingsText: "Select the account button in the lower-left corner, then open Settings to change themes, models, and other preferences.",
+  },
+
   aiSetup: {
-    welcomeTitle: "AI setup tutorial",
+    welcomeTitle: "Next, start the model setup tutorial",
     welcomeText:
       "Learn about providers, endpoints, API keys and models with an example configuration.",
     welcomePrepare:
