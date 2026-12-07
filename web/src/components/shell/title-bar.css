@@ -30,6 +30,13 @@
   pointer-events: auto;
 }
 
+.title-bar-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .title-bar-wordmark {
   display: block;
   height: 20px;
@@ -39,24 +46,21 @@
   pointer-events: none;
 }
 
-.title-bar-sidebar-toggle,
+.title-bar-sidebar-toggle {
+  display: flex;
+  flex: none;
+  app-region: no-drag;
+}
+
 .title-bar-new-chat {
   position: fixed;
+  inset: 0 var(--title-bar-controls-width) auto auto;
   z-index: 330;
   height: var(--title-bar-height);
   display: flex;
   align-items: center;
   pointer-events: auto;
   app-region: no-drag;
-}
-
-.title-bar-sidebar-toggle {
-  inset: 0 auto auto 0;
-  padding-inline-start: 12px;
-}
-
-.title-bar-new-chat {
-  inset: 0 var(--title-bar-controls-width) auto auto;
 }
 
 .title-bar-new-chat .icon-button {

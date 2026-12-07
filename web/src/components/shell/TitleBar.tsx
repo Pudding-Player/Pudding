@@ -30,6 +30,7 @@ export function TitleBar({
   const [maximized, setMaximized] = useState(false);
   const t = useT();
   const barRef = useRef<HTMLDivElement>(null);
+  const brandRef = useRef<HTMLDivElement>(null);
   const controlsRef = useRef<HTMLElement>(null);
   const sidebarToggleRef = useRef<HTMLDivElement>(null);
   const newChatRef = useRef<HTMLDivElement>(null);
@@ -63,22 +64,23 @@ export function TitleBar({
   useLayoutEffect(() => {
     // 上报拖拽条带的几何，之后由原生命中测试接管标题栏。上报的是 CSS 像素。
     const bar = barRef.current;
+    const brand = brandRef.current;
     const controls = controlsRef.current;
-    if (!bar || !controls) return;
+    if (!bar || !brand || !controls) return;
     const sidebarToggle = sidebarToggleRef.current;
     const newChat = newChatRef.current;
     const reportGeometry = () => {
-      const leftWidth = sidebarToggle?.offsetWidth ?? 0;
       const rightWidth = controls.offsetWidth + (newChat?.offsetWidth ?? 0);
-      bar.style.left = `${leftWidth}px`;
       bar.style.right = `${rightWidth}px`;
+      const toggleBounds = sidebarToggle?.getBoundingClientRect();
       window.ipc?.postMessage(
         JSON.stringify({
           id: crypto.randomUUID(),
           method: "window.setDragStrip",
           params: {
             height: bar.offsetHeight,
-            leftControls: leftWidth,
+            leftControlsStart: Math.floor(toggleBounds?.left ?? 0),
+            leftControlsEnd: Math.ceil(toggleBounds?.right ?? 0),
             controls: rightWidth,
             maximize: canMaximize,
           },
@@ -87,8 +89,8 @@ export function TitleBar({
     };
     reportGeometry();
     const resize = new ResizeObserver(reportGeometry);
+    resize.observe(brand);
     resize.observe(controls);
-    if (sidebarToggle) resize.observe(sidebarToggle);
     if (newChat) resize.observe(newChat);
     return () => resize.disconnect();
   }, [canMaximize, hasSidebar]);
@@ -106,26 +108,30 @@ export function TitleBar({
 
   return createPortal(
     <div className="title-bar-host" data-can-maximize={canMaximize}>
-      {sidebar && (
-        <div ref={sidebarToggleRef} className="title-bar-sidebar-toggle">
-          <IconButton
-            title={sidebar.label}
-            aria-label={sidebar.label}
-            aria-controls="pudding-sidebar"
-            aria-expanded={sidebar.expanded}
-            onClick={sidebar.onToggle}
-          >
-            <SidebarIcon className="button-icon" />
-          </IconButton>
-        </div>
-      )}
       <div
         ref={barRef}
         className="title-bar"
         onPointerDown={onDragPointerDown}
         onDoubleClick={onDragDoubleClick}
       >
-        <Wordmark className="title-bar-wordmark" />
+        <div ref={brandRef} className="title-bar-brand">
+          <Wordmark className="title-bar-wordmark" />
+          {sidebar && (
+            <div ref={sidebarToggleRef} className="title-bar-sidebar-toggle">
+              <IconButton
+                title={sidebar.label}
+                aria-label={sidebar.label}
+                aria-controls="pudding-sidebar"
+                aria-expanded={sidebar.expanded}
+                onPointerDown={(event) => event.stopPropagation()}
+                onDoubleClick={(event) => event.stopPropagation()}
+                onClick={sidebar.onToggle}
+              >
+                <SidebarIcon className="button-icon" />
+              </IconButton>
+            </div>
+          )}
+        </div>
       </div>
       {sidebar && (
         <div ref={newChatRef} className="title-bar-new-chat">
