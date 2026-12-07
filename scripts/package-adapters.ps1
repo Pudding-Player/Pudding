@@ -6,6 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $output = Join-Path $root 'dist\plugins'
+$pluginManifestPath = '.pudding-plugin/manifest.json'
 $utf8 = [Text.UTF8Encoding]::new($false)
 $binaries = @{
     march7th = @('march7th_bridge.dll', 'march7th_injector.exe')
@@ -36,6 +37,16 @@ function Assert-NoLink([string]$Path) {
     }
 }
 
+function Get-PluginManifestFile([string]$Directory) {
+    $current = Join-Path $Directory $pluginManifestPath
+    Assert-NoLink $current
+    if (Test-Path -LiteralPath $current) { return $current }
+    $legacy = Join-Path $Directory '.pudding-plugin/plugin.json'
+    Assert-NoLink $legacy
+    if (Test-Path -LiteralPath $legacy) { return $legacy }
+    return $current
+}
+
 function Assert-Package([string]$Directory, [string]$Id) {
     Assert-NoLink $Directory
     $metadataPath = Join-Path $Directory 'bridge-package.json'
@@ -62,7 +73,7 @@ function Assert-Package([string]$Directory, [string]$Id) {
             if (-not @($expected | Where-Object { $_.StartsWith($relative + '/') }).Count) { throw "Unknown package directory: $relative" }
         } elseif ($relative -notin $expected) { throw "Unknown package file: $relative" }
     }
-    $manifest = Get-Content -LiteralPath (Join-Path $Directory '.pudding-plugin\plugin.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $manifest = Get-Content -LiteralPath (Get-PluginManifestFile $Directory) -Raw -Encoding UTF8 | ConvertFrom-Json
     $mcpServers = $manifest.PSObject.Properties['mcpServers']
     $adapters = $manifest.PSObject.Properties['adapters']
     if ($manifest.id -ne $Id -or $manifest.version -ne $metadata.version -or
@@ -89,11 +100,17 @@ if ($Action -eq 'Check') {
 
 foreach ($id in $Plugin) {
     $source = Join-Path $root "bridges/$id/plugins/$id"
-    $manifestPath = Join-Path $source '.pudding-plugin\plugin.json'
+    $manifestPath = Get-PluginManifestFile $source
     $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($manifest.id -ne $id) { throw "Source plugin ID mismatch: $source" }
+    $directory = Join-Path $output $id
+    $relativeManifest = $pluginManifestPath
+    if (Test-Path -LiteralPath $directory) {
+        Assert-Package $directory $id
+        $relativeManifest = (Get-PluginManifestFile $directory).Substring($directory.Length + 1).Replace('\','/')
+    }
     $files = @{}
-    $files['.pudding-plugin/plugin.json'] = $manifestPath
+    $files[$relativeManifest] = $manifestPath
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $source 'skills') -Recurse -File) {
         if ($file.Extension -ne '.md') { throw "Unsupported skill package file: $($file.FullName)" }
         $files[$file.FullName.Substring($source.Length + 1).Replace('\','/')] = $file.FullName
@@ -110,8 +127,6 @@ foreach ($id in $Plugin) {
         }
         $files["bridge/$name"] = $path
     }
-    $directory = Join-Path $output $id
-    if (Test-Path -LiteralPath $directory) { Assert-Package $directory $id }
     $generated = @{}
     foreach ($name in $binaries[$id]) {
         $hash = Get-Sha256 $files["bridge/$name"]

@@ -113,6 +113,10 @@ pnpm install --frozen-lockfile 安装产品依赖，pnpm build 先构建 UI 包�
 
 组件和主题调整使用 pnpm frame。组件清单和真实渲染器位于 packages/ui/preview/；图标在单页总览中浏览，按钮、表单、卡片和弹窗均使用正式共享实现。预览从 src/styles.css 读取主题默认值。
 
+Moduloom QA 的配置在 `tests/ui/moduloom.config.mjs`。构建主程序前端和组件预览后，以该配置运行 `qa full --scope all`。范围也可以指定为 `pudding-ui`、`pudding-desktop` 或一个组件 ID。页面使用隔离的演示 IPC，覆盖浅色、深色、桌面和窄窗。HTML 报告默认写入 `target/reports/pudding-ui-qa/`。原生宿主和安装包单独验收。
+
+用户需要立即知道的操作失败通过 UI 库的 `useMessage().error()` 播报。历史条目中的失败详情使用 `ErrorDetailsButton`，点击后以同样的悬浮消息展示。
+
 工作台设置默认存在当前浏览器 IndexedDB，端口与 namespace 共同决定存储范围。主题调整保存在工作台中；复制的主题 JSON 不会自动改写产品 CSS。组件结构、样式或资源修改则直接来自 workspace 包，两端会热更新。产品页面仍用于检查应用布局、业务状态和原生宿主行为，Frame 用于日常组件检查。
 
 `pnpm run test:frame` 使用演示 IPC 在独立临时端口运行真实产品和 Frame；不会访问模型或执行游戏操作。抽取前可用 `node tests/ui/frame-ui-check.mjs --baseline` 保存 56 个产品页面状态，之后检查图片差异；只容许少量边缘像素的 1 色阶栅格化差异。两端组件另行核对完整样式树、文字、逐项几何和非文字图像，避免把不同合成上下文中的文字抗锯齿当成设计变化。基准、截图及检查数据位于 `target/.tmp/frame-integration/`，完成核对后走删除脚本清理。Frame 启动脚本按命令隔离运行时目录 `target/tmp/frame/dev/`、`build/` 和 `serve/`，退出时清理各自目录；开发缓存位于 `node_modules/.cache/loom-frame/`。

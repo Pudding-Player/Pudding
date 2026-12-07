@@ -1,6 +1,6 @@
 //! 真实模型与正式插件装载；所有 HTTP 工具改指独立假宿主，不注册执行器。
 use super::*;
-use crate::extension::plugins::{PluginManager, PluginState};
+use crate::extension::plugins::{MANIFEST_PATH, PluginManager, PluginState, read_manifest};
 use crate::runtime::host::hooks::{HookEventKind, HookOutcome};
 
 fn task_catalog(workspace: &std::path::Path) -> Vec<Value> {
@@ -463,10 +463,7 @@ async fn live_glm_currencywars_isolated_plugins() {
         let mut ports = Vec::new();
         for id in ["march7th", "maaend", "zzz"] {
             let directory = workspace.join("plugins").join(id);
-            let mut manifest: Value = serde_json::from_slice(
-                &std::fs::read(directory.join(".pudding-plugin/plugin.json")).unwrap(),
-            )
-            .unwrap();
+            let mut manifest: Value = read_manifest(&directory).unwrap().unwrap();
             manifest["skills"] = json!([directory.join("skills")]);
             for tool in manifest["httpTools"].as_array_mut().unwrap() {
                 let id = id.to_owned();
@@ -484,13 +481,9 @@ async fn live_glm_currencywars_isolated_plugins() {
                 ports.push(fixture.url.clone());
                 fixtures.push(fixture);
             }
-            let destination = plugin_root.join(id).join(".pudding-plugin");
-            std::fs::create_dir_all(&destination).unwrap();
-            std::fs::write(
-                destination.join("plugin.json"),
-                serde_json::to_vec(&manifest).unwrap(),
-            )
-            .unwrap();
+            let destination = plugin_root.join(id).join(MANIFEST_PATH);
+            std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            std::fs::write(destination, serde_json::to_vec(&manifest).unwrap()).unwrap();
         }
         println!("{phase}/{case}: fixture endpoints={ports:?}");
         let mut manager = PluginManager::default();

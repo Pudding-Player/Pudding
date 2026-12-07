@@ -2,7 +2,10 @@
 use crate::{
     config::AppConfig,
     error::{Error, Result},
-    extension::plugins::PluginManifest,
+    extension::{
+        plugin_entry::PluginEntry,
+        plugins::{MANIFEST_PATH, McpTransport, PluginManifest, read_manifest},
+    },
 };
 use std::{
     fs,
@@ -11,17 +14,27 @@ use std::{
 
 pub fn install(config_dir: &Path, config: &AppConfig, source: &Path) -> Result<String> {
     let source = source.canonicalize()?;
-    let manifest: PluginManifest =
-        serde_json::from_slice(&fs::read(source.join(".pudding-plugin/plugin.json"))?)?;
+    let manifest: PluginManifest = read_manifest(&source)?
+        .ok_or_else(|| Error::Config(format!("插件目录缺少 {MANIFEST_PATH}")))?;
     let id = &manifest.id;
-    if manifest.schema_version != 1
-        || id.is_empty()
+    if id.is_empty()
         || id.len() > 80
         || !id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        return Err(Error::Config("插件标识或版本不合法".into()));
+        return Err(Error::Config("插件标识不合法".into()));
+    }
+    let runner = manifest.unified_entry()?;
+    if let Some(PluginEntry::Service { server, .. }) = &runner
+        && server.transport == McpTransport::InProcess
+    {
+        return Err(Error::Config("内置插件入口由 Pudding 提供".into()));
+    }
+    if (manifest.schema_version == 2 || manifest.native_library.is_some())
+        && crate::extension::providers::is_bundled_plugin(id)
+    {
+        return Err(Error::Config("此插件标识由 Pudding 内置插件使用".into()));
     }
     if config.plugins.enabled.contains(id) {
         return Err(Error::Config("更新插件前请先停用它".into()));
@@ -47,6 +60,16 @@ pub fn install(config_dir: &Path, config: &AppConfig, source: &Path) -> Result<S
             execution.validate()?;
         }
     }
+    let entry_file = if let Some(entry) = &runner {
+        entry.packaged_file(&source)?
+    } else if let Some(library) = &manifest.native_library {
+        Some(crate::extension::native::library_path(
+            &source,
+            &library.path,
+        )?)
+    } else {
+        None
+    };
     // 装到用户自己的插件目录。
     let root = crate::config::user_plugin_directory(config_dir, config)
         .ok_or_else(|| Error::Config("请先配置插件存放目录".into()))?;
@@ -59,6 +82,11 @@ pub fn install(config_dir: &Path, config: &AppConfig, source: &Path) -> Result<S
     }
     let mut files = Vec::new();
     collect(&source, &source, &mut files)?;
+    if let Some(entry) = entry_file
+        && !files.iter().any(|path| source.join(path) == entry)
+    {
+        return Err(Error::Config("插件入口未包含在可导入的文件中".into()));
+    }
     let total = files.iter().try_fold(0u64, |sum, p| {
         Ok::<_, std::io::Error>(sum + fs::metadata(source.join(p))?.len())
     })?;
@@ -102,11 +130,9 @@ pub fn remove(config_dir: &Path, config: &AppConfig, id: &str) -> Result<PathBuf
                 continue;
             }
             let path = entry.path();
-            let file = path.join(".pudding-plugin/plugin.json");
-            if !file.exists() {
+            let Some(manifest) = read_manifest::<PluginManifest>(&path)? else {
                 continue;
-            }
-            let manifest: PluginManifest = serde_json::from_slice(&fs::read(file)?)?;
+            };
             if manifest.id == id {
                 return retire(&root, &path);
             }

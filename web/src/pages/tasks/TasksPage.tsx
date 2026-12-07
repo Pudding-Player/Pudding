@@ -6,9 +6,10 @@ import { HistoryIcon } from "@pudding/ui/icons";
 import { TaskCard, type TaskActions } from "../../components/tasks/TaskCard";
 import { taskRun, taskError } from "../../components/tasks/task-display";
 import { isRunning, readError, taskLabels } from "../../session";
-import { Toast } from "@pudding/ui/overlay/Toast";
+import { ErrorDetailsButton, useMessage } from "@pudding/ui/overlay/Message";
 import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
 import { SlidingTabs } from "@pudding/ui/controls/SlidingTabs";
+import { useFlipList } from "@pudding/ui/motion";
 import type { Bootstrap, TaskSummary } from "../../ipc/types";
 import "./TasksPage.css";
 
@@ -30,7 +31,7 @@ export function TasksPage({
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<Set<string>>(() => new Set());
   const pending = useRef(new Set<string>());
-  const [error, setError] = useState("");
+  const message = useMessage();
   const [removing, setRemoving] = useState<TaskSummary | null>(null);
   const [renaming, setRenaming] = useState<TaskSummary | null>(null);
   const [newName, setNewName] = useState("");
@@ -53,6 +54,8 @@ export function TasksPage({
     [bootstrap.workflows, needle],
   );
   const legacy = tasks.filter((task) => !task.shortcut);
+  const grid = useRef<HTMLDivElement>(null);
+  useFlipList(grid, `${tab}:${visible.map((task) => task.id).join(",")}`);
   const runs = bootstrap.tasks.filter(
     (run) =>
       (run.source?.kind === "savedWorkflow" ||
@@ -63,12 +66,12 @@ export function TasksPage({
     if (pending.current.has(id)) return;
     pending.current.add(id);
     setBusy((current) => new Set(current).add(id));
-    setError("");
+    message.dismiss();
     try {
       await action();
       await reload();
     } catch (reason) {
-      setError(taskError(readError(reason)));
+      message.error(taskError(readError(reason)));
     } finally {
       pending.current.delete(id);
       setBusy((current) => {
@@ -125,11 +128,11 @@ export function TasksPage({
           onChange={(event) => setQuery(event.target.value)}
         />
       </div>
-      {error && <Toast message={error} onDismiss={() => setError("")} />}
+
       {tab === "tasks" ? (
         <>
           {visible.length ? (
-            <div className="task-grid">
+            <div className="task-grid" ref={grid}>
               {visible.map((task) => (
                 <TaskCard
                   key={task.id}
@@ -199,13 +202,10 @@ export function TasksPage({
                     {task?.name ?? run.prompt}
                   </span>
                   <small>{new Date(run.createdAt).toLocaleString()}</small>
-                  {run.error && (
-                    <small className="shortcut-run-error">
-                      {taskError(run.error)}
-                    </small>
-                  )}
                 </div>
-                <Badge>{taskLabels[run.state] ?? run.state}</Badge>
+                {run.error ? (
+                  <ErrorDetailsButton error={taskError(run.error)}>{taskLabels[run.state] ?? run.state}</ErrorDetailsButton>
+                ) : <Badge>{taskLabels[run.state] ?? run.state}</Badge>}
                 {isRunning(run) ? (
                   <Button
                     variant="subtle"

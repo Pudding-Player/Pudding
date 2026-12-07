@@ -88,6 +88,8 @@ mod shutdown_tests {
 /// `assets/pudding.rc` 里的图标编号。
 #[cfg(target_os = "windows")]
 const APP_ICON: u16 = 1;
+#[cfg(target_os = "windows")]
+const TRAY_ICON: u16 = 2;
 
 /// 窗口图标与任务栏图标取 exe 资源里的同一份；取不到只影响外观。
 #[cfg(target_os = "windows")]
@@ -178,6 +180,67 @@ struct WindowPlacement {
     width: u32,
     height: u32,
     maximized: bool,
+}
+
+/// 自动更新仅作用于登记的安装目录，开发和隔离配置不会覆盖正式安装。
+#[cfg(target_os = "windows")]
+fn apply_automatic_update(
+    distribution: &pudding::distribution::Distribution,
+    config_path: Option<&Path>,
+    relaunch: bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    use std::os::windows::process::CommandExt;
+    let Some(installed) = pudding::setup::installed() else {
+        return Ok(false);
+    };
+    let executable = std::env::current_exe()?;
+    if executable
+        .parent()
+        .ok_or("程序目录不存在")?
+        .canonicalize()?
+        != installed.directory.canonicalize()?
+    {
+        return Ok(false);
+    }
+    let Some(installer) = distribution.automatic_installer()? else {
+        return Ok(false);
+    };
+    let mut command = std::process::Command::new(installer);
+    command
+        .arg("--apply-update")
+        .arg(std::process::id().to_string());
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    if !relaunch {
+        command.arg("--no-relaunch");
+    }
+    if let Some(config_path) = config_path {
+        command.env("PUDDING_CONFIG", config_path);
+    }
+    command.spawn()?;
+    Ok(true)
+}
+
+/// 完全退出尚未应用的包在启动早期恢复；先持有运行锁，避免另一实例工作时更新。
+#[cfg(target_os = "windows")]
+fn apply_startup_update(
+    config_path: &Path,
+    config: &pudding::AppConfig,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    if let Some(parent) = config.storage.database.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(config.storage.database.with_extension("runtime.lock"))?;
+    if lock.try_lock().is_err() {
+        return Ok(false);
+    }
+    let distribution =
+        pudding::distribution::Distribution::load(config_path.parent().ok_or("配置目录不存在")?)?;
+    apply_automatic_update(&distribution, Some(config_path), true)
 }
 
 fn main() {
@@ -296,6 +359,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         config_path.display()
     );
     log::info!("程序临时目录：{}", temporary.display());
+    #[cfg(target_os = "windows")]
+    match apply_startup_update(&config_path, &startup_config) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(error) => log::warn!("启动更新未完成，继续使用当前版本：{error}"),
+    }
     #[cfg(target_os = "windows")]
     if !webview_runtime_ready() {
         return Ok(());
@@ -565,6 +634,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             #[cfg(target_os = "windows")]
             Event::UserEvent(UserEvent::ShowTrayMenu(x, y)) => {
+                if let Some(tray) = tray.as_mut() {
+                    tray.refresh_icon_size();
+                }
                 tray_popup::install_outside_click_hook(proxy.clone());
                 if tray_popup.is_none() {
                     match tray_popup::TrayPopup::new(
@@ -743,6 +815,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 placement_deadline = Some(std::time::Instant::now() + Duration::from_millis(250));
             }
+            #[cfg(target_os = "windows")]
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::ScaleFactorChanged { .. },
+                ..
+            } if window_id == window.id() => {
+                if let Some(tray) = tray.as_mut() {
+                    tray.refresh_icon_size();
+                }
+            }
             Event::UserEvent(UserEvent::Window(action)) => {
                 #[cfg(target_os = "windows")]
                 if action == window_chrome::Action::Close {
@@ -774,6 +856,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             #[cfg(target_os = "windows")]
             Event::UserEvent(UserEvent::ShowWindow) => {
+                if let Some(tray) = tray.as_mut() {
+                    tray.refresh_icon_size();
+                }
                 if startup.is_ready() {
                     window.set_minimized(false);
                     window.set_visible(true);
@@ -1039,6 +1124,9 @@ fn begin_shutdown(
     let proxy = proxy.clone();
     thread::spawn(move || {
         controller.shutdown();
+        if let Err(error) = apply_automatic_update(&controller.distribution, None, false) {
+            log::warn!("退出后自动更新未完成：{error}");
+        }
         let _ = proxy.send_event(UserEvent::ShutdownFinished);
     });
 }
@@ -1223,14 +1311,15 @@ fn create_tray(
     let mut builder = TrayIconBuilder::new()
         .with_tooltip("Pudding · 关闭窗口后继续运行")
         .with_menu_on_left_click(false);
-    // 图标编在 exe 的资源里，界面、窗口和托盘共用同一份。
-    match Icon::from_resource(APP_ICON, Some((32, 32))) {
+    let icon_size = tray_icon_size();
+    match Icon::from_resource(TRAY_ICON, Some(icon_size)) {
         Ok(icon) => builder = builder.with_icon(icon),
         Err(error) => log::warn!("托盘图标不可用: {error}"),
     }
     let handles = TrayHandles {
         menu,
         icon: builder.build()?,
+        icon_size,
         bridge,
         status: status_item,
         stop,
@@ -1238,6 +1327,29 @@ fn create_tray(
     };
     handles.set_active(active);
     Ok(handles)
+}
+
+#[cfg(target_os = "windows")]
+fn tray_icon_size() -> (u32, u32) {
+    use windows_sys::{
+        Win32::UI::{
+            HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi},
+            WindowsAndMessaging::{FindWindowW, SM_CXSMICON, SM_CYSMICON},
+        },
+        core::w,
+    };
+
+    // 通知区跟随任务栏所在显示器的 DPI。
+    unsafe {
+        let taskbar = FindWindowW(w!("Shell_TrayWnd"), std::ptr::null());
+        let dpi = match GetDpiForWindow(taskbar) {
+            0 => GetDpiForSystem(),
+            dpi => dpi,
+        };
+        let width = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+        let height = GetSystemMetricsForDpi(SM_CYSMICON, dpi);
+        (width.max(16) as u32, height.max(16) as u32)
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1317,6 +1429,7 @@ fn menu_glyph(glyph: MenuGlyph, color: [u8; 4]) -> Option<tray_icon::menu::Icon>
 struct TrayHandles {
     menu: tray_icon::menu::Menu,
     icon: tray_icon::TrayIcon,
+    icon_size: (u32, u32),
     bridge: tray_icon::menu::CheckMenuItem,
     /// 只读状态行：有运行进行中时提示急停热键。
     status: tray_icon::menu::MenuItem,
@@ -1326,6 +1439,20 @@ struct TrayHandles {
 
 #[cfg(target_os = "windows")]
 impl TrayHandles {
+    fn refresh_icon_size(&mut self) {
+        let size = tray_icon_size();
+        if size == self.icon_size {
+            return;
+        }
+        match tray_icon::Icon::from_resource(TRAY_ICON, Some(size)) {
+            Ok(icon) => match self.icon.set_icon(Some(icon)) {
+                Ok(()) => self.icon_size = size,
+                Err(error) => log::warn!("更新托盘图标失败: {error}"),
+            },
+            Err(error) => log::warn!("托盘图标不可用: {error}"),
+        }
+    }
+
     fn set_active(&self, active: bool) {
         self.status.set_text(if active {
             "Pudding · 任务进行中"
@@ -1379,6 +1506,7 @@ fn dispatch_ipc(
                     std::process::Command::new(installer)
                         .arg("--apply-update")
                         .arg(std::process::id().to_string())
+                        .env("PUDDING_CONFIG", &config_path)
                         .spawn()?;
                     Ok(())
                 })();

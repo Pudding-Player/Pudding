@@ -7,10 +7,13 @@ function Get-ProductFiles {
     $bridgeJson | ConvertFrom-Json | ForEach-Object { $_ }
     foreach ($pluginName in @('windows-scheduler', 'web-search')) {
         $directory = (Resolve-Path (Join-Path $projectRoot "plugins/$pluginName")).Path
+        if (-not (Test-Path -LiteralPath (Join-Path $directory '.pudding-plugin/manifest.json') -PathType Leaf)) {
+            throw "Missing core plugin manifest: $directory"
+        }
         foreach ($file in Get-ChildItem -LiteralPath $directory -Recurse -File) {
             if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Redirected plugin file: $($file.FullName)" }
             $name = $file.FullName.Substring($directory.Length + 1).Replace('\', '/')
-            if ($name -notin @('.pudding-plugin/plugin.json', 'README.md') -and $name -notmatch '^skills/.+\.md$') { throw "Unexpected core plugin file: $name" }
+            if ($name -notin @('.pudding-plugin/manifest.json', 'README.md') -and $name -notmatch '^skills/.+\.md$') { throw "Unexpected core plugin file: $name" }
             [pscustomobject]@{ Relative = "plugins/$pluginName/$name"; Source = $file.FullName }
         }
     }

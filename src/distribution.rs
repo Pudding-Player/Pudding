@@ -38,7 +38,7 @@ pub struct Release {
     pub published_at: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Preferences {
     client_id: String,
@@ -49,6 +49,10 @@ struct Preferences {
     route: UpdateRoute,
     #[serde(default = "automatic_updates")]
     automatic_updates: bool,
+    #[serde(default)]
+    ready_release: Option<Release>,
+    #[serde(default)]
+    last_checked: Option<String>,
 }
 const fn automatic_updates() -> bool {
     true
@@ -100,7 +104,7 @@ fn version_parts(version: &str) -> Result<semver::Version> {
 }
 
 /// 与 BGI Semver 3 的 CompareSortOrderTo 一致，同优先级时逐段按 ASCII 比较构建标识。
-pub(crate) fn compare_versions(left: &str, right: &str) -> Result<std::cmp::Ordering> {
+pub fn compare_versions(left: &str, right: &str) -> Result<std::cmp::Ordering> {
     let left = version_parts(left)?;
     let right = version_parts(right)?;
     Ok(left.cmp_precedence(&right).then_with(|| {
@@ -198,11 +202,13 @@ impl Distribution {
         } else {
             Preferences {
                 client_id: uuid::Uuid::new_v4().to_string(),
-                analytics_enabled: true,
+                analytics_enabled: crate::setup::initial_analytics_enabled().unwrap_or(true),
                 channel: build_channel()?,
                 pending_version: None,
                 route: UpdateRoute::Auto,
                 automatic_updates: true,
+                ready_release: None,
+                last_checked: None,
             }
         };
         let service = Self {
@@ -226,8 +232,40 @@ impl Distribution {
             background: Arc::new(Background::default()),
             preference_revision: AtomicU64::new(0),
         };
+        service.restore_download();
         service.save()?;
         Ok(service)
+    }
+
+    /// 待更新清单与包都留在用户数据中，下一次启动不依赖网络恢复已校验的更新。
+    fn restore_download(&self) {
+        let (release, channel) = {
+            let preferences = self.preferences.lock().unwrap();
+            (
+                preferences.ready_release.clone(),
+                preferences.channel.clone(),
+            )
+        };
+        let Some(release) = release else { return };
+        let path = self
+            .root
+            .join(format!("Pudding-{}-setup.exe", release.version));
+        if validate_release(&release, &channel).is_ok()
+            && compare_versions(&release.version, env!("CARGO_PKG_VERSION"))
+                .is_ok_and(|order| order.is_gt())
+            && verified_package(&path, &release)
+        {
+            *self.progress.lock().unwrap() = UpdateProgress {
+                phase: "ready",
+                received: release.size,
+                total: release.size,
+                ..Default::default()
+            };
+            *self.release.lock().unwrap() = Some(release);
+            *self.downloaded.lock().unwrap() = Some(path);
+        } else {
+            self.preferences.lock().unwrap().ready_release = None;
+        }
     }
 
     fn save(&self) -> Result<()> {
@@ -241,7 +279,7 @@ impl Distribution {
         let preferences = self.preferences.lock().unwrap();
         json!({"currentVersion":env!("CARGO_PKG_VERSION"), "currentChannel":build_channel().unwrap_or_else(|_| "test".into()), "channel":preferences.channel,
             "analyticsEnabled":preferences.analytics_enabled,"release":*self.release.lock().unwrap(),
-            "downloaded":self.downloaded.lock().unwrap().is_some(),"route":preferences.route,"automaticUpdates":preferences.automatic_updates,"update":*self.progress.lock().unwrap()})
+            "downloaded":self.downloaded.lock().unwrap().is_some(),"route":preferences.route,"automaticUpdates":preferences.automatic_updates,"lastChecked":preferences.last_checked,"update":*self.progress.lock().unwrap()})
     }
 
     pub fn configure(&self, enabled: bool, channel: &str) -> Result<Value> {
@@ -253,6 +291,7 @@ impl Distribution {
             let mut preferences = self.preferences.lock().unwrap();
             preferences.analytics_enabled = enabled;
             preferences.channel = channel.into();
+            preferences.ready_release = None;
         }
         *self.release.lock().unwrap() = None;
         *self.downloaded.lock().unwrap() = None;
@@ -306,18 +345,50 @@ impl Distribution {
         sources::client(seconds)
     }
 
-    pub fn configure_updates(&self, route: UpdateRoute, automatic: bool) -> Result<Value> {
-        let _operation = self.operation.lock().unwrap();
-        let route_changed = self.preferences.lock().unwrap().route != route;
+    pub fn configure_updates(
+        &self,
+        route: UpdateRoute,
+        automatic: bool,
+        channel: Option<&str>,
+    ) -> Result<Value> {
+        if channel.is_some_and(|channel| !matches!(channel, "stable" | "test")) {
+            return Err(Error::Config("更新通道必须是 test 或 stable".into()));
+        }
+        let _operation = self
+            .operation
+            .try_lock()
+            .map_err(|_| Error::Conflict("正在检查或下载更新，请完成后再修改更新设置".into()))?;
+        let (route_changed, channel_changed) = {
+            let preferences = self.preferences.lock().unwrap();
+            (
+                preferences.route != route,
+                channel.is_some_and(|channel| channel != preferences.channel),
+            )
+        };
         {
-            let mut preferences = self.preferences.lock().unwrap();
+            let mut saved = self.preferences.lock().unwrap();
+            let mut preferences = saved.clone();
             preferences.route = route;
             preferences.automatic_updates = automatic;
+            if let Some(channel) = channel {
+                preferences.channel = channel.into();
+            }
+            if channel_changed {
+                preferences.ready_release = None;
+            }
+            if channel_changed || route_changed {
+                preferences.last_checked = None;
+            }
+            crate::config::atomic_write(
+                &self.root.join("preferences.json"),
+                &serde_json::to_value(&preferences)?,
+            )?;
+            *saved = preferences;
         }
-        self.save()?;
         self.preference_revision.fetch_add(1, Ordering::AcqRel);
-        if route_changed && self.downloaded.lock().unwrap().is_none() {
+        if channel_changed || route_changed && self.downloaded.lock().unwrap().is_none() {
             *self.release.lock().unwrap() = None;
+            *self.downloaded.lock().unwrap() = None;
             *self.progress.lock().unwrap() = UpdateProgress {
                 phase: "idle",
                 ..Default::default()
@@ -328,7 +399,7 @@ impl Distribution {
         Ok(self.state())
     }
 
-    /// 只由桌面宿主启动。网络失败留待下次重试；下载完成后保留包供用户选择重启。
+    /// 只由桌面宿主启动。下载完成后只保留包，应用更新由完全退出或手动重启触发。
     pub fn start_background(self: &Arc<Self>) {
         if self.background.started.swap(true, Ordering::AcqRel) {
             return;
@@ -421,6 +492,9 @@ impl Distribution {
 
     pub fn check(&self) -> Result<Value> {
         let _operation = self.operation.lock().unwrap();
+        if self.downloaded.lock().unwrap().is_some() {
+            return Ok(self.state());
+        }
         let (channel, route) = {
             let preferences = self.preferences.lock().unwrap();
             (preferences.channel.clone(), preferences.route)
@@ -448,11 +522,7 @@ impl Distribution {
             let path = self
                 .root
                 .join(format!("Pudding-{}-setup.exe", release.version));
-            if fs::metadata(&path).is_ok_and(|metadata| metadata.len() == release.size)
-                && fs::read(&path).is_ok_and(|bytes| {
-                    format!("{:x}", Sha256::digest(&bytes)) == release.sha256.to_lowercase()
-                })
-            {
+            if verified_package(&path, release) {
                 cached = Some(path);
             }
         }
@@ -463,8 +533,21 @@ impl Distribution {
             progress.total = found.as_ref().map_or(0, |(_, release)| release.size);
             progress.received = if cached.is_some() { progress.total } else { 0 };
         }
-        *self.release.lock().unwrap() = found.map(|(_, release)| release);
+        let release = found.map(|(_, release)| release);
+        {
+            let mut preferences = self.preferences.lock().unwrap();
+            preferences.last_checked = time::OffsetDateTime::now_utc()
+                .format(&time::format_description::well_known::Rfc3339)
+                .ok();
+            preferences.ready_release = if cached.is_some() {
+                release.clone()
+            } else {
+                None
+            };
+        }
+        *self.release.lock().unwrap() = release;
         *self.downloaded.lock().unwrap() = cached;
+        self.save()?;
         Ok(self.state())
     }
 
@@ -541,6 +624,8 @@ impl Distribution {
                     fs::remove_file(&path)?;
                 }
                 fs::rename(&partial, &path)?;
+                self.preferences.lock().unwrap().ready_release = Some(release.clone());
+                self.save()?;
                 *self.downloaded.lock().unwrap() = Some(path.clone());
                 Ok(())
             })();
@@ -581,16 +666,36 @@ impl Distribution {
             .unwrap()
             .clone()
             .ok_or_else(|| Error::Conflict("更新清单已失效".into()))?;
-        let bytes = fs::read(&path)?;
-        if bytes.len() as u64 != release.size
-            || format!("{:x}", Sha256::digest(&bytes)) != release.sha256.to_lowercase()
-        {
+        validate_release(&release, &self.preferences.lock().unwrap().channel)?;
+        if !verified_package(&path, &release) {
             return Err(Error::Config("已下载的安装包校验失败".into()));
         }
         self.preferences.lock().unwrap().pending_version = Some(release.version);
         self.save()?;
         Ok(path)
     }
+
+    /// 上次尝试未成功时保留旧版启动和手动重试，避免每次打开都陷入安装循环。
+    pub fn automatic_installer(&self) -> Result<Option<PathBuf>> {
+        {
+            let preferences = self.preferences.lock().unwrap();
+            if !preferences.automatic_updates
+                || preferences.ready_release.as_ref().is_none_or(|release| {
+                    preferences.pending_version.as_deref() == Some(release.version.as_str())
+                })
+            {
+                return Ok(None);
+            }
+        }
+        self.installer().map(Some)
+    }
+}
+
+fn verified_package(path: &Path, release: &Release) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() == release.size)
+        && fs::read(path).is_ok_and(|bytes| {
+            format!("{:x}", Sha256::digest(&bytes)) == release.sha256.to_lowercase()
+        })
 }
 
 #[cfg(test)]

@@ -7,10 +7,23 @@ import { DesktopReady } from "./components/shell/DesktopReady";
 import { WindowResizeHandles } from "./components/shell/TitleBar";
 import { framelessWindow } from "./ipc/api";
 import { initAnalytics } from "./app/analytics";
+import { Button, EmptyState, MessageProvider, useErrorMessage } from "@pudding/ui";
+import { AlertIcon } from "@pudding/ui/icons";
 import "@pudding/ui/styles.css";
 import "@pudding/ui/motion.css";
 
 initAnalytics();
+
+function RenderFailure({ error }: { error: Error }) {
+  useErrorMessage(error.message);
+  return (
+    <main className="fatal-error">
+      <EmptyState icon={<AlertIcon />} title="界面载入失败">
+        <Button variant="primary" onClick={() => window.location.reload()}>重试</Button>
+      </EmptyState>
+    </main>
+  );
+}
 
 class ErrorBoundary extends Component<
   { children: ReactNode },
@@ -28,12 +41,7 @@ class ErrorBoundary extends Component<
 
   public override render() {
     if (this.state.error) {
-      return (
-        <main className="fatal-error">
-          <h1>界面载入失败</h1>
-          <pre>{this.state.error.message}</pre>
-        </main>
-      );
+      return <RenderFailure error={this.state.error} />;
     }
     return this.props.children;
   }
@@ -42,12 +50,14 @@ class ErrorBoundary extends Component<
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ProductUiProvider>
-      {framelessWindow() && <WindowResizeHandles />}
-      <ErrorBoundary>
-        <App />
-      </ErrorBoundary>
-      <ContextMenu />
-      <DesktopReady />
+      <MessageProvider>
+        {framelessWindow() && <WindowResizeHandles />}
+        <ErrorBoundary>
+          <App />
+        </ErrorBoundary>
+        <ContextMenu />
+        <DesktopReady />
+      </MessageProvider>
     </ProductUiProvider>
   </StrictMode>,
 );

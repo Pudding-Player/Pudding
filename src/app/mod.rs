@@ -11,7 +11,7 @@ use crate::{
     bridge::BgiClient,
     config::{AppConfig, ModelAuth, ModelConfig, ModelOptions, ModelProtocol},
     error::{Error, Result},
-    extension::plugins::PluginManager,
+    extension::plugins::{PluginManager, PluginManifest, read_manifest},
     extension::skills::SkillRegistry,
     extension::{FunctionTool, ToolExecution, ToolRegistry},
     model::list_remote_models,
@@ -107,12 +107,7 @@ impl AppController {
             .into_iter()
             .filter_map(|app| {
                 let path = software_support.connection_path(app)?;
-                let manifest = |base: &Path| {
-                    serde_json::from_reader::<_, crate::extension::plugins::PluginManifest>(
-                        std::fs::File::open(base.join(".pudding-plugin/plugin.json")).ok()?,
-                    )
-                    .ok()
-                };
+                let manifest = |base: &Path| read_manifest::<PluginManifest>(base).ok().flatten();
                 let offered = semver::Version::parse(&manifest(&path)?.version).ok()?;
                 let bundled = config
                     .plugins
@@ -319,6 +314,14 @@ impl AppController {
                 params["automaticUpdates"]
                     .as_bool()
                     .ok_or_else(|| Error::Config("automaticUpdates 必须是布尔值".into()))?,
+                params
+                    .get("channel")
+                    .map(|channel| {
+                        channel
+                            .as_str()
+                            .ok_or_else(|| Error::Config("channel 必须是字符串".into()))
+                    })
+                    .transpose()?,
             ),
             "release.check" => {
                 let result = self.distribution.check();

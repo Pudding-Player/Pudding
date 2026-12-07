@@ -2,7 +2,7 @@ use std::{collections::HashSet, path::PathBuf};
 
 use pudding::extension::{
     ToolEffect, ToolExposure, ToolRegistry,
-    plugins::{PluginManager, PluginManifest, PluginState},
+    plugins::{MANIFEST_PATH, PluginManager, PluginManifest, PluginState, read_manifest},
     skills::SkillRegistry,
 };
 
@@ -26,17 +26,10 @@ fn independent_bridges_load_tools_and_skills_without_starting_hosts() {
     let roots = plugin_roots();
     let mut endpoints = HashSet::new();
     for id in IDS {
-        let manifest: PluginManifest = serde_json::from_slice(
-            &std::fs::read(
-                roots
-                    .iter()
-                    .map(|root| root.join(id).join(".pudding-plugin/plugin.json"))
-                    .find(|path| path.is_file())
-                    .unwrap(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let manifest: PluginManifest = roots
+            .iter()
+            .find_map(|root| read_manifest(&root.join(id)).unwrap())
+            .unwrap();
         assert_eq!(manifest.id, id);
         assert!(manifest.mcp_servers.is_empty(), "不应启动上游 MCP");
         assert!(manifest.adapters.is_empty(), "装载插件不应启动子进程");
@@ -202,11 +195,12 @@ fn packaged_plugins_import_without_starting_hosts() {
                 .unwrap();
         assert_eq!(result, id);
         let installed = config_dir.join("plugins").join(id);
-        for relative in [
-            ".pudding-plugin/plugin.json",
-            "bridge-package.json",
-            "start-bridge.ps1",
-        ] {
+        let manifest = if source.join(id).join(MANIFEST_PATH).is_file() {
+            MANIFEST_PATH
+        } else {
+            ".pudding-plugin/plugin.json"
+        };
+        for relative in [manifest, "bridge-package.json", "start-bridge.ps1"] {
             assert_eq!(
                 std::fs::read(source.join(id).join(relative)).unwrap(),
                 std::fs::read(installed.join(relative)).unwrap(),

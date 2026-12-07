@@ -4782,6 +4782,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pudding-example-weather"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "pulldown-cmark"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -14,6 +14,8 @@ pub enum Error {
     Timeout(String),
     #[error("模型协议错误：{0}")]
     ModelProtocol(String),
+    #[error("模型响应 JSON 错误：{0}")]
+    ModelFormat(String),
     #[error(
         "模型输出预算耗尽：输入 {input_tokens} token，输出 {output_tokens} token，未产生可执行结果"
     )]
@@ -44,7 +46,15 @@ impl From<reqwest::Error> for Error {
         if value.is_timeout() {
             Self::Timeout("等待服务响应超时，请检查连接或调整响应超时设置。".into())
         } else {
-            Self::Http(value.without_url().to_string())
+            let value = value.without_url();
+            let mut message = value.to_string();
+            let mut cause = std::error::Error::source(&value);
+            while let Some(error) = cause {
+                message.push_str(": ");
+                message.push_str(&error.to_string());
+                cause = error.source();
+            }
+            Self::Http(message)
         }
     }
 }
@@ -60,7 +70,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
     pub fn user_message(&self) -> String {
         match self {
-            Self::ModelProtocol(_) => "模型返回的数据未通过协议校验，本轮工具调用未执行。".into(),
+            Self::ModelProtocol(_) | Self::ModelFormat(_) => {
+                "模型返回的数据未通过协议校验，本轮工具调用未执行。".into()
+            }
             Self::OutputBudget { .. } => {
                 "模型本轮输出达到上限，未得到完整答复，也未执行本轮工具调用。".into()
             }

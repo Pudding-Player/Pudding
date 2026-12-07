@@ -115,6 +115,16 @@
   animation: update-article-in 180ms ease-out both;
 }
 
+.update-dialog-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .update-dialog-body h1 {
   font-size: 18px;
   font-weight: 650;

@@ -31,6 +31,13 @@ pub fn is_web_source(source: &str) -> bool {
     source == WEB_TOOL_SOURCE || source == "core:web"
 }
 
+pub(crate) fn is_bgi_source(source: &str) -> bool {
+    matches!(
+        source,
+        "core:bgi" | "plugin:bgi:mcp:bridge" | "plugin:bgi:builtin"
+    )
+}
+
 pub fn is_default_enabled_plugin(id: &str) -> bool {
     is_host_provider(id) || id == WEB_PROVIDER
 }

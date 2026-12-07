@@ -5,6 +5,11 @@ edition = "2024"
 description = "General desktop agent for game scripting tools, with a BetterGI plugin"
 license = "GPL-3.0-only"
 
+[workspace]
+members = ["plugins/example-weather/native"]
+default-members = ["."]
+resolver = "3"
+
 [features]
 default = ["desktop"]
 desktop = ["dep:tao", "dep:wry", "dep:rust-embed", "dep:mime_guess"]

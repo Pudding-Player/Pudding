@@ -1,6 +1,6 @@
 # Skill 与 Plugin 格式
 
-Pudding 通过技能（Skill）与插件（Plugin）扩展模型能力：技能是按需加载的操作说明，插件可以附带技能、HTTP 工具和标准 MCP 服务。这份文档定义两种格式的文件结构、安装与启用规则、执行策略和子进程隔离契约。
+Pudding 通过技能（Skill）与插件（Plugin）扩展模型能力。技能是按需加载的操作说明。插件可以附带技能、原生 DLL、HTTP 工具和标准 MCP 服务。
 
 **适用读者**：想给 Agent 增加新能力的开发者和高级用户。
 
@@ -9,7 +9,7 @@ Pudding 通过技能（Skill）与插件（Plugin）扩展模型能力：技能�
 - [`bridges/bgi/plugins/bgi/`](../bridges/bgi/plugins/bgi/)：随产品分发的 BetterGI 领域插件。
 - [`plugins/windows-scheduler/`](../plugins/windows-scheduler/)：随产品分发、默认关闭的定时任务插件，含独立页面、受限 MCP 接口及 AI 问答、时间解释、操作与结果判定技能。
 - [`plugins/web-search/`](../plugins/web-search/)：随产品分发、默认启用的网络搜索插件，提供原生搜索和网页读取；在插件页启停，不作为独立技能或手动命令展示。
-- [`plugins/example-weather/`](../plugins/example-weather/)：HTTP 工具示例，默认停用。
+- [`plugins/example-weather/`](../plugins/example-weather/)：直接通过 DLL 提供天气查询工具的开发示例，默认停用。
 - [`bridges/zzz/plugins/zzz/`](https://github.com/Pudding-Player/Pudding-ZZZ-Bridge/tree/main/plugins/zzz)：绝区零一条龙独立反射桥与领域技能。
 - [`bridges/march7th/plugins/march7th/`](https://github.com/Pudding-Player/Pudding-March7th-Bridge/tree/main/plugins/march7th)：三月七独立桥与领域技能。
 - [`bridges/maaend/plugins/maaend/`](https://github.com/Pudding-Player/Pudding-MAAEnd-Bridge/tree/main/plugins/maaend)：MaaEnd 独立桥与领域技能。
@@ -17,7 +17,7 @@ Pudding 通过技能（Skill）与插件（Plugin）扩展模型能力：技能�
 ## 快速要点
 
 - Skill = 一个目录 + `SKILL.md`（frontmatter 元数据 + 给模型的操作说明正文），上限 128 KiB，默认最多自动装 4 个。
-- Plugin = 目录 + `.pudding-plugin/plugin.json` 清单，可含 `skills`、`httpTools`、`mcpServers`。
+- 插件由目录和 `.pudding-plugin/manifest.json` 清单组成。新版清单通过 `entry.run` 指定运行入口，启用后由 Pudding 发现工具。`skills` 用于附带操作说明。
 - **安装与启用是两件事**：宿主和网络搜索插件默认启用，可通过 `plugins.disabled` 关闭；其他插件的 ID 进入 `plugins.enabled` 才会装载。
 - 未声明执行策略的工具按最保守方式处理；声明 `readOnly` 的工具免授权，因此不要启用来源不明的插件。
 
@@ -27,6 +27,7 @@ Pudding 通过技能（Skill）与插件（Plugin）扩展模型能力：技能�
 - [Plugin 清单](#plugin-清单)
 - [安装与启用](#安装与启用)
 - [执行策略](#执行策略)
+- [原生 DLL](#原生-dll)
 - [MCP](#mcp)
 - [子进程隔离](#子进程隔离)
 - [大型插件的渐进式披露](#大型插件的渐进式披露)
@@ -63,56 +64,35 @@ tags: bgi, route
 
 ## Plugin 清单
 
-插件目录必须包含 `.pudding-plugin/plugin.json`：
+插件目录通过 `.pudding-plugin/manifest.json` 描述基本信息和运行入口。已有插件可继续使用 `.pudding-plugin/plugin.json`。两份文件同时存在时以 `manifest.json` 为准。
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "my-plugin",
   "name": "My Plugin",
   "version": "1.0.0",
-  "skills": ["./skills"],
-  "httpTools": [
-    {
-      "name": "lookup",
-      "description": "查询本地数据",
-      "inputSchema": { "type": "object" },
-      "outputSchema": { "type": "object" },
-      "method": "GET",
-      "url": "http://127.0.0.1:9000/lookup",
-      "execution": {
-        "effect": "readOnly",
-        "concurrencySafe": true,
-        "maxResultChars": 12000,
-        "deferred": true,
-        "alwaysLoad": false,
-        "searchHint": "查询本地索引"
-      }
-    }
-  ],
-  "mcpServers": [
-    {
-      "id": "local",
-      "command": "my-mcp-server",
-      "args": [],
-      "toolExecution": {
-        "lookup": {
-          "effect": "readOnly",
-          "concurrencySafe": true
-        }
-      }
-    }
-  ]
+  "entry": {"run": "./my_plugin.dll"}
 }
 ```
 
 | 字段 | 说明 |
 | --- | --- |
-| `schemaVersion` | 清单格式版本，当前为 `1` |
-| `id` | 插件标识。`bgi` 是宿主提供方的保留 ID |
+| `schemaVersion` | 新清单填写 `2` |
+| `id`、`name`、`version` | 插件标识、展示名称和插件版本 |
 | `skills` | 插件附带的技能目录 |
-| `httpTools` | HTTP 工具定义，`inputSchema` / `outputSchema` 为 JSON Schema |
-| `mcpServers` | MCP 连接定义与逐工具执行策略 |
+| `entry` | 插件的运行入口。只有技能或资源的包可省略 |
+
+| `entry.run` 示例 | Pudding 的操作 | 可选入口字段 |
+| --- | --- | --- |
+| `./my_plugin.dll` | 加载包内的 Windows DLL 并发现工具 | `settings` 传给 DLL |
+| `./my-plugin.exe`、`my-plugin` | 启动包内程序或系统命令，通过标准输入输出发现工具 | `args`、`timeoutMs`、`toolExecution` |
+| `https://example.com/mcp` | 连接已运行的 MCP 服务并发现工具 | `headers`、`timeoutMs`、`toolExecution` |
+| `builtin:windows-scheduler` | 连接 Pudding 随产品提供的服务 | `timeoutMs`、`toolExecution` |
+
+包内程序使用 `./` 或目录前缀，外部程序使用命令名或绝对路径。新版进程入口的初始工作目录为安装后的插件目录，参数逐项写入 `args`。一个入口可以提供多个工具。外部服务和 DLL 的工具统一注册为 `plugin.<插件 ID>.<工具名>`。
+
+既有 `schemaVersion: 1` 清单的 `nativeLibrary`、`mcpServers`、`httpTools` 和 `adapters` 继续兼容，工具名沿用原注册规则。迁移到版本 2 时把运行入口写入 `entry`，调用方按新版工具名更新引用。直接登记普通 HTTP 接口的旧插件可以继续使用版本 1，或由一个服务入口提供工具目录和调用能力。
 
 ## 安装与启用
 
@@ -133,21 +113,43 @@ tags: bgi, route
 - `maxResultChars` 超出后完整结果保存在运行附件中，模型只接收有界预览。
 - HTTP 工具的非 2xx 响应作为工具错误返回，保留状态码和有界错误正文；不把版本冲突等业务拒绝统一解释为连接中断。错误正文最多读取 16 KiB、展示 4096 个字符，不附加请求 URL 或标头。
 
+## 原生 DLL
+
+插件清单使用 `entry.run` 指向包内 DLL。插件作者可以把运行所需的私有依赖随包分发。
+
+```json
+{
+  "entry": {
+    "run": "./my_plugin.dll",
+    "settings": {"exampleOption": true}
+  }
+}
+```
+
+在「工具与扩展 → 插件 → 导入插件」导入整个目录。导入只检查和复制文件。启用时 Pudding 在运行时进程中加载 DLL 并登记工具，停用后释放注册表中的引用，正在执行的调用持有自己的 DLL 引用直到返回。DLL 架构须与 Pudding 一致，代码以 Pudding 当前用户的权限运行。
+
+入口函数 `pudding_plugin_v1` 使用 [C ABI 头文件](../src/extension/native-plugin.h) 定义的参数。请求和成功响应均使用 UTF-8 JSON，每条最多 4 MB。宿主提供并回收输入输出缓冲区。成功返回 `0`，失败返回非零值并可写入 UTF-8 错误信息。
+
+| `operation` | 请求字段 | 成功响应 |
+| --- | --- | --- |
+| `describe` | `settings` | 工具定义数组。每项包含 `name`、`description`、`inputSchema`，可带 `title`、`outputSchema`、`execution`。 |
+| `invoke` | `tool`、`arguments`、`settings` | 与该工具声明相符的 JSON 结果。 |
+
+输入、输出、授权和执行策略沿用产品的工具注册表。每个 DLL 的调用串行执行。DLL ABI v1 的调用是同步的，插件需自行限制耗时操作，宿主取消后仍需等待已进入的函数返回。入口返回前须完成对调用缓冲区的访问并结束本次调用创建的后台工作，以便宿主释放 DLL。
+
+在仓库根运行 `cargo build -p pudding-example-weather` 可编译天气示例，DLL 输出到 `target/debug/pudding_example_weather.dll`。将 DLL、示例的 `.pudding-plugin/` 和 `skills/` 一起放入 `target/dev/plugins/example-weather/` 即可装载。清单中的 `entry.settings.url` 需配置为接受 `city` 查询参数并返回 JSON 的服务地址。示例独立构建，随默认安装包发布的插件清单由分发入口管理。
+
 ## MCP
 
 客户端与服务端使用官方 Rust SDK `rmcp`。支持标准 stdio 和 Streamable HTTP；应用内服务通过双向字节管道运行同一套 MCP JSON-RPC 编解码、握手和工具调用，不直接调用服务端方法。
 
-| `transport` | 必填字段 | 说明 |
-| --- | --- | --- |
-| `stdio`（省略时默认） | `command` | 可带 `args`；兼容既有清单，子进程退出时连接关闭 |
-| `streamableHttp` | `url` | 可带 `headers`；支持 JSON/SSE 响应、有会话和无会话服务 |
-| `inProcess` | `server` | 仅可引用应用注入、与插件 ID 相同的服务；第三方清单不能指定任意实现 |
+Pudding 根据 `entry.run` 选择传输。HTTP 连接支持 JSON 或 SSE 响应，以及有会话和无会话服务。应用内服务通过 `builtin:<插件 ID>` 引用，具体实现由主程序注册。
 
-各传输都可指定 `timeoutMs`（默认 30000）与按远端原始工具名索引的 `toolExecution`。混用传输字段会拒绝加载。HTTP 标头支持 `${ENV:NAME}`，环境值不会写回清单。
+服务入口均可指定 `timeoutMs`（默认 30000）与按原始工具名索引的 `toolExecution`。HTTP 标头支持 `${ENV:NAME}`，环境值在连接时读取。
 
 - 握手、协议版本协商、会话标头、分页、请求 ID 和取消通知由 SDK 管理；服务端未声明的采样、文件访问等客户端能力不启用。
 - 服务的 `instructions` 作为随插件启停的操作说明登记，并在当前任务涉及该插件时装载；它不能改变用户授权。
-- 远端工具注册名为 `<插件>.<服务>.<原始工具名>`；优先读取标准 `title`，其次读取 `annotations.title`。
+- 工具展示名优先读取标准 `title`，其次读取 `annotations.title`。应用内服务保留宿主工具名。
 - 返回 `structuredContent` 时按 `outputSchema` 校验后作为工具值返回；纯内容或带图片、音频、资源的混合结果保留整个标准结果，避免丢失 `content`。`isError` 保留服务端错误说明。
 - 远端 `annotations` 和 `_meta` 是提示，不授予只读、并行或免审批权限；这些策略由本地 `toolExecution` 明确声明。
 - 取消或超时会发送标准取消通知，并将未确认的执行结果报告为未知。后台游戏任务仍需领域停止工具和终态核验。
@@ -300,7 +302,7 @@ skills.search、skills.read 和 skills.reference 从首轮可用。名称及简�
 
 ```text
 script-library/
-  .pudding-plugin/plugin.json
+  .pudding-plugin/manifest.json
   skills/library/SKILL.md
   skills/library/references/settings.md
   skills/library/references/jobs.md
@@ -311,50 +313,46 @@ script-library/
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "script-library",
   "name": "脚本库",
   "version": "1.0.0",
   "description": "查找脚本、读取说明并维护运行配置",
   "skills": ["./skills"],
-  "mcpServers": [
-    {
-      "id": "native",
-      "transport": "streamableHttp",
-      "url": "http://127.0.0.1:9000/mcp",
-      "toolExecution": {
-        "find_scripts": {
-          "effect": "readOnly",
-          "concurrencySafe": true,
-          "concurrency": "readParallel",
-          "deferred": true,
-          "alwaysLoad": false,
-          "searchHint": "查找脚本 按名称定位脚本和资源"
-        },
-        "read_settings": {
-          "effect": "readOnly",
-          "concurrencySafe": true,
-          "concurrency": "readParallel",
-          "deferred": true,
-          "alwaysLoad": false,
-          "searchHint": "读取脚本配置 参数 当前版本"
-        },
-        "update_settings": {
-          "effect": "externalWrite",
-          "concurrencySafe": false,
-          "concurrency": "serial",
-          "deferred": true,
-          "alwaysLoad": false,
-          "searchHint": "保存脚本配置 修改运行参数",
-          "maxResultChars": 6000
-        }
+  "entry": {
+    "run": "http://127.0.0.1:9000/mcp",
+    "toolExecution": {
+      "find_scripts": {
+        "effect": "readOnly",
+        "concurrencySafe": true,
+        "concurrency": "readParallel",
+        "deferred": true,
+        "alwaysLoad": false,
+        "searchHint": "查找脚本 按名称定位脚本和资源"
+      },
+      "read_settings": {
+        "effect": "readOnly",
+        "concurrencySafe": true,
+        "concurrency": "readParallel",
+        "deferred": true,
+        "alwaysLoad": false,
+        "searchHint": "读取脚本配置 参数 当前版本"
+      },
+      "update_settings": {
+        "effect": "externalWrite",
+        "concurrencySafe": false,
+        "concurrency": "serial",
+        "deferred": true,
+        "alwaysLoad": false,
+        "searchHint": "保存脚本配置 修改运行参数",
+        "maxResultChars": 6000
       }
     }
-  ]
+  }
 }
 ```
 
-`toolExecution` 的键使用服务端原始工具名；模型侧注册名例如 `script-library.native.read_settings`。HTTP 工具也可使用同样的 deferred 策略，适合已有简单 HTTP 接口的插件。
+`toolExecution` 的键使用服务端原始工具名，模型侧注册名例如 `plugin.script-library.read_settings`。版本 1 的 HTTP 工具也可声明相同的按需发现策略。
 
 对应 `skills/library/SKILL.md` 可以保持简短：
 

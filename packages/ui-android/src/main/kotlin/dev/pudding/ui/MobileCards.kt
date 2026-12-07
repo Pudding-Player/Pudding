@@ -45,17 +45,18 @@ fun PuddingFileItem(name: String, metadata: String, onOpen: () -> Unit, modifier
 
 @Composable
 fun PuddingUploadCard(name: String, progress: Float, onCancel: () -> Unit, modifier: Modifier = Modifier, error: String? = null, onRetry: () -> Unit = {}) {
+    PuddingErrorMessage(error, onRetry)
     OutlinedCard(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, colors = CardDefaults.outlinedCardColors(containerColor = PuddingTheme.colors.surface), border = BorderStroke(PuddingTheme.design.borderWidth.dp, PuddingTheme.colors.border)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 PuddingGlyph(PuddingSymbol.Upload)
                 Text(name, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                PuddingIconButton("取消上传", onCancel) { PuddingGlyph(PuddingSymbol.Close) }
+                if (error.isNullOrBlank())
+                    PuddingIconButton("取消上传", onCancel) { PuddingGlyph(PuddingSymbol.Close) }
+                else PuddingIconButton("重试上传", onRetry) { PuddingGlyph(PuddingSymbol.Refresh) }
             }
-            if (error.isNullOrBlank()) {
-                PuddingProgress(progress, trackColor = PuddingTheme.colors.selected)
-                Text(if (progress >= 1f) "上传完成" else "已上传 ${(progress.coerceIn(0f, 1f) * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = PuddingTheme.colors.muted)
-            } else PuddingNotice(error, actionLabel = "重试", onAction = onRetry)
+            PuddingProgress(progress, trackColor = PuddingTheme.colors.selected)
+            Text(if (!error.isNullOrBlank()) "上传失败" else if (progress >= 1f) "上传完成" else "已上传 ${(progress.coerceIn(0f, 1f) * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = PuddingTheme.colors.muted)
         }
     }
 }

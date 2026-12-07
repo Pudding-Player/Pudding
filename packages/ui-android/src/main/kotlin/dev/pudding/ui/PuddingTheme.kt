@@ -73,10 +73,27 @@ fun PuddingTheme(
     )
     CompositionLocalProvider(LocalColors provides colors, LocalDesign provides design) {
         MaterialTheme(
-            colorScheme = scheme.copy(primary = colors.solid, onPrimary = colors.inverse, primaryContainer = colors.selected, onPrimaryContainer = colors.text, secondary = colors.secondary, onSecondary = colors.inverse, surface = colors.surface, onSurface = colors.text, surfaceVariant = colors.subtle, onSurfaceVariant = colors.secondary, outline = colors.border, outlineVariant = colors.border, error = colors.error, surfaceTint = Color.Transparent),
+            colorScheme = scheme.copy(
+                primary = colors.solid,
+                onPrimary = colors.inverse,
+                primaryContainer = colors.selected,
+                onPrimaryContainer = colors.text,
+                secondary = colors.secondary,
+                onSecondary = colors.inverse,
+                secondaryContainer = colors.selected,
+                onSecondaryContainer = colors.text,
+                surface = colors.surface,
+                onSurface = colors.text,
+                surfaceVariant = colors.subtle,
+                onSurfaceVariant = colors.secondary,
+                outline = colors.border,
+                outlineVariant = colors.border,
+                error = colors.error,
+                surfaceTint = Color.Transparent,
+            ),
             typography = typography,
             shapes = Shapes(extraSmall = RoundedCornerShape((design.radius / 2).dp), small = RoundedCornerShape((design.radius * .75f).dp), medium = RoundedCornerShape(design.radius.dp), large = RoundedCornerShape((design.radius * 1.5f).dp), extraLarge = RoundedCornerShape((design.radius * 2).dp)),
-            content = content,
+            content = { PuddingMessageScope(content) },
         )
     }
 }

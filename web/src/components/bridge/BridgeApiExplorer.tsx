@@ -3,7 +3,7 @@ import { Badge } from "@pudding/ui";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../ipc/api";
 import { readError } from "../../session";
-import { Toast } from "@pudding/ui/overlay/Toast";
+import { useMessage } from "@pudding/ui/overlay/Message";
 import { Select } from "@pudding/ui/controls/Select";
 import { ChevronIcon } from "@pudding/ui/icons";
 import type {
@@ -28,7 +28,7 @@ export function BridgeApiExplorer({ onBack }: { onBack(): void }) {
   const [catalog, setCatalog] = useState<BridgeCatalog>();
   const [items, setItems] = useState<BridgeMethod[]>([]);
   const [selected, setSelected] = useState<BridgeMethodDetail>();
-  const [error, setError] = useState("");
+  const message = useMessage();
   const [busy, setBusy] = useState(true);
   const generation = useRef(0);
   const selectionGeneration = useRef(0);
@@ -38,7 +38,7 @@ export function BridgeApiExplorer({ onBack }: { onBack(): void }) {
     const revision = ++generation.current;
     const timer = setTimeout(() => {
       setBusy(true);
-      setError("");
+      message.dismiss();
       void api
         .bridgeCatalog(query, group)
         .then((result) => {
@@ -47,7 +47,7 @@ export function BridgeApiExplorer({ onBack }: { onBack(): void }) {
           setItems(result.items ?? result.methods ?? []);
         })
         .catch((reason) => {
-          if (revision === generation.current) setError(readError(reason));
+          if (revision === generation.current) message.error(readError(reason));
         })
         .finally(() => {
           if (revision === generation.current) setBusy(false);
@@ -62,7 +62,7 @@ export function BridgeApiExplorer({ onBack }: { onBack(): void }) {
     const revision = ++selectionGeneration.current;
     const scroller = root.current?.closest<HTMLElement>(".settings-content");
     listScroll.current = scroller?.scrollTop ?? 0;
-    setError("");
+    message.dismiss();
     try {
       const detail = await api.bridgeDescribe(methodId);
       if (revision === selectionGeneration.current) {
@@ -72,7 +72,7 @@ export function BridgeApiExplorer({ onBack }: { onBack(): void }) {
         );
       }
     } catch (reason) {
-      if (revision === selectionGeneration.current) setError(readError(reason));
+      if (revision === selectionGeneration.current) message.error(readError(reason));
     }
   };
   const more = async () => {
@@ -88,7 +88,7 @@ export function BridgeApiExplorer({ onBack }: { onBack(): void }) {
         ...(result.items ?? result.methods ?? []),
       ]);
     } catch (reason) {
-      if (revision === generation.current) setError(readError(reason));
+      if (revision === generation.current) message.error(readError(reason));
     } finally {
       if (revision === generation.current) setBusy(false);
     }
@@ -121,7 +121,7 @@ export function BridgeApiExplorer({ onBack }: { onBack(): void }) {
             : t.bridge.connectToView}
         </span>
       </div>
-      {error && <Toast message={error} onDismiss={() => setError("")} />}
+
       {selected ? (
         <article className="bridge-api-detail">
           <header>

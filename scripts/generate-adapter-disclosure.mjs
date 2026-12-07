@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
+import { pluginManifestFile } from './plugin-manifest.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const check = process.argv.includes('--check');
 const selected = process.argv.find(a => a.startsWith('--plugin='))?.split('=')[1];
@@ -11,7 +12,7 @@ const plugins = selected ? [selected] : bridgeLock.bridges.filter(bridge => brid
 for (const id of plugins) {
   if (!['march7th', 'zzz', 'maaend'].includes(id)) throw new Error(`Unknown adapter: ${id}`);
   const base = resolve(root, 'bridges', id, 'plugins', id);
-  const manifest = JSON.parse(readFileSync(resolve(base, '.pudding-plugin/plugin.json'), 'utf8'));
+  const manifest = JSON.parse(readFileSync(pluginManifestFile(base), 'utf8'));
   const methods = manifest.httpTools.map(t => ({
     id: `tool.${t.name}`, title: t.title, kind: 'tool', summary: t.description,
     source: 'pluginManifest', availability: 'registered', bridgeSupported: true,

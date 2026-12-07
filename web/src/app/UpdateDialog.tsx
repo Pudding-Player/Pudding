@@ -4,7 +4,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type MouseEvent,
 } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -60,24 +59,6 @@ export function UpdateDialog({
   }, [open, initialTab]);
   const items = useMemo(() => tabs(t), [t]);
   const active = items.find((item) => item.key === tab) ?? items[0];
-  // 文档间的跳转链接（如 faq.md）只切换标签页，不离开弹窗；外部链接照常打开。
-  const onArticleClick = (event: MouseEvent<HTMLDivElement>) => {
-    const link = (event.target as HTMLElement).closest("a");
-    if (!link) return;
-    const match = /^(guide|faq|changelog[^/?#]*)\.md$/.exec(
-      link.getAttribute("href") ?? "",
-    );
-    const destination = match?.[1];
-    if (!destination) return;
-    event.preventDefault();
-    setTab(
-      destination.startsWith("guide")
-        ? "guide"
-        : destination.startsWith("faq")
-          ? "faq"
-          : "changelog",
-    );
-  };
   useLayoutEffect(() => {
     if (open && body.current) body.current.scrollTop = 0;
   }, [tab, open]);
@@ -157,12 +138,29 @@ export function UpdateDialog({
           aria-labelledby={`${id}-${active.key}`}
           tabIndex={0}
         >
-          <article
-            className="update-dialog-article"
-            key={active.key}
-            onClick={onArticleClick}
-          >
-            <Markdown remarkPlugins={[remarkGfm]}>
+          <article className="update-dialog-article" key={active.key}>
+            <Markdown
+              remarkPlugins={[remarkGfm]}
+              components={{
+                a({ node: _node, href, ...props }) {
+                  const destination =
+                    /^(guide|faq|changelog[^/?#]*)\.md$/.exec(href ?? "")?.[1];
+                  if (!destination) return <a {...props} href={href} />;
+                  const key = destination === "guide" || destination === "faq"
+                    ? destination
+                    : "changelog";
+                  return (
+                    <button
+                      className="update-dialog-link"
+                      type="button"
+                      onClick={() => setTab(key)}
+                    >
+                      {props.children}
+                    </button>
+                  );
+                },
+              }}
+            >
               {active.source.replace(/^# [^\r\n]+\r?\n+/, "")}
             </Markdown>
           </article>

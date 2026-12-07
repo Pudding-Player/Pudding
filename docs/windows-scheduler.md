@@ -37,7 +37,7 @@
 
 | 位置 | 职责 |
 | --- | --- |
-| `plugins/windows-scheduler/.pudding-plugin/plugin.json` | 插件简介和 `inProcess` MCP 服务声明；`server` 为 `windows-scheduler`。 |
+| `plugins/windows-scheduler/.pudding-plugin/manifest.json` | 插件简介与 `entry.run` 入口 `builtin:windows-scheduler`。 |
 | `plugins/windows-scheduler/skills/schedule-task/SKILL.md` | 渐进式说明、何时选择动作、如何表达时间、结果含义及缺失参数询问。 |
 | `src/scheduler/` | 领域服务、强类型计划、动作注册表、持久化、Windows COM 适配及逐项容错执行器。 |
 | `src/extension/` | 注入本地 MCP 服务，沿用现有工具发现和执行策略。 |

@@ -12,8 +12,9 @@ mod shell;
 use std::path::{Path, PathBuf};
 
 pub use cleanup::{Removal, cleanup_after_exit};
-pub use install::{install, update};
+pub use install::{InstallOptions, install, update};
 pub use payload::Archive;
+pub(crate) use registry::initial_analytics_enabled;
 pub use shell::{browse_for_directory, launch};
 pub use uninstall::uninstall;
 

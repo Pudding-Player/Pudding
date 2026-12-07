@@ -1,8 +1,8 @@
 //! 每用户的卸载登记项。控制面板的「程序和功能」按它显示与卸载，写在 HKCU 下。
 
 pub use platform::{
-    install_location, installed_version, legacy_installations, register, relocate_environment,
-    remove, remove_legacy,
+    initial_analytics_enabled, install_location, installed_version, legacy_installations, register,
+    relocate_environment, remove, remove_legacy,
 };
 
 /// 登记项的子键。
@@ -32,8 +32,10 @@ mod platform {
 
     use super::{KEY, LEGACY_KEYS};
 
+    const INITIAL_ANALYTICS_ENABLED: &str = "InitialAnalyticsEnabled";
+
     /// 写入登记项。`directory` 是安装目录。
-    pub fn register(directory: &Path) -> Result<(), Error> {
+    pub fn register(directory: &Path, analytics_enabled: Option<bool>) -> Result<(), Error> {
         let executable = directory.join(EXECUTABLE);
         let uninstaller = directory.join(UNINSTALLER);
         let key = Key::create()?;
@@ -52,6 +54,12 @@ mod platform {
         key.set_text("UninstallString", &format!("\"{}\"", uninstaller.display()))?;
         key.set_number("NoModify", 1)?;
         key.set_number("NoRepair", 1)?;
+        if let Some(enabled) = analytics_enabled {
+            key.set_text(
+                INITIAL_ANALYTICS_ENABLED,
+                if enabled { "true" } else { "false" },
+            )?;
+        }
         Ok(())
     }
 
@@ -136,6 +144,16 @@ mod platform {
 
     pub fn installed_version() -> Option<String> {
         read_text("DisplayVersion")
+    }
+
+    /// 只给对应安装位置的程序提供首次运行默认值。
+    pub fn initial_analytics_enabled() -> Option<bool> {
+        let executable = std::env::current_exe().ok()?;
+        let installed = install_location()?.join(EXECUTABLE);
+        if !crate::setup::same_path(&executable, &installed) {
+            return None;
+        }
+        read_text(INITIAL_ANALYTICS_ENABLED)?.parse().ok()
     }
 
     pub fn legacy_installations() -> Vec<crate::setup::Installed> {
@@ -288,8 +306,12 @@ mod platform {
 
     use crate::setup::Error;
 
-    pub fn register(_directory: &Path) -> Result<(), Error> {
+    pub fn register(_directory: &Path, _analytics_enabled: Option<bool>) -> Result<(), Error> {
         Ok(())
+    }
+
+    pub fn initial_analytics_enabled() -> Option<bool> {
+        None
     }
 
     pub fn remove() -> Result<(), Error> {

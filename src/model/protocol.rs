@@ -546,8 +546,7 @@ fn parse_arguments(value: &Value) -> Result<Value> {
         return Ok(value.clone());
     }
     if let Some(text) = value.as_str() {
-        return serde_json::from_str(text)
-            .map_err(|_| Error::ModelProtocol("模型返回的工具参数不合法".into()));
+        return serde_json::from_str(text).map_err(|error| Error::ModelFormat(error.to_string()));
     }
     Ok(json!({}))
 }

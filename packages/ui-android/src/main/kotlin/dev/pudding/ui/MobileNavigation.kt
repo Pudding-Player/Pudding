@@ -17,7 +17,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-enum class PuddingSymbol { Back, Add, Minus, More, Home, Tasks, Settings, File, Upload, Check, Chevron, Close }
+enum class PuddingSymbol { Back, Add, Minus, More, Home, Tasks, Settings, File, Upload, Check, Chevron, Close, Search, Alert, Refresh }
 
 /** Small shared vector set, independent of fonts and platform emoji rendering. */
 @Composable
@@ -34,6 +34,20 @@ fun PuddingGlyph(symbol: PuddingSymbol, modifier: Modifier = Modifier) {
             PuddingSymbol.Minus -> line(5f, 12f, 19f, 12f)
             PuddingSymbol.More -> listOf(5f, 12f, 19f).forEach { drawCircle(color, 1.5.dp.toPx(), point(it, 12f)) }
             PuddingSymbol.Close -> { line(6f, 6f, 18f, 18f); line(18f, 6f, 6f, 18f) }
+            PuddingSymbol.Search -> {
+                drawCircle(color, size.minDimension * .27f, point(10.7f, 10.7f), style = Stroke(width))
+                line(15.4f, 15.4f, 19.9f, 19.9f)
+            }
+            PuddingSymbol.Alert -> {
+                drawCircle(color, size.minDimension * .35f, point(12f, 12f), style = Stroke(width))
+                line(12f, 7.5f, 12f, 12.5f)
+                line(12f, 16f, 12f, 16.1f)
+            }
+            PuddingSymbol.Refresh -> {
+                drawArc(color, 0f, 312f, false, point(4f, 4f), androidx.compose.ui.geometry.Size(size.width * 2f / 3f, size.height * 2f / 3f), style = Stroke(width, cap = StrokeCap.Round))
+                line(20f, 4f, 20f, 8f)
+                line(20f, 8f, 16f, 8f)
+            }
             PuddingSymbol.Check -> { line(4f, 12f, 9f, 17f); line(9f, 17f, 20f, 6f) }
             PuddingSymbol.Home -> { line(3f, 11f, 12f, 3f); line(12f, 3f, 21f, 11f); line(6f, 10f, 6f, 21f); line(6f, 21f, 18f, 21f); line(18f, 21f, 18f, 10f) }
             PuddingSymbol.Tasks -> { for (y in listOf(6f, 12f, 18f)) { line(9f, y, 20f, y); drawCircle(color, 1.dp.toPx(), point(4f, y)) } }

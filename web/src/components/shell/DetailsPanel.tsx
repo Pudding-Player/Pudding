@@ -9,7 +9,7 @@ import { TaskCard, type TaskActions } from "../tasks/TaskCard";
 import { taskRun, taskError } from "../tasks/task-display";
 import { taskPlan } from "../tasks/task-plan";
 import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
-import { Toast } from "@pudding/ui/overlay/Toast";
+import { ErrorDetailsButton, useMessage } from "@pudding/ui/overlay/Message";
 import "./details-panel.css";
 
 export function DetailsPanel({
@@ -33,7 +33,7 @@ export function DetailsPanel({
 }) {
   const panel = useRef<HTMLElement>(null);
   const [query, setQuery] = useState("");
-  const [error, setError] = useState("");
+  const message = useMessage();
   const [busy, setBusy] = useState<Set<string>>(() => new Set());
   const pending = useRef(new Set<string>());
   const [removing, setRemoving] = useState<TaskSummary | null>(null);
@@ -71,12 +71,12 @@ export function DetailsPanel({
     if (pending.current.has(id)) return;
     pending.current.add(id);
     setBusy((current) => new Set(current).add(id));
-    setError("");
+    message.dismiss();
     try {
       await action();
       await reload();
     } catch (reason) {
-      setError(taskError(readError(reason)));
+      message.error(taskError(readError(reason)));
     } finally {
       pending.current.delete(id);
       setBusy((current) => {
@@ -137,7 +137,7 @@ export function DetailsPanel({
           <CloseIcon className="button-icon" />
         </IconButton>
       </header>
-      {error && <Toast message={error} onDismiss={() => setError("")} />}
+
       <div className="details-body">
         {selected ? (
           <>
@@ -187,11 +187,7 @@ export function DetailsPanel({
                         </span>
                         <time>{new Date(run.createdAt).toLocaleString()}</time>
                       </div>
-                      {run.error && (
-                        <p className="shortcut-run-error">
-                          {taskError(run.error)}
-                        </p>
-                      )}
+                      {run.error && <ErrorDetailsButton error={taskError(run.error)} />}
                       {run.result && (
                         <p className="shortcut-run-result">{run.result}</p>
                       )}

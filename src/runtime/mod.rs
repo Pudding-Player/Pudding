@@ -110,7 +110,7 @@ pub const CORE_AGENT_POLICY: &str = r#"你是 Pudding，本地桌面助手。按
 口吻自然、简洁。只回应本次要求，不主动自我介绍、罗列功能或延伸话题。短问答或一次简单查询直接给结果。复杂任务继续调用工具时，可以在同一轮正文用一两句说明已经核实的发现、下一步为何改变，或需要用户知道的阻碍；有新信息才再次更新。工具名称、执行状态、重复查询和参数试探由界面呈现。结束时说实际结果，没做成就说真正的阻碍和还需要什么；按用户要求和必要信息展开，保留关键条件、核对结果和局限。使用具体对象、界面名称和已知单位，不把字段、枚举、内部错误或调试日志丢给用户；讨论代码时保留必要原名。用 user.ask 提问，正文不重复。
 
 做事：
-先弄清用户目标、具体所指及影响下一步的未知信息。缺少决定目标的用户选择时先问。把用户给的信息、查到的事实和自己的印象分开；决定具体操作对象的对应关系先找可靠依据，不猜着做。缺外部知识就用当前可用的资料来源，缺本机情况就查应用，缺调用方式才查接口。已有依据足够就继续。
+按本轮原话确定最小、直接且足以满足需求的交付；宽泛问题不自动扩大为完整机制、唯一根因或全面排查。缺少决定目标的用户选择时先问。区分用户提供的信息、实际观测和猜测，操作对象的对应关系要有可靠依据。每次读取只补会改变结论或执行结果的具体缺口，不把查遍相关资料当作任务。已有证据足以回答所问就交付；要求修改时先实施必要改动并验证，不停在排查。结束前核对本轮所有明确目标，不能只完成其中一项。重复检索或换版本前先核对已读结果，只有真实矛盾或尚未解决的缺口才扩展范围。
 
 按用户要求使用工具；涉及应用时按 operate-task 选择插件技能，补充或纠正按 continue-task 接着原任务处理。能自己查的不用问用户，只为会改变结果的缺失意图提问。审批由程序处理，不重复索要许可，不绕过拒绝或取消。不可逆操作说明实际目标与影响。出错先看清原因再修正，别把确定性错误当临时故障重试，也别用无关资料替代还不知道的事实。
 
@@ -1155,6 +1155,7 @@ impl Supervisor {
                             json!({"note":"运行被用户取消；以下外部动作结果未知，证据保留在 attempts，不判 NeedsReview","attempts":pending}),
                         );
                     }
+                    let _ = s.journal.emit(&run,"run.diagnostic",json!({"error":e.to_string()}));
                     run.error = Some(e.user_message());
                     log::warn!("运行 {} 以 {:?} 结束：{e}", run.id, next);
                     let pending_summary = s.journal.summary_checkpoint(&run.id).ok().flatten().is_some();
@@ -1695,13 +1696,15 @@ impl Supervisor {
         let initial = self.config.read().unwrap().clone();
         let policy = initial.runtime.clone();
         let mut bridge = host::bridge::Bridge::new(initial.bridge.clone())?;
-        if let Some(client) = self
-            .extensions
-            .read()
-            .unwrap()
-            .tools
-            .mcp_connection("bgi", "bridge")
-        {
+        let bridge_connection = {
+            let extensions = self.extensions.read().unwrap();
+            extensions
+                .tools
+                .mcp_connection("bgi", "entry")
+                .filter(|client| client.is_in_process())
+                .or_else(|| extensions.tools.mcp_connection("bgi", "bridge"))
+        };
+        if let Some(client) = bridge_connection {
             bridge = bridge.with_mcp(client);
         }
         self.emit_lifecycle(
@@ -1819,6 +1822,7 @@ impl Supervisor {
         let mut budget_scale = 100usize;
         let mut force_compaction = false;
         let mut response_latency = None::<Duration>;
+        let mut format_pending = false;
         let mut finish_from_observations = false;
         let mut closing_revision = None;
         let mut stall_advised = false;
@@ -2011,8 +2015,16 @@ impl Supervisor {
                 && delivery_review.is_none();
             let closing = can_finish_from_evidence
                 && (finish_from_observations || (stalled && stall_advised) || remaining <= reserve);
-            let recover_stall = can_finish_from_evidence && stalled && !closing;
+            let recover_stall = stalled && !closing;
+            let delivery_budget_pressure = policy.delivery_tool.is_some() && remaining <= reserve;
             if recover_stall {
+                if !stall_advised {
+                    self.journal.emit(
+                        run,
+                        "execution.stalled",
+                        json!({"deliveryTool":policy.delivery_tool,"toolsAvailable":true}),
+                    )?;
+                }
                 stall_advised = true;
             } else if !stalled {
                 stall_advised = false;
@@ -2094,7 +2106,16 @@ impl Supervisor {
                 )
             } else if recover_stall {
                 format!(
-                    "{system}\n\n[查证没有新进展] 先用已有结果判断能否回答。只有能填补具体缺口的新路径才继续调用；优先现场契约或工作目录里的事实。若缺必要输入，问用户缺哪一项。"
+                    "{system}\n\n[工具观测没有新增事实] 对照本轮目标核对已完成部分。足以交付时立即交付；否则只补会改变结果的具体缺口，改用能消除该缺口的方法。不要反复改查询参数或修排查脚本代替实际任务。无法继续时按当前通道约定记录真实阻碍。"
+                )
+            } else {
+                system
+            };
+            let system = if delivery_budget_pressure {
+                format!(
+                    "{system}\n\n[运行预算] 剩余 {} 秒，最近一次模型响应用了约 {} 秒。请按当前通道契约安排交付：能回答的按真实观测交付，已实施的核对实际结果；未完成的记录具体阻碍。保留正常工具权限，但不要重新展开与交付无关的排查。",
+                    remaining.as_secs(),
+                    response_latency.unwrap_or_default().as_secs()
                 )
             } else {
                 system
@@ -2398,6 +2419,7 @@ impl Supervisor {
             let mut response = None;
             let mut last_error = None;
             let mut retry_output = false;
+            let mut retry_format = None;
             for (index, candidate) in candidates.into_iter().enumerate() {
                 let candidate_window = candidate.options.context_window.min(token_budget);
                 if estimated.saturating_add(policy::output_reserve(&candidate)) > candidate_window {
@@ -2534,7 +2556,7 @@ impl Supervisor {
                 .map_err(|_| Error::Timeout("模型未在本轮可用时间内完成响应。".into()))
                 .and_then(|result| result);
                 gateway_activity.finish(trace::result_outcome(&result), Value::Null);
-                if let Err(Error::ModelProtocol(reason)) = &result {
+                if let Err(Error::ModelProtocol(reason) | Error::ModelFormat(reason)) = &result {
                     self.journal.emit(
                         run,
                         "model.protocol.failed",
@@ -2574,6 +2596,14 @@ impl Supervisor {
                 );
                 match result {
                     Ok(value) => {
+                        if format_pending {
+                            self.journal.emit(
+                                run,
+                                "model.format.corrected",
+                                json!({"modelId":candidate.id}),
+                            )?;
+                            format_pending = false;
+                        }
                         let measured = model_started.elapsed();
                         response_latency = Some(
                             response_latency.map_or(measured, |prior| prior / 2 + measured / 2),
@@ -2593,15 +2623,24 @@ impl Supervisor {
                         let available = policy::input_token_budget(&policy, &candidate)
                             .saturating_add(reserve)
                             .saturating_sub((*input_tokens).max(estimated));
-                        let next = reserve
-                            .saturating_add((*output_tokens).max(reserve))
+                        let previous_limit = candidate
+                            .options
+                            .max_output_tokens
+                            .unwrap_or(*output_tokens)
+                            .max(1);
+                        let next = previous_limit
+                            .saturating_add((*output_tokens).max(previous_limit))
                             .min(available);
-                        if next <= reserve {
+                        if next <= previous_limit {
                             return Err(error);
                         }
                         adaptive_output = Some(next);
                         retry_output = true;
-                        self.journal.emit(run, "model.output_budget.adjusted", json!({"from":reserve,"to":next,"observedOutput":output_tokens,"reason":"truncatedWithoutVisibleResult"}))?;
+                        self.journal.emit(run, "model.output_budget.adjusted", json!({"from":previous_limit,"to":next,"observedOutput":output_tokens,"reason":"truncatedWithoutVisibleResult"}))?;
+                        break;
+                    }
+                    Err(Error::ModelFormat(reason)) => {
+                        retry_format = Some(reason);
                         break;
                     }
                     Err(error) if !emitted && context_overflow(&error) && budget_scale > 1 => {
@@ -2628,6 +2667,18 @@ impl Supervisor {
                 }
             }
             if retry_output {
+                drop(guard);
+                continue;
+            }
+            if let Some(reason) = retry_format {
+                self.journal.emit(
+                    run,
+                    "model.format.rejected",
+                    json!({"reason":reason,"toolsExecuted":false}),
+                )?;
+                self.attach_context_version(run,&mut history,"[上轮模型响应格式需修正]",
+                    &format!("上轮返回的数据或工具参数不是合法 JSON：{reason}。该响应的整批工具均未执行；此前已核实的事实和已完成动作仍然有效。按当前目标用完整合法的 JSON 重新提交所需参数，正确转义字符串并闭合结构，不重复已经成功的业务动作，不向用户索要格式修复。"))?;
+                format_pending = true;
                 drop(guard);
                 continue;
             }

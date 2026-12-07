@@ -53,6 +53,8 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/pudding.manifest");
     println!("cargo:rerun-if-changed=assets/pudding.rc");
     println!("cargo:rerun-if-changed=assets/pudding.ico");
+    println!("cargo:rerun-if-changed=assets/pudding-tray.ico");
+    println!("cargo:rerun-if-changed=assets/pudding-version.rc");
     if windows_msvc_desktop() {
         let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
         let manifest = root.join("assets/pudding.manifest");
@@ -63,19 +65,19 @@ fn main() {
         );
         println!("cargo:rustc-link-arg-bin=pudding=/MANIFESTUAC:NO");
 
-        // 图标没有链接器开关，只能先过资源编译器。rc.exe 与桥的 cl.exe 来自同一套
-        // Build Tools，所以这不引入新的构建前提。只链进桌面壳的两个 bin：开发用的
-        // pudding-dev 不需要图标，链接它会白等一次 rc 调用。
+        // 图标和版本信息只链接到产品程序。rc.exe 沿用现有 Windows Build Tools。
         embed_resource::compile_for(
             root.join("assets/pudding.rc"),
             ["pudding"],
-            embed_resource::NONE,
+            windows_version_macros(),
         )
         .manifest_required()
         .expect("compiling assets/pudding.rc");
     }
     #[cfg(feature = "setup")]
     build_setup();
+    #[cfg(feature = "desktop")]
+    println!("cargo:rerun-if-changed=target/ui");
 }
 
 #[cfg(feature = "setup")]
@@ -83,6 +85,8 @@ fn build_setup() {
     let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     println!("cargo:rerun-if-changed=src/setup/ui.slint");
     println!("cargo:rerun-if-changed=src/setup/brand-avatar.png");
+    println!("cargo:rerun-if-changed=assets/pudding-setup.rc");
+    println!("cargo:rerun-if-changed=assets/pudding-setup.ico");
     slint_build::compile(root.join("src/setup/ui.slint")).expect("compiling native installer UI");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rustc-link-arg-bin=pudding-setup=/MANIFEST:EMBED");
@@ -94,11 +98,23 @@ fn build_setup() {
         embed_resource::compile_for(
             root.join("assets/pudding-setup.rc"),
             ["pudding-setup"],
-            embed_resource::NONE,
+            windows_version_macros(),
         )
         .manifest_required()
-        .expect("compiling installer icon");
+        .expect("compiling installer resources");
     }
+}
+
+fn windows_version_macros() -> [String; 2] {
+    [
+        format!(
+            "PUDDING_VERSION_NUMBER={},{},{},0",
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            env!("CARGO_PKG_VERSION_MINOR"),
+            env!("CARGO_PKG_VERSION_PATCH"),
+        ),
+        format!(r#"PUDDING_VERSION_TEXT="{}""#, env!("CARGO_PKG_VERSION")),
+    ]
 }
 
 fn windows_msvc_desktop() -> bool {

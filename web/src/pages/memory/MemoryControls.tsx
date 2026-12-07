@@ -3,6 +3,7 @@ import { Button, SettingRow, Switch } from "@pudding/ui";
 import { api } from "../../ipc/api";
 import { useT } from "../../i18n";
 import { readError } from "../../session";
+import { useErrorMessage } from "@pudding/ui/overlay/Message";
 
 // One persisted setting shared by both screens. An unknown value is disabled,
 // rather than briefly displaying an incorrect enabled state while loading.
@@ -69,6 +70,7 @@ export function MemoryToggle({
 }) {
   const t = useT();
   const value = useMemoryState();
+  useErrorMessage(value.error);
   return (
     <div
       className="memory-toggle"
@@ -87,11 +89,6 @@ export function MemoryToggle({
           onChange={(next) => void setEnabled(next)}
         />
       </SettingRow>
-      {value.error && (
-        <p role="alert" className="error-text">
-          {value.error}
-        </p>
-      )}
     </div>
   );
 }

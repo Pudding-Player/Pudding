@@ -182,6 +182,7 @@ struct NativeTool {
     inner: Arc<dyn Tool>,
     roots: Vec<PathBuf>,
     protected: Vec<PathBuf>,
+    search_excluded: Vec<PathBuf>,
 }
 impl NativeTool {
     fn check(&self, args: &Value) -> Result<()> {
@@ -234,6 +235,25 @@ impl Tool for NativeTool {
     }
     fn call(&self, args: &Value) -> Result<Value> {
         self.check(args)?;
+        if self.definition().name == "workspace.search" {
+            let requested: Vec<_> = args["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(args.get("path"))
+                .filter_map(Value::as_str)
+                .filter_map(|path| pudding::runtime::workspace::resolve(&self.roots[0], path).ok())
+                .collect();
+            // 自动跳过运行数据；直接点名其中的路径时仍可读取和检索。
+            let mut excluded: Vec<_> = self
+                .search_excluded
+                .iter()
+                .filter(|path| !requested.iter().any(|target| target.starts_with(path)))
+                .cloned()
+                .collect();
+            excluded.push(self.roots[0].join("config.json"));
+            return pudding::runtime::workspace::search_excluding(&self.roots[0], args, &excluded);
+        }
         self.inner.call(args)
     }
     fn call_async(
@@ -242,6 +262,11 @@ impl Tool for NativeTool {
         cancel: CancellationToken,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>> {
         Box::pin(async move {
+            if self.definition().name == "workspace.search" {
+                return tokio::task::spawn_blocking(move || self.call(&args))
+                    .await
+                    .map_err(|error| Error::Tool(error.to_string()))?;
+            }
             self.check(&args)?;
             let mut value = self.inner.clone().call_async(args, cancel).await?;
             if self.definition().name == "workspace.environment" {
@@ -297,6 +322,16 @@ fn registry(input: &Value, wire: Arc<Wire>, workspace: &Path) -> Result<Arc<Tool
         .filter_map(Value::as_str)
         .filter_map(|value| Path::new(value).canonicalize().ok())
         .collect::<Vec<_>>();
+    let mut search_excluded = input["searchExcludePaths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|value| Path::new(value).canonicalize().ok())
+        .collect::<Vec<_>>();
+    if let Some(runtime) = workspace.parent() {
+        search_excluded.push(runtime.canonicalize()?);
+    }
     for value in input["readRoots"]
         .as_array()
         .into_iter()
@@ -317,6 +352,7 @@ fn registry(input: &Value, wire: Arc<Wire>, workspace: &Path) -> Result<Arc<Tool
                 inner,
                 roots: roots.clone(),
                 protected: protected.clone(),
+                search_excluded: search_excluded.clone(),
             })?;
         }
     }

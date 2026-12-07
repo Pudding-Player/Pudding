@@ -1,9 +1,11 @@
 import { Button } from "@pudding/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { api } from "../../ipc/api";
 import { Dialog } from "@pudding/ui/overlay/Dialog";
 import { TextField } from "@pudding/ui/controls/TextField";
 import { useT } from "../../i18n";
+import { useMessage } from "@pudding/ui/overlay/Message";
+import { readError } from "../../session";
 
 export function ConfigEditor({
   path,
@@ -21,38 +23,62 @@ export function ConfigEditor({
   const t = useT();
   const [filePath, setFilePath] = useState(path);
   const [content, setContent] = useState("");
-  const [error, setError] = useState("");
+  const message = useMessage();
+  const pathChanged = useRef(onPath);
+  pathChanged.current = onPath;
+  const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [showSaving, setShowSaving] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    if (!saving) return;
+    const timer = window.setTimeout(() => setShowSaving(true), 160);
+    return () => window.clearTimeout(timer);
+  }, [saving]);
 
   useEffect(() => {
     if (!open) return;
-    setError("");
-    setFilePath(path);
+    let current = true;
+    message.dismiss();
+    setLoaded(false);
     void api
       .configRead()
       .then((result) => {
+        if (!current) return;
         setContent(result.content);
-        if (result.path) {
-          setFilePath(result.path);
-          onPath?.(result.path);
-        }
+        setFilePath(result.path);
+        if (result.path) pathChanged.current?.(result.path);
+        setLoaded(true);
       })
-      .catch((error: Error) => setError(error.message));
-  }, [open, path, onPath]);
+      .catch((error: unknown) => {
+        if (!current) return;
+        message.error(readError(error), {
+          label: t.common.retry,
+          onAction: () => setAttempt((value) => value + 1),
+        });
+      });
+    return () => {
+      current = false;
+      message.dismiss();
+    };
+  }, [open, attempt, message, t.common.retry]);
 
   const save = async () => {
+    if (saving || !loaded) return;
     setSaving(true);
-    setError("");
+    message.dismiss();
     try {
       await api.configWrite(content);
       await onSaved();
       onClose();
     } catch (error) {
-      setError(
+      message.error(
         error instanceof Error ? error.message : t.configEditor.saveFailed,
       );
     } finally {
       setSaving(false);
+      setShowSaving(false);
     }
   };
 
@@ -70,20 +96,21 @@ export function ConfigEditor({
           <Button
             type="button"
             variant="primary"
-            disabled={saving}
+            disabled={showSaving || !loaded}
+            aria-busy={saving || undefined}
             onClick={() => void save()}
           >
-            {saving ? t.configEditor.saving : t.common.save}
+            {showSaving ? t.configEditor.saving : t.common.save}
           </Button>
         </>
       }
     >
-      {error ? <p className="inline-error">{error}</p> : null}
       <TextField
         multiline
         aria-label={t.configEditor.fileContent}
         spellCheck={false}
-        value={content}
+        value={loaded ? content : ""}
+        readOnly={!loaded || saving}
         onChange={(event) => setContent(event.target.value)}
       />
     </Dialog>

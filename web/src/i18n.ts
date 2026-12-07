@@ -9,6 +9,7 @@ const zh = {
     cancel: "取消",
     confirm: "确认",
     close: "关闭",
+    errorDetails: "查看问题",
     save: "保存",
     delete: "删除",
     retry: "重试",
@@ -27,6 +28,7 @@ const zh = {
     paste: "粘贴",
     selectAll: "全选",
     copyLink: "复制链接",
+    clipboardFailed: "未能完成剪贴板操作。",
   },
 
   nav: {
@@ -63,6 +65,7 @@ const zh = {
   },
 
   titlebar: {
+    controls: "窗口控制",
     minimize: "最小化",
     maximize: "最大化",
     restore: "向下还原",
@@ -122,6 +125,7 @@ const zh = {
     send: "发送",
     sendFollowUp: "发送补充",
     stop: "停止任务",
+    stopping: "正在停止",
     cancelTask: "取消任务",
     approvalLevel: "审批级别",
     model: "模型",
@@ -587,6 +591,7 @@ const en: Dict = {
     cancel: "Cancel",
     confirm: "Confirm",
     close: "Close",
+    errorDetails: "View problem",
     save: "Save",
     delete: "Delete",
     retry: "Retry",
@@ -605,6 +610,7 @@ const en: Dict = {
     paste: "Paste",
     selectAll: "Select all",
     copyLink: "Copy link",
+    clipboardFailed: "The clipboard operation failed.",
   },
 
   nav: {
@@ -641,6 +647,7 @@ const en: Dict = {
   },
 
   titlebar: {
+    controls: "Window controls",
     minimize: "Minimize",
     maximize: "Maximize",
     restore: "Restore",
@@ -703,6 +710,7 @@ const en: Dict = {
     send: "Send",
     sendFollowUp: "Send follow-up",
     stop: "Stop task",
+    stopping: "Stopping…",
     cancelTask: "Cancel task",
     approvalLevel: "Approval level",
     model: "Model",

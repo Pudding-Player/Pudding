@@ -347,11 +347,11 @@ mod observed {
                         entry.insert(observed);
                     }
                 }
-                JOB_OBJECT_MSG_EXIT_PROCESS | JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS => {
-                    // EXIT 通知可能先于进程句柄变为有信号，稍后用句柄重查。
-                    if children.get_mut(&pid).is_some_and(finish_if_exited) {
-                        children.remove(&pid);
-                    }
+                // EXIT 通知可能先于进程句柄变为有信号，稍后用句柄重查。
+                JOB_OBJECT_MSG_EXIT_PROCESS | JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS
+                    if children.get_mut(&pid).is_some_and(finish_if_exited) =>
+                {
+                    children.remove(&pid);
                 }
                 _ => {}
             }

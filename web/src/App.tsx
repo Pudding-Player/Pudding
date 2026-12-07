@@ -5,8 +5,7 @@ import { api, subscribeNativeEvents } from "./ipc/api";
 import { Wordmark } from "@pudding/ui/icons";
 import { AppShell } from "./components/shell/AppShell";
 import { DetailsPanel } from "./components/shell/DetailsPanel";
-import { Toast } from "@pudding/ui/overlay/Toast";
-import { MessageHost } from "@pudding/ui/overlay/Message";
+import { useMessage } from "@pudding/ui/overlay/Message";
 import { MotionSwitch } from "@pudding/ui/controls/MotionSwitch";
 import { ChatPage } from "./pages/chat/ChatPage";
 import { ExtensionsPage } from "./pages/extensions/ExtensionsPage";
@@ -47,6 +46,8 @@ export default function App() {
   const t = useT();
   // 每次启动都从对话页开始；要记住的是窗口在桌面上的位置与尺寸，由桌面壳负责。
   const [page, setPage] = useState<Page>("chat");
+  const currentPage = useRef(page);
+  currentPage.current = page;
   const [extensionsTab, setExtensionsTab] = useState<"skills" | "plugins">(
     "skills",
   );
@@ -59,9 +60,11 @@ export default function App() {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [selectedTask, setSelectedTask] = useState<string>();
   const [scheduleTask, setScheduleTask] = useState<TaskSummary>();
-  const [error, setError] = useState("");
-  const [panicNotice, setPanicNotice] = useState<number | null>(null);
-  const [trayNotice, setTrayNotice] = useState("");
+  const [loadFailed, setLoadFailed] = useState(false);
+  const loadMessage = useMessage();
+  const appMessage = useMessage();
+  const runMessage = useMessage();
+  const reportedRuns = useRef(new Map<string, string>());
   const [releaseNotesTab, setReleaseNotesTab] = useState("changelog");
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(
     () =>
@@ -69,7 +72,6 @@ export default function App() {
       localStorage.getItem("pudding-version") !== __APP_VERSION__,
   );
   const [composingNewChat, setComposingNewChat] = useState(false);
-  const [aiSetupNotice, setAiSetupNotice] = useState(false);
   const [aiSetup, setAiSetup] = useState<
     "pending" | "welcome" | "configuring" | "idle"
   >("pending");
@@ -128,13 +130,15 @@ export default function App() {
       if (generation !== bootstrapGeneration.current) return;
       bootstrapGeneration.current += 1;
       setBootstrap(value);
-      setError("");
+      setLoadFailed(false);
+      loadMessage.dismiss();
     } catch (reason) {
       if (generation !== bootstrapGeneration.current) return;
       bootstrapGeneration.current += 1;
-      setError(reason instanceof Error ? reason.message : readError(reason));
+      setLoadFailed(true);
+      loadMessage.error(readError(reason));
     }
-  }, []);
+  }, [loadMessage]);
 
   const bridgeVisible = bootstrap ? hostPluginEnabled(bootstrap) : false;
   useEffect(() => {
@@ -172,10 +176,12 @@ export default function App() {
     () =>
       subscribeNativeEvents((name, payload) => {
         if (name === "panicStop") {
-          setPanicNotice(
+          const stopped =
             payload && typeof payload === "object" && "stopped" in payload
               ? Number(payload.stopped)
-              : 1,
+              : 1;
+          appMessage.info(
+            stopped === 0 ? t.app.panicStopIdle : t.app.panicStop,
           );
         }
         if (
@@ -184,7 +190,7 @@ export default function App() {
           typeof payload === "object" &&
           "message" in payload
         ) {
-          setTrayNotice(String(payload.message));
+          appMessage.error(String(payload.message));
         }
         if (name === "openSettings") setPage("settings");
         if (name === "openHelp") {
@@ -192,7 +198,7 @@ export default function App() {
           setReleaseNotesOpen(true);
         }
       }),
-    [],
+    [appMessage, t],
   );
 
   useEffect(() => {
@@ -209,6 +215,20 @@ export default function App() {
   useEffect(() => {
     // 运行列表靠会话事件推进，不定时打 task.list。
     return subscribeRuns((task) => {
+      const problem =
+        !isRunning(task) &&
+        ["failed", "partial", "blocked"].includes(task.state)
+          ? task.error || task.result
+          : undefined;
+      if (
+        problem &&
+        reportedRuns.current.get(task.id) !== problem &&
+        (currentPage.current !== "chat" ||
+          currentConversation.current !== task.conversationId)
+      ) {
+        reportedRuns.current.set(task.id, problem);
+        runMessage.error(problem);
+      }
       setBootstrap((previous) => {
         if (!previous) return previous;
         const tasks = previous.tasks.some((item) => item.id === task.id)
@@ -218,7 +238,7 @@ export default function App() {
       });
       if (isRunning(task)) watchTasks([task]);
     });
-  }, []);
+  }, [runMessage]);
 
   useEffect(() => {
     if (bootstrap) watchTasks(bootstrap.tasks);
@@ -241,12 +261,19 @@ export default function App() {
         <h1>
           <Wordmark />
         </h1>
-        <p>{error || t.app.loading}</p>
-        {error && (
-          <Button type="button" variant="primary" onClick={() => void reload()}>
-            重试
-          </Button>
-        )}
+        <div className="product-loading-state">
+          {loadFailed ? (
+            <Button
+              type="button"
+              variant="primary"
+              onClick={() => void reload()}
+            >
+              {t.common.retry}
+            </Button>
+          ) : (
+            <p role="status">{t.app.loading}</p>
+          )}
+        </div>
       </div>
     );
   }
@@ -370,7 +397,7 @@ export default function App() {
             onModelGuideClose={(reason) => {
               if (reason === "complete") {
                 setAiSetup("idle");
-                setAiSetupNotice(true);
+                appMessage.success(t.aiSetup.completed);
               }
             }}
             bootstrap={bootstrap}
@@ -387,27 +414,6 @@ export default function App() {
           />
         )}
       </MotionSwitch>
-      <MessageHost scopeKey={visiblePage} />
-      {panicNotice !== null && (
-        <Toast
-          message={
-            panicNotice === 0
-              ? t.app.panicStopIdle
-              : bootstrap.tasks.some(isRunning)
-                ? t.app.panicStop
-                : t.app.panicStopDone
-          }
-          duration={6000}
-          onDismiss={() => setPanicNotice(null)}
-        />
-      )}
-      {trayNotice && (
-        <Toast
-          message={trayNotice}
-          duration={6000}
-          onDismiss={() => setTrayNotice("")}
-        />
-      )}
       <UpdateDialog
         open={releaseNotesOpen && aiSetup === "idle"}
         initialTab={releaseNotesTab}
@@ -421,12 +427,6 @@ export default function App() {
           setAiSetup("configuring");
         }}
       />
-      {aiSetupNotice && (
-        <Toast
-          message={t.aiSetup.completed}
-          onDismiss={() => setAiSetupNotice(false)}
-        />
-      )}
       <ReleaseNotifications paused={releaseNotesOpen || aiSetup !== "idle"} />
     </AppShell>
   );

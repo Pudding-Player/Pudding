@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../ipc/api";
 import { readError } from "../../session";
 import { Dialog } from "@pudding/ui/overlay/Dialog";
-import { Toast } from "@pudding/ui/overlay/Toast";
+import { useMessage } from "@pudding/ui/overlay/Message";
 import { SlidingTabs } from "@pudding/ui/controls/SlidingTabs";
 import { Checkbox } from "@pudding/ui/controls/Checkbox";
 import { ChevronIcon } from "@pudding/ui/icons";
@@ -57,8 +57,9 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
   const [records, setRecords] = useState<RecoveryRecord[]>([]);
   const [runningTargets, setRunningTargets] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const message = useMessage();
+  const previewMessage = useMessage();
+  const resultMessage = useMessage();
   const [tab, setTab] = useState<"changes" | "backups">("changes");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<RecoveryRecord>();
@@ -67,26 +68,25 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
   const [preview, setPreview] = useState<RecoveryPreview>();
   const [previewing, setPreviewing] = useState(false);
   const [restoring, setRestoring] = useState(false);
-  const [previewError, setPreviewError] = useState("");
   const [generation, setGeneration] = useState(0);
   const sequence = useRef(0);
   const listSequence = useRef(0);
-  const [undo, setUndo] = useState<string>();
   const refresh = useCallback(async () => {
     const current = ++listSequence.current;
     setLoading(true);
-    setError("");
+    message.dismiss();
     try {
       const result = await api.bridgeRecovery();
       if (current !== listSequence.current) return;
       setRecords(result.records);
       setRunningTargets(result.runningTargets ?? []);
+      return result.records;
     } catch (reason) {
-      if (current === listSequence.current) setError(readError(reason));
+      if (current === listSequence.current) message.error(readError(reason));
     } finally {
       if (current === listSequence.current) setLoading(false);
     }
-  }, []);
+  }, [message]);
   useEffect(() => {
     void refresh();
     const visible = () => {
@@ -139,7 +139,7 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
     if (!selected) return;
     const current = ++sequence.current;
     setPreview(undefined);
-    setPreviewError("");
+    previewMessage.dismiss();
     if (mode === "fields" && !paths.length) {
       setPreviewing(false);
       return;
@@ -152,7 +152,7 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
           if (current === sequence.current) setPreview(value);
         })
         .catch((reason) => {
-          if (current === sequence.current) setPreviewError(readError(reason));
+          if (current === sequence.current) previewMessage.error(readError(reason));
         })
         .finally(() => {
           if (current === sequence.current) setPreviewing(false);
@@ -162,17 +162,18 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
       clearTimeout(timer);
       sequence.current++;
     };
-  }, [selected, mode, paths, generation, selectedRunning]);
+  }, [selected, mode, paths, generation, selectedRunning, previewMessage]);
   const open = (record: RecoveryRecord) => {
     setSelected(record);
     setMode(record.paths.length ? "fields" : "full");
     setPaths([]);
     setPreview(undefined);
-    setPreviewError("");
+    previewMessage.dismiss();
   };
   const close = () => {
     if (restoring) return;
     sequence.current++;
+    previewMessage.dismiss();
     setSelected(undefined);
     setPreview(undefined);
   };
@@ -186,22 +187,21 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
     if (!preview || !matches || !preview.canApply || previewing || restoring)
       return;
     setRestoring(true);
-    setPreviewError("");
+    previewMessage.dismiss();
     try {
       const result = await api.restoreBridgeConfig(preview);
       if (!result.restored)
         throw new Error(t.bridgeRecovery.restoreUnconfirmed);
-      setNotice(
-        result.online
-          ? t.bridgeRecovery.restoredOnline
-          : t.bridgeRecovery.restoredOffline,
-      );
-      setUndo(result.recoveryChangeId);
       setSelected(undefined);
       setPreview(undefined);
-      await refresh();
+      const records = await refresh();
+      const undo = records?.find((record) => record.changeId === result.recoveryChangeId && record.canPreview !== false);
+      resultMessage.success(
+        result.online ? t.bridgeRecovery.restoredOnline : t.bridgeRecovery.restoredOffline,
+        undo ? { action: { label: t.bridgeRecovery.viewUndoRestore, onAction: () => open(undo) } } : undefined,
+      );
     } catch (reason) {
-      setPreviewError(readError(reason));
+      previewMessage.error(readError(reason));
       setPreview(undefined);
     } finally {
       setRestoring(false);
@@ -225,9 +225,6 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
       .toLowerCase()
       .includes(query.trim().toLowerCase()),
   );
-  const undoRecord = records.find(
-    (record) => record.changeId === undo && record.canPreview !== false,
-  );
   return (
     <div className="bridge-recovery">
       <div className="block-head">
@@ -250,20 +247,6 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
             : t.bridgeRecovery.refreshRecords}
         </Button>
       </div>
-      {notice && (
-        <div className="recovery-success" role="status">
-          <span>{notice}</span>
-          {undoRecord && (
-            <Button variant="subtle" onClick={() => open(undoRecord)}>
-              {t.bridgeRecovery.viewUndoRestore}
-            </Button>
-          )}
-          <Button variant="subtle" onClick={() => setNotice("")}>
-            {t.bridgeRecovery.dismissNotice}
-          </Button>
-        </div>
-      )}
-      {error && <Toast message={error} onDismiss={() => setError("")} />}
       <div className="list-toolbar">
         <SlidingTabs
           ariaLabel={t.bridgeRecovery.scopeTabs}
@@ -408,11 +391,6 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
         {mode === "full" && (
           <p className="recovery-full-warning">
             {t.bridgeRecovery.fullWarning}
-          </p>
-        )}
-        {previewError && (
-          <p className="recovery-error" role="alert">
-            {previewError}
           </p>
         )}
         {preview?.reason && (

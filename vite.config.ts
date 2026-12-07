@@ -96,6 +96,26 @@ function designCssLast(): Plugin {
   };
 }
 
+/** The local subset can begin loading while the entry scripts and styles are parsed. */
+function preloadInterfaceFont(): Plugin {
+  return {
+    name: "pudding:preload-interface-font",
+    apply: "build",
+    transformIndexHtml: {
+      order: "post",
+      handler(_html, ctx) {
+        const font = Object.keys(ctx.bundle ?? {}).find((file) => /(?:^|\/)noto-sans-sc-.+\.woff2$/.test(file));
+        if (!font) return;
+        return [{
+          tag: "link",
+          attrs: { rel: "preload", as: "font", type: "font/woff2", crossorigin: "anonymous", href: "/" + font },
+          injectTo: "head-prepend",
+        }];
+      },
+    },
+  };
+}
+
 const appVersion = JSON.parse(
   fs.readFileSync(new URL("./package.json", import.meta.url), "utf8"),
 ).version;
@@ -106,7 +126,7 @@ const releaseNotesPath = new URL(
 
 export default defineConfig({
   resolve: { dedupe: ["react", "react-dom"] },
-  plugins: [react(), designCssLast(), ipcProxy()],
+  plugins: [react(), designCssLast(), preloadInterfaceFont(), ipcProxy()],
   // 版本号唯一来源是 package.json：更新弹窗拿它和本地记录比对。
   define: {
     __APP_CHANNEL__: JSON.stringify(

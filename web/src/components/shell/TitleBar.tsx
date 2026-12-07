@@ -3,9 +3,11 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { createPortal } from "react-dom";
+import { IconButton } from "@pudding/ui";
+import { BrandIcon, PlusIcon, SidebarIcon, Wordmark } from "@pudding/ui/icons";
 import { api } from "../../ipc/api";
 import { useT } from "../../i18n";
 import "./title-bar.css";
@@ -14,13 +16,23 @@ import "./title-bar.css";
 export function TitleBar({
   canMaximize = true,
   closeDisabled = false,
+  sidebar,
 }: {
   canMaximize?: boolean;
   closeDisabled?: boolean;
+  sidebar?: {
+    expanded: boolean;
+    label: string;
+    onToggle(): void;
+    onNewChat?: (() => void) | undefined;
+  };
 } = {}) {
   const [maximized, setMaximized] = useState(false);
   const t = useT();
   const barRef = useRef<HTMLDivElement>(null);
+  const controlsRef = useRef<HTMLElement>(null);
+  const sidebarActionsRef = useRef<HTMLDivElement>(null);
+  const hasSidebar = Boolean(sidebar);
 
   useLayoutEffect(() => {
     // 布局前打上 frameless 标记，CSS 靠它让出标题栏高度。
@@ -50,44 +62,77 @@ export function TitleBar({
   useLayoutEffect(() => {
     // 上报拖拽条带的几何，之后由原生命中测试接管标题栏。上报的是 CSS 像素。
     const bar = barRef.current;
-    const controls = bar?.querySelector(".title-bar-controls");
-    if (!(bar instanceof HTMLElement) || !(controls instanceof HTMLElement)) {
-      return;
-    }
-    window.ipc?.postMessage(
-      JSON.stringify({
-        id: crypto.randomUUID(),
-        method: "window.setDragStrip",
-        params: {
-          height: bar.offsetHeight,
-          controls: controls.offsetWidth,
-          maximize: canMaximize,
-        },
-      }),
-    );
-  }, [canMaximize]);
+    const controls = controlsRef.current;
+    if (!bar || !controls) return;
+    const sidebarActions = sidebarActionsRef.current;
+    const reportGeometry = () => {
+      const width = controls.offsetWidth + (sidebarActions?.offsetWidth ?? 0);
+      bar.style.right = `${width}px`;
+      window.ipc?.postMessage(
+        JSON.stringify({
+          id: crypto.randomUUID(),
+          method: "window.setDragStrip",
+          params: { height: bar.offsetHeight, controls: width, maximize: canMaximize },
+        }),
+      );
+    };
+    reportGeometry();
+    const resize = new ResizeObserver(reportGeometry);
+    resize.observe(controls);
+    if (sidebarActions) resize.observe(sidebarActions);
+    return () => resize.disconnect();
+  }, [canMaximize, hasSidebar]);
 
   const onDragPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    // 只响应主键，控制按钮自己处理点击。条带上报后由原生命中测试接管。
+    // 条带上报后由原生命中测试接管；此处保留浏览器事件作为后备。
     if (event.button !== 0) return;
-    if (isControl(event.target)) return;
     void api.windowDrag();
   };
 
-  const onDragDoubleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+  const onDragDoubleClick = () => {
     if (!canMaximize) return;
-    if (isControl(event.target)) return;
     void api.windowToggleMaximize();
   };
 
-  return (
-    <div
-      ref={barRef}
-      className="title-bar"
-      onPointerDown={onDragPointerDown}
-      onDoubleClick={onDragDoubleClick}
-    >
-      <div className="title-bar-controls" data-guide-window-controls="">
+  return createPortal(
+    <div className="title-bar-host" data-can-maximize={canMaximize}>
+      <div
+        ref={barRef}
+        className="title-bar"
+        onPointerDown={onDragPointerDown}
+        onDoubleClick={onDragDoubleClick}
+      >
+        <BrandIcon className="title-bar-icon" />
+        <Wordmark className="title-bar-wordmark" />
+      </div>
+      {sidebar && (
+        <div ref={sidebarActionsRef} className="title-bar-sidebar-actions">
+          {sidebar.onNewChat && (
+            <IconButton
+              title={t.nav.newChat}
+              aria-label={t.nav.newChat}
+              onClick={sidebar.onNewChat}
+            >
+              <PlusIcon className="button-icon" />
+            </IconButton>
+          )}
+          <IconButton
+            title={sidebar.label}
+            aria-label={sidebar.label}
+            aria-controls="pudding-sidebar"
+            aria-expanded={sidebar.expanded}
+            onClick={sidebar.onToggle}
+          >
+            <SidebarIcon className="button-icon" />
+          </IconButton>
+        </div>
+      )}
+      <nav
+        ref={controlsRef}
+        className="title-bar-controls"
+        data-guide-window-controls=""
+        aria-label={t.titlebar.controls}
+      >
         <button
           type="button"
           className="title-bar-button"
@@ -96,7 +141,7 @@ export function TitleBar({
           onClick={() => void api.windowMinimize()}
         >
           <Glyph>
-            <path d="M1 6h10" />
+            <path d="M5 12h14" />
           </Glyph>
         </button>
         {canMaximize ? (
@@ -109,12 +154,12 @@ export function TitleBar({
           >
             {maximized ? (
               <Glyph>
-                <path d="M3.5 3.5v-2h7v7h-2" />
-                <rect x="1.5" y="3.5" width="7" height="7" />
+                <rect x="8" y="8" width="11" height="11" rx="1" />
+                <path d="M16 8V5H5v11h3" />
               </Glyph>
             ) : (
               <Glyph>
-                <rect x="1.5" y="1.5" width="9" height="9" />
+                <rect x="5" y="5" width="14" height="14" rx="1" />
               </Glyph>
             )}
           </button>
@@ -128,11 +173,12 @@ export function TitleBar({
           onClick={() => void api.windowClose()}
         >
           <Glyph>
-            <path d="m1.5 1.5 9 9M10.5 1.5l-9 9" />
+            <path d="M5 5l14 14M19 5 5 19" />
           </Glyph>
         </button>
-      </div>
-    </div>
+      </nav>
+    </div>,
+    document.body,
   );
 }
 
@@ -173,15 +219,11 @@ export function WindowResizeHandles() {
   ));
 }
 
-function isControl(target: EventTarget | null) {
-  return target instanceof Element && target.closest(".title-bar-controls");
-}
-
 function Glyph({ children }: { children: React.ReactNode }) {
   return (
     <svg
       className="title-bar-glyph"
-      viewBox="0 0 12 12"
+      viewBox="0 0 24 24"
       aria-hidden="true"
       focusable="false"
     >

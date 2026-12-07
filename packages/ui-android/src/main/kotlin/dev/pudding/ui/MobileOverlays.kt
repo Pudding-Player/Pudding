@@ -6,17 +6,31 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 data class PuddingMenuAction(val value: String, val label: String, val enabled: Boolean = true, val destructive: Boolean = false)
 
 @Composable
 fun PuddingBottomSheet(open: Boolean, onDismiss: () -> Unit, title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    if (!open) return
-    ModalBottomSheet(onDismissRequest = onDismiss, modifier = modifier, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = PuddingTheme.colors.surface, contentColor = PuddingTheme.colors.text) {
+    var retained by remember { mutableStateOf(false) }
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    LaunchedEffect(open) {
+        if (open) {
+            if (retained) state.show()
+            retained = true
+        } else if (retained) {
+            state.hide()
+            retained = false
+        }
+    }
+    if (!retained) return
+    ModalBottomSheet(onDismissRequest = onDismiss, modifier = modifier, sheetState = state, containerColor = PuddingTheme.colors.surface, contentColor = PuddingTheme.colors.text) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(title, style = MaterialTheme.typography.titleLarge)
             content()
@@ -51,11 +65,15 @@ fun PuddingDropdownMenu(expanded: Boolean, onDismiss: () -> Unit, actions: List<
 
 /** Put this in a Scaffold snackbar host or the screen's transient-message layer. */
 @Composable
-fun PuddingSnackbar(text: String, modifier: Modifier = Modifier, actionLabel: String? = null, onAction: () -> Unit = {}, onDismiss: (() -> Unit)? = null) {
-    Surface(modifier, shape = MaterialTheme.shapes.medium, color = PuddingTheme.colors.solid, contentColor = PuddingTheme.colors.inverse, shadowElevation = if (PuddingTheme.design.shadow) 3.dp else 0.dp) {
+fun PuddingSnackbar(text: String, modifier: Modifier = Modifier, actionLabel: String? = null, onAction: () -> Unit = {}, onDismiss: (() -> Unit)? = null, error: Boolean = false) {
+    val colors = PuddingTheme.colors
+    Surface(modifier, shape = MaterialTheme.shapes.large, color = colors.surface, contentColor = colors.text, border = androidx.compose.foundation.BorderStroke(PuddingTheme.design.borderWidth.dp, colors.border), shadowElevation = if (PuddingTheme.design.shadow) 3.dp else 0.dp) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(text, Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium)
-            if (actionLabel != null) TextButton(onAction, colors = ButtonDefaults.textButtonColors(contentColor = PuddingTheme.colors.inverse)) { Text(actionLabel) }
+            if (error) PuddingGlyph(PuddingSymbol.Alert, Modifier.size(20.dp))
+            Text(text, Modifier.weight(1f).padding(vertical = 12.dp).heightIn(max = 160.dp).verticalScroll(rememberScrollState()).semantics {
+                liveRegion = if (error) LiveRegionMode.Assertive else LiveRegionMode.Polite
+            }, style = MaterialTheme.typography.bodyMedium)
+            if (actionLabel != null) PuddingButton(actionLabel, onAction, variant = ButtonVariant.Secondary)
             if (onDismiss != null) PuddingIconButton("关闭提示", onDismiss) { PuddingGlyph(PuddingSymbol.Close) }
         }
     }

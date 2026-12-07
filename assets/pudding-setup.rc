@@ -1,3 +1,7 @@
 // 安装器 exe 的文件图标。主程序窗口/托盘从资源 1 取图标的逻辑在 src/main.rs，
 // 安装器没有这个逻辑，资源 1 只作为文件图标被资源管理器与任务栏读取。
 1 ICON "pudding-setup.ico"
+
+#define PUDDING_FILE_DESCRIPTION "Pudding Setup"
+#define PUDDING_ORIGINAL_FILENAME "pudding-setup.exe"
+#include "pudding-version.rc"

@@ -1,6 +1,6 @@
 import { uiStylesheetUrl, uiMotionStylesheetUrl } from "./runtime.mjs";
 // 主输入收尾语义检查：真实 ChatPage/Session/API，fake IPC 不启动模型或 BetterGI。
-// 覆盖：busy 主 composer 与技能菜单可用、草稿保留、停止和打断发送可点；
+// 覆盖：busy 主 composer 与技能菜单可用、草稿保留、发送与停止共用一个按钮；
 // run.succeeded 交接后恢复输入，发送只走 task.submit（不再 run.input 补充）；
 // 失败同内容重试同 clientKey；legacy 问答内部 run.input 兼容保留。
 // 资源登记：本地 vite 服务与 Chromium profile 仅属本任务，临时文件限
@@ -327,22 +327,22 @@ try {
   assert.ok(retries[0].params.clientKey);
   assert.equal(retries[0].params.clientKey, retries[1].params.clientKey);
 
-  // ---- busy：可继续编辑草稿和选择技能，停止与打断发送均可用 ----
+  // ---- busy：有草稿显示发送，清空草稿时在原位显示停止 ----
   await page.evaluate(() =>
     localStorage.setItem("pudding-draft:busy-fixture", "忙碌时的草稿"),
   );
   await page.evaluate(() => window.showBusy());
-  await page.getByRole("button", { name: "停止任务", exact: true }).waitFor();
+  await page.waitForFunction(
+    () => document.querySelector("textarea").value === "忙碌时的草稿",
+  );
+  await page.getByRole("button", { name: "发送", exact: true }).waitFor();
   assert.ok(await input.isEnabled(), "运行中仍可编辑下一条草稿");
   assert.equal(await input.inputValue(), "忙碌时的草稿", "busy 必须保留草稿");
   assert.equal(
     await page.locator(".composer-submit .send-action").count(),
-    2,
-    "busy 有草稿时保留停止和打断发送",
+    1,
+    "busy 有草稿时只显示原位的发送按钮",
   );
-  const stop = page.getByRole("button", { name: "停止任务", exact: true });
-  assert.ok(await stop.isVisible());
-  assert.ok(await stop.isEnabled(), "busy 时停止必须可点");
   assert.ok(
     await page.getByRole("button", { name: "快捷命令" }).isEnabled(),
     "busy 时仍可选择技能准备下一条消息",
@@ -352,7 +352,13 @@ try {
     0,
     "不得出现发送/补充/排队提示",
   );
+  await input.fill("");
+  const stop = page.getByRole("button", { name: "停止任务", exact: true });
+  await stop.waitFor();
+  assert.ok(await stop.isEnabled(), "busy 无草稿时停止必须可点");
+  assert.equal(await page.locator(".composer-submit .send-action").count(), 1);
   await stop.click();
+  await input.fill("忙碌时的草稿");
   await sleep(300);
   assert.ok(
     calls.some(
@@ -372,9 +378,7 @@ try {
     state: "succeeded",
     revision: 2,
   });
-  await page.waitForFunction(
-    () => !document.querySelector("textarea").disabled,
-  );
+  await page.locator('.composer-submit .send-action[data-action="send"]:enabled').waitFor();
   assert.equal(await input.inputValue(), "忙碌时的草稿", "交接后草稿仍在");
   await input.fill("交接后的新消息");
   await input.press("Enter");

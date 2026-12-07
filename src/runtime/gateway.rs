@@ -12,6 +12,18 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::OnceLock, time::Duration};
 use tokio_util::sync::CancellationToken;
 
+fn model_output_error(value: &Value) -> Option<Error> {
+    (value["error"]["type"] == "invalid_model_output" && value["error"]["tools_executed"] == false)
+        .then(|| {
+            Error::ModelFormat(
+                value["error"]["message"]
+                    .as_str()
+                    .unwrap_or("模型输出未通过结构校验，本批工具未执行")
+                    .into(),
+            )
+        })
+}
+
 /// 每一次模型调用都从这里过，请求与结果的记录放在这一层。
 pub async fn complete(
     config: ModelConfig,
@@ -144,11 +156,13 @@ async fn complete_inner(
     cancel: &CancellationToken,
     mut emit: impl FnMut(&str) -> Result<()>,
 ) -> Result<ModelResponse> {
-    let output_reserve = super::policy::output_reserve(&config);
-    config
-        .options
-        .max_output_tokens
-        .get_or_insert(output_reserve);
+    // Anthropic 要求显式上限；可省略的协议沿用用户配置或服务端默认值。
+    // 上下文预留是预算估计，不能冒充模型的生成上限。
+    if config.protocol == ModelProtocol::AnthropicMessages
+        && config.options.max_output_tokens.is_none()
+    {
+        config.options.max_output_tokens = Some(super::policy::output_reserve(&config));
+    }
     let model = ProtocolModel::new(config.clone());
     let names = tools
         .iter()
@@ -230,7 +244,11 @@ async fn complete_inner(
                     )
             }
             // 等响应头超时不代表服务没有处理请求，不能再盲目重发整轮生成。
-            Err(error) => error.is_connect(),
+            Err(error) => {
+                !error.is_timeout()
+                    && !error.is_builder()
+                    && (error.is_connect() || error.is_request() || error.is_body())
+            }
         };
         if !retry || attempt >= 2 {
             break result.map_err(|error| {
@@ -295,7 +313,7 @@ async fn complete_inner(
             404 => "模型或 API 地址不存在，请检查模型配置",
             _ => "模型服务返回错误",
         };
-        let detail = read_error_detail(response, cancel).await;
+        let detail = read_error_detail(response, cancel).await?;
         return Err(Error::Http(if detail.is_empty() {
             format!("{message}（HTTP {status}）{cooldown}")
         } else {
@@ -328,6 +346,7 @@ async fn complete_inner(
     let mut stream = response.bytes_stream();
     let mut pending = Vec::new();
     let mut decoder = Decoder::new(config.protocol);
+    let mut upstream_sequence = 0;
     let content_idle = tokio::time::sleep(idle);
     tokio::pin!(content_idle);
     'frames: loop {
@@ -375,7 +394,20 @@ async fn complete_inner(
             if data.is_empty() || data == "[DONE]" {
                 continue;
             }
-            let raw: Value = serde_json::from_str(data)?;
+            let raw: Value = serde_json::from_str(data)
+                .map_err(|error| Error::ModelFormat(error.to_string()))?;
+            if proxied && raw["type"] == "host.upstream.progress" {
+                if let Some(sequence) = raw["sequence"].as_u64()
+                    && sequence > upstream_sequence
+                    && raw["bytes"].as_u64().is_some_and(|bytes| bytes > 0)
+                {
+                    upstream_sequence = sequence;
+                    content_idle
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + idle);
+                }
+                continue;
+            }
             if advances_generation(config.protocol, &raw) {
                 content_idle
                     .as_mut()
@@ -510,20 +542,28 @@ fn retry_after_duration(retry_after: Option<&str>, now: time::OffsetDateTime) ->
     })
 }
 
-async fn read_error_detail(response: reqwest::Response, cancel: &CancellationToken) -> String {
+async fn read_error_detail(
+    response: reqwest::Response,
+    cancel: &CancellationToken,
+) -> Result<String> {
     const LIMIT: usize = 64 * 1024;
     let mut bytes = Vec::new();
     let mut stream = response.bytes_stream();
     while bytes.len() < LIMIT {
         let chunk = tokio::select! {
-            _ = cancel.cancelled() => return String::new(),
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
             chunk = stream.next() => chunk,
         };
         let Some(Ok(chunk)) = chunk else { break };
         let remaining = LIMIT - bytes.len();
         bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
     }
-    summarize_error_body(&bytes)
+    if let Ok(value) = serde_json::from_slice::<Value>(&bytes)
+        && let Some(error) = model_output_error(&value)
+    {
+        return Err(error);
+    }
+    Ok(summarize_error_body(&bytes))
 }
 
 fn summarize_error_body(bytes: &[u8]) -> String {
@@ -574,7 +614,7 @@ async fn read_json_with_trace(
     if let Some(trace) = &mut body_trace {
         trace.finish("received");
     }
-    serde_json::from_slice(&buffer).map_err(|_| Error::Http("response is not valid JSON".into()))
+    serde_json::from_slice(&buffer).map_err(|error| Error::ModelFormat(error.to_string()))
 }
 
 /// Gemini 与 Ollama 的 tool 参数可能是对象，也可能是已序列化的 JSON 字符串，
@@ -591,9 +631,12 @@ fn parse_arguments(text: &str) -> Result<Value> {
     if text.trim().is_empty() {
         return Ok(json!({}));
     }
-    let value: Value = serde_json::from_str(text)?;
+    let value: Value =
+        serde_json::from_str(text).map_err(|error| Error::ModelFormat(error.to_string()))?;
     match value {
-        Value::String(inner) if !inner.trim().is_empty() => Ok(serde_json::from_str(&inner)?),
+        Value::String(inner) if !inner.trim().is_empty() => {
+            serde_json::from_str(&inner).map_err(|error| Error::ModelFormat(error.to_string()))
+        }
         other => Ok(other),
     }
 }
@@ -846,6 +889,9 @@ impl Decoder {
     }
 
     pub fn push(&mut self, v: Value) -> Result<Option<String>> {
+        if let Some(error) = model_output_error(&v) {
+            return Err(error);
+        }
         if v["error"]["code"] == "upstream_idle_timeout" {
             return Err(Error::Timeout(
                 "模型响应流长时间未继续返回数据，本轮未完成，未自动重发".into(),

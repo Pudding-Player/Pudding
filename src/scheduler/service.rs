@@ -110,7 +110,7 @@ impl Scheduler {
                 .find(|tool| tool.name == name)
                 .ok_or_else(|| Error::Config("目标工具尚未启用".into()))?;
             let bgi = name.starts_with("bgi.")
-                && matches!(tool.source.as_str(), "core:bgi" | "plugin:bgi:mcp:bridge");
+                && crate::extension::providers::is_bgi_source(&tool.source);
             let registered = self
                 .allowed_calls
                 .lock()

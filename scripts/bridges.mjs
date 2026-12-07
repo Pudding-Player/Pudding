@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PLUGIN_MANIFEST_PATH, pluginManifestFile } from './plugin-manifest.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const lockPath = resolve(root, 'scripts/bridges.lock.json');
@@ -34,7 +35,7 @@ function noLinks(path) {
   let current = resolve(path);
   if (current !== root && !current.startsWith(root + sep)) throw Error(`Path outside workspace: ${path}`);
   while (current !== root) {
-    if (existsSync(current) && lstatSync(current).isSymbolicLink()) throw Error(`Redirected bridge path: ${current}`);
+    if (lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error(`Redirected bridge path: ${current}`);
     current = dirname(current);
   }
 }
@@ -107,10 +108,10 @@ function productFiles() {
   const files = [];
   for (const bridge of activeBridges.filter(b => b.bundled)) {
     const source = plugin(bridge);
-    const manifest = resolve(source, '.pudding-plugin/plugin.json');
+    const manifest = pluginManifestFile(source);
     noLinks(manifest);
     if (JSON.parse(readFileSync(manifest, 'utf8')).id !== bridge.id) throw Error(`Plugin ID mismatch: ${bridge.id}`);
-    files.push({ Relative: `plugins/${bridge.id}/.pudding-plugin/plugin.json`, Source: manifest });
+    files.push({ Relative: `plugins/${bridge.id}/${PLUGIN_MANIFEST_PATH}`, Source: manifest });
     for (const name of ['skills', 'resources']) if (existsSync(resolve(source, name))) files.push(...sourceFiles(resolve(source, name), `plugins/${bridge.id}/${name}`));
     for (const name of bridge.binaries) files.push({ Relative: bridge.id === 'bgi' ? `bridge/${name}` : `plugins/${bridge.id}/bridge/${name}`, Source: resolve(root, 'target/bridge', bridge.id === 'bgi' ? '' : bridge.id, name) });
   }
@@ -150,21 +151,26 @@ try {
     writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
   } else if (action === 'prepare') {
     for (const bridge of activeBridges) ensure(bridge);
-    for (const file of productFiles().filter(file => file.Relative.startsWith('plugins/') && !file.Relative.includes('/bridge/'))) {
+    const files = productFiles().filter(file => file.Relative.startsWith('plugins/') && !file.Relative.includes('/bridge/'));
+    for (const id of ['windows-scheduler', 'web-search']) {
+      const source = resolve(root, 'plugins', id);
+      files.push(
+        { Relative: `plugins/${id}/${PLUGIN_MANIFEST_PATH}`, Source: resolve(source, PLUGIN_MANIFEST_PATH) },
+        ...sourceFiles(resolve(source, 'skills'), `plugins/${id}/skills`),
+      );
+    }
+    for (const file of files) {
       const destination = resolve(root, 'target/dev', file.Relative);
       noLinks(destination);
       mkdirSync(dirname(destination), { recursive: true });
-      copyFileSync(file.Source, destination);
-    }
-    for (const id of ['windows-scheduler', 'web-search']) {
-      const source = resolve(root, 'plugins', id);
-      const files = [{ Relative: `plugins/${id}/.pudding-plugin/plugin.json`, Source: resolve(source, '.pudding-plugin/plugin.json') }, ...sourceFiles(resolve(source, 'skills'), `plugins/${id}/skills`)];
-      for (const file of files) {
-        const destination = resolve(root, 'target/dev', file.Relative);
-        noLinks(destination);
-        mkdirSync(dirname(destination), { recursive: true });
-        copyFileSync(file.Source, destination);
+      if (file.Relative.endsWith(`/${PLUGIN_MANIFEST_PATH}`) && !existsSync(destination)) {
+        const previous = pluginManifestFile(dirname(dirname(destination)));
+        noLinks(previous);
+        if (previous !== destination && lstatSync(previous, { throwIfNoEntry: false })?.isFile()) {
+          renameSync(previous, destination);
+        }
       }
+      copyFileSync(file.Source, destination);
     }
     console.log('Development plugin resources prepared in target/dev/plugins.');
   } else if (action === 'files') console.log(JSON.stringify(productFiles()));

@@ -7,7 +7,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { ClockIcon, PlusIcon, ToolIcon } from "@pudding/ui/icons";
-import { motionDisabled } from "@pudding/ui/motion";
+import { usePresence } from "@pudding/ui/motion";
 import type { SkillInfo } from "../../ipc/types";
 import "./SkillMenu.css";
 
@@ -49,9 +49,6 @@ export function filterSkills(skills: SkillInfo[], query: string): SkillInfo[] {
   );
 }
 
-/** 面板显示与放置就绪前的过渡态；closed 时不挂 portal。 */
-type Phase = "closed" | "opening" | "closing";
-
 /**
  * 输入框左下角的技能入口：列出可手动调用的技能，点选把 `$技能名` 插进输入框。
  * 运行时把 `$技能名` 识别为显式装载指令。
@@ -76,14 +73,8 @@ export function SkillMenu({
   anchorElement?: HTMLElement | null;
 }) {
   const [open, setOpen] = useState(false);
-  const [phase, setPhase] = useState<Phase>("closed");
-  const [placed, setPlaced] = useState(false);
-  const [side, setSide] = useState<"top" | "bottom">("top");
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
-  const [left, setLeft] = useState(0);
-  const [top, setTop] = useState(0);
-  // 退出阶段冻结最后展示的条目：slash 清空筛选时不能闪回全列表。
   const exitItems = useRef<SkillInfo[]>([]);
   const slashItems = slash ? filterSkills(skills, slash.query) : [];
   const slashOpen = !!slash && slashItems.length > 0;
@@ -92,10 +83,8 @@ export function SkillMenu({
       ? Math.min(slash.index, slashItems.length - 1)
       : -1;
   const popOpen = !disabled && skills.length > 0 && (open || slashOpen);
-  const exiting = phase === "closing" || !popOpen;
-  // 逻辑打开期间持续同步退出缓存；关闭后冻结，卸载渲染用最后一份。
-  if (popOpen) exitItems.current = slashOpen ? slashItems : skills;
-  // 手动打开与 slash 受控打开共用一条关闭路径，两种状态一次清干净。
+  const present = usePresence(popOpen, menu, { y: 4, duration: 180 });
+  const shownItems = popOpen ? (slashOpen ? slashItems : skills) : exitItems.current;
   const close = () => {
     setOpen(false);
     onSlashClose?.();
@@ -104,66 +93,32 @@ export function SkillMenu({
     if (disabled || !skills.length) setOpen(false);
   }, [disabled, skills.length]);
 
-  // 入场/退场调度：打开先渲染 hidden 面板，关闭等动画播完再卸载；
-  // 快速重开会由 cleanup 取消上一次的卸载定时器，不会卸掉新菜单。
-  useEffect(() => {
-    if (popOpen) {
-      setPlaced(false);
-      setPhase("opening");
-      return;
-    }
-    setPhase((current) => {
-      if (current === "closed") return current;
-      return "closing";
-    });
-    if (motionDisabled()) {
-      setPhase("closed");
-      setPlaced(false);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setPhase("closed");
-      setPlaced(false);
-    }, 130);
-    return () => window.clearTimeout(timer);
-    // 只跟随逻辑开关变化：phase 内部流转不能重触发定时器。
-  }, [popOpen]);
+  useLayoutEffect(() => {
+    if (popOpen) exitItems.current = shownItems;
+  }, [popOpen, shownItems]);
 
   useLayoutEffect(() => {
-    if (!popOpen || phase !== "opening") return;
-    // slash 模式锚在输入框上；按钮模式锚在 + 按钮。
+    if (!popOpen) return;
     const el = slashOpen && anchorElement ? anchorElement : trigger.current;
-    const anchor = el?.getBoundingClientRect();
     const pop = menu.current;
-    if (!anchor || !pop) return;
-    const margin = 8;
-    // 面板尺寸按实际渲染取：条目数量不同高度不同，不能只在 open 时拍一次。
-    const width = pop.offsetWidth;
-    const height = pop.offsetHeight;
-    setLeft(
-      Math.max(
-        margin,
-        Math.min(anchor.left, window.innerWidth - width - margin),
-      ),
-    );
-    // 输入区在窗口底部：优先向上展开并紧贴锚点上沿，
-    // 只有上方放不下才向下；两种方向都不越出视口。
-    const above = anchor.top - height - 6;
-    if (above >= margin) {
-      setTop(above);
-      setSide("top");
-    } else {
-      setTop(
-        Math.max(
-          margin,
-          Math.min(anchor.bottom + 6, window.innerHeight - height - margin),
-        ),
-      );
-      setSide("bottom");
-    }
-    // placed 只在这里置位：动画必须等定位完成才播，避免 (0,0) 闪现。
-    setPlaced(true);
-  }, [popOpen, phase, slashOpen, slash?.query, skills, anchorElement]);
+    if (!el || !pop) return;
+    const place = () => {
+      const anchor = el.getBoundingClientRect();
+      const margin = 8;
+      const maxTop = innerHeight - pop.offsetHeight - margin;
+      const above = anchor.top - pop.offsetHeight - 6;
+      const top = above >= margin ? above : Math.max(margin, Math.min(anchor.bottom + 6, maxTop));
+      const left = Math.max(margin, Math.min(anchor.left, innerWidth - pop.offsetWidth - margin));
+      pop.style.left = left + "px";
+      pop.style.top = top + "px";
+      pop.dataset.side = above >= margin ? "top" : "bottom";
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(el);
+    observer.observe(pop);
+    return () => observer.disconnect();
+  }, [popOpen, slashOpen, anchorElement]);
 
   useEffect(() => {
     if (!popOpen) return;
@@ -203,17 +158,20 @@ export function SkillMenu({
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", close);
     };
-  }, [popOpen, slashOpen, open, phase, placed, anchorElement]);
+  }, [popOpen, slashOpen, open, anchorElement, onSlashClose]);
 
   useLayoutEffect(() => {
-    if (!slashOpen || !placed || phase !== "opening") return;
-    menu.current
-      ?.querySelector<HTMLElement>('[data-active="true"]')
-      ?.scrollIntoView({ block: "nearest" });
-  }, [slashOpen, activeIndex, slash?.query, phase, placed]);
+    const pop = menu.current;
+    const item = pop?.querySelector<HTMLElement>('[data-active="true"]');
+    if (!slashOpen || !popOpen || !pop || !item) return;
+    const panel = pop.getBoundingClientRect();
+    const row = item.getBoundingClientRect();
+    if (row.top < panel.top) pop.scrollTop += row.top - panel.top;
+    else if (row.bottom > panel.bottom) pop.scrollTop += row.bottom - panel.bottom;
+  }, [slashOpen, activeIndex, slash?.query, popOpen]);
 
   const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!popOpen || exiting) return;
+    if (!popOpen) return;
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
     const items = Array.from(
@@ -227,18 +185,12 @@ export function SkillMenu({
     items[next]?.focus();
   };
 
-  // 逻辑关闭的一瞬间就按退出处理：冻结条目、禁用按钮，等动画播完再卸载。
-  const shownItems = exiting
-    ? exitItems.current
-    : slashOpen
-      ? slashItems
-      : skills;
   return (
     <div className="skill-menu" data-open={popOpen}>
       <button
         ref={trigger}
         type="button"
-        className="icon-button skill-menu-trigger"
+        className="icon-button skill-menu-trigger sd-composer-leading-action"
         aria-label="快捷命令"
         title="快捷命令"
         aria-haspopup="menu"
@@ -248,18 +200,16 @@ export function SkillMenu({
       >
         <PlusIcon className="button-icon" />
       </button>
-      {phase !== "closed" &&
+      {present &&
         createPortal(
           <div
             ref={menu}
             className="skill-menu-popover"
             role="menu"
             aria-label="快捷命令"
-            data-state={exiting ? "closing" : placed ? "open" : "placing"}
-            data-side={side}
-            inert={exiting ? true : undefined}
-            aria-hidden={exiting || undefined}
-            style={{ left, top, visibility: placed ? undefined : "hidden" }}
+            data-state={popOpen ? "open" : "closing"}
+            inert={!popOpen}
+            aria-hidden={!popOpen}
             onKeyDown={onMenuKeyDown}
           >
             {shownItems.map((skill, index) => (
@@ -268,9 +218,9 @@ export function SkillMenu({
                 type="button"
                 role="menuitem"
                 data-active={slashOpen && index === activeIndex}
-                disabled={exiting}
+                disabled={!popOpen}
                 onClick={() => {
-                  if (!popOpen || exiting) return;
+                  if (!popOpen) return;
                   // 先统一关闭（清掉手动打开与 slash 状态）再插入。
                   close();
                   if (slashOpen) onSlashPick?.(skill.name);

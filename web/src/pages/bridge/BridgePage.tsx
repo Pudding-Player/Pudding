@@ -6,7 +6,7 @@ import { readError } from "../../session";
 import type { Bootstrap } from "../../ipc/types";
 import { BridgeApiExplorer } from "../../components/bridge/BridgeApiExplorer";
 import { BridgeRecovery } from "../../components/bridge/BridgeRecovery";
-import { Toast } from "@pudding/ui/overlay/Toast";
+import { useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
 import { Select } from "@pudding/ui/controls/Select";
 import { SettingRow } from "@pudding/ui/controls/SettingRow";
 import "./BridgePage.css";
@@ -20,11 +20,11 @@ export function BridgePage({
 }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const message = useMessage();
   const [showCatalog, setShowCatalog] = useState(false);
   const [showRecovery, setShowRecovery] = useState(false);
   const bridge = bootstrap.bridge;
+  useErrorMessage(!busy && !bridge.connected ? bridge.error : undefined);
   const [launchMode, setLaunchMode] = useState(
     bridge.autoStart !== true
       ? "off"
@@ -47,13 +47,12 @@ export function BridgePage({
   }, [bridge.autoStart, bridge.launchSilently]);
   const toggle = async (enabled: boolean) => {
     setBusy(true);
-    setError("");
-    setNotice("");
+    message.dismiss();
     try {
       const result = await api.setBridgeEnabled(enabled);
-      if (result.warning) setNotice(result.warning);
+      if (result.warning) message.info(result.warning);
     } catch (reason) {
-      setError(readError(reason));
+      message.error(readError(reason));
     } finally {
       await reload();
       setBusy(false);
@@ -70,26 +69,13 @@ export function BridgePage({
       ? { title: t.nav.connected, detail: t.bridge.bgRunning }
       : {
           title: t.nav.disconnected,
-          detail:
-            bridge.error ??
-            (launchMode === "off"
-              ? t.bridge.bgNotRunningManual
-              : t.bridge.bgNotRunning),
+          detail: launchMode === "off" ? t.bridge.bgNotRunningManual : t.bridge.bgNotRunning,
         };
   return (
     <div className="page-sheet bridge-page">
       <header className="bridge-overview" data-motion="panel">
         <h2>BetterGI</h2>
       </header>
-      {(error || notice) && (
-        <Toast
-          message={error || notice}
-          onDismiss={() => {
-            setError("");
-            setNotice("");
-          }}
-        />
-      )}
       <section className="bridge-connection-card" data-motion="panel">
         <div className="bridge-connection-row">
           <div>
@@ -131,7 +117,7 @@ export function BridgePage({
               const previous = launchMode;
               setLaunchMode(value);
               setSavingLaunch(true);
-              setError("");
+              message.dismiss();
               void api
                 .setBridgeLaunchBehavior(
                   value !== "off",
@@ -140,11 +126,11 @@ export function BridgePage({
                     : value === "silent",
                 )
                 .then(() => {
-                  void reload().catch((reason) => setError(readError(reason)));
+                  void reload().catch((reason) => message.error(readError(reason)));
                 })
                 .catch((reason) => {
                   setLaunchMode(previous);
-                  setError(readError(reason));
+                  message.error(readError(reason));
                 })
                 .finally(() => setSavingLaunch(false));
             }}

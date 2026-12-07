@@ -15,6 +15,13 @@
   padding-right: 64px;
 }
 
+.software-view {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  flex: none;
+}
+
 .software-dialog .sd-dialog-head .software-icon {
   width: 42px;
   height: 42px;

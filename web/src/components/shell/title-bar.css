@@ -4,37 +4,85 @@
   --title-bar-height: 32px;
 }
 
+.title-bar-host {
+  --title-bar-button-width: 46px;
+  --title-bar-controls-width: calc(3 * var(--title-bar-button-width));
+  display: contents;
+  pointer-events: none;
+}
+
+.title-bar-host[data-can-maximize="false"] {
+  --title-bar-controls-width: calc(2 * var(--title-bar-button-width));
+}
+
 .title-bar {
   position: fixed;
-  top: 0;
-  right: 0;
-  left: 0;
-  /* 侧栏顶部条带是空 padding，条带横跨整个窗口；融进界面，不画底色和下边线。 */
-  z-index: 300;
-  width: 100%;
+  inset: 0 var(--title-bar-controls-width) auto 0;
+  z-index: 330;
   height: var(--title-bar-height);
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  /* 窗口控制贴物理右缘，不随界面语言方向翻转。 */
-  direction: ltr;
-  /* 裁掉按钮悬停底色的方角。 */
+  gap: 4px;
+  padding-inline: 12px;
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
   app-region: drag;
+  pointer-events: auto;
 }
 
-.title-bar-controls {
-  app-region: no-drag;
+.title-bar .title-bar-icon {
+  display: block;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  pointer-events: none;
+}
+
+.title-bar-wordmark {
+  display: block;
+  height: 20px;
+  width: auto;
+  min-width: 0;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.title-bar-sidebar-actions {
+  position: fixed;
+  inset: 0 var(--title-bar-controls-width) auto auto;
+  z-index: 330;
+  height: var(--title-bar-height);
   display: flex;
-  height: 100%;
-  margin-left: auto;
-  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  padding-inline-end: 6px;
+  pointer-events: auto;
+  app-region: no-drag;
+}
+
+.title-bar-sidebar-actions .icon-button {
+  width: 32px;
+  height: 28px;
+  min-width: 32px;
+  min-height: 28px;
+}
+
+/* 窗口按钮是独立的前景层，背景遮罩可以覆盖整个客户区。 */
+.title-bar-controls {
+  position: fixed;
+  inset: 0 0 auto auto;
+  z-index: 1000000002;
+  app-region: no-drag;
+  pointer-events: auto;
+  display: flex;
+  height: var(--title-bar-height);
+  direction: ltr;
+  overflow: hidden;
 }
 
 .title-bar-button {
-  width: 46px;
+  width: var(--title-bar-button-width);
   height: 100%;
   padding: 0;
   border: 0;
@@ -42,6 +90,11 @@
   place-items: center;
   background: transparent;
   color: var(--secondary);
+  cursor: default;
+}
+
+.title-bar-button:focus-visible {
+  outline-offset: -2px;
 }
 
 .title-bar-button:hover {
@@ -60,11 +113,14 @@
 }
 
 .title-bar-glyph {
-  width: 12px;
-  height: 12px;
+  display: block;
+  width: 16px;
+  height: 16px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .window-resize-handle {

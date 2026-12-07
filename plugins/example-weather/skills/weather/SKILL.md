@@ -4,4 +4,4 @@ description: 示例插件附带的天气查询技能
 tags: example, weather
 ---
 
-此 Skill 仅演示插件如何携带说明文件；示例插件默认禁用，URL 也不可用于生产。
+此示例默认停用。使用 `plugin.example-weather.weather.current` 查询天气前，先在插件清单中配置接受 `city` 查询参数并返回 JSON 的天气接口。

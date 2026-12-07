@@ -516,16 +516,25 @@ struct WalkItem {
 /// 打开，也不会跟进造成循环）；某子目录 read_dir 失败只记录错误，已收集
 /// 的其余项全部保留。`collect_dirs` 控制目录本身是否进入结果（list 需要，
 /// search 不需要）。
-fn walk(
-    dir: &Path,
+struct WalkOptions<'a> {
     recursive: bool,
     collect_dirs: bool,
+    excluded: &'a [PathBuf],
+}
+
+fn walk(
+    dir: &Path,
+    options: &WalkOptions<'_>,
     out: &mut Vec<WalkItem>,
     visited: &mut HashSet<PathBuf>,
     skipped: &mut Vec<String>,
     errors: &mut Vec<Value>,
 ) {
     let canon = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    if options.excluded.iter().any(|path| canon.starts_with(path)) {
+        skipped.push(dir.display().to_string());
+        return;
+    }
     if !visited.insert(canon) {
         return;
     }
@@ -557,13 +566,13 @@ fn walk(
             continue;
         }
         if ft.is_dir() {
-            if collect_dirs {
+            if options.collect_dirs {
                 out.push(WalkItem {
                     path: p.clone(),
                     is_dir: true,
                 });
             }
-            if recursive {
+            if options.recursive {
                 subdirs.push(p);
             }
         } else {
@@ -574,7 +583,7 @@ fn walk(
         }
     }
     for sub in subdirs {
-        walk(&sub, recursive, collect_dirs, out, visited, skipped, errors);
+        walk(&sub, options, out, visited, skipped, errors);
     }
 }
 
@@ -605,8 +614,11 @@ pub fn list(root: &Path, args: &Value) -> Result<Value> {
     let mut errors: Vec<Value> = Vec::new();
     walk(
         &abs,
-        recursive,
-        true,
+        &WalkOptions {
+            recursive,
+            collect_dirs: true,
+            excluded: &[],
+        },
         &mut items,
         &mut visited,
         &mut skipped,
@@ -727,6 +739,10 @@ pub fn search(root: &Path, args: &Value) -> Result<Value> {
 }
 
 pub fn search_excluding(root: &Path, args: &Value, excluded: &[PathBuf]) -> Result<Value> {
+    let excluded: Vec<_> = excluded
+        .iter()
+        .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()))
+        .collect();
     let case_sensitive = args
         .get("caseSensitive")
         .and_then(Value::as_bool)
@@ -850,8 +866,11 @@ pub fn search_excluding(root: &Path, args: &Value, excluded: &[PathBuf]) -> Resu
             let mut visited = HashSet::new();
             walk(
                 &abs,
-                recursive,
-                false,
+                &WalkOptions {
+                    recursive,
+                    collect_dirs: false,
+                    excluded: &excluded,
+                },
                 &mut items,
                 &mut visited,
                 &mut skipped,
@@ -884,21 +903,13 @@ pub fn search_excluding(root: &Path, args: &Value, excluded: &[PathBuf]) -> Resu
     let mut bytes_scanned = 0u64;
     for file in &files {
         let canonical = file.canonicalize().unwrap_or_else(|_| file.clone());
-        if excluded.iter().any(|path| {
-            let protected = path.canonicalize().unwrap_or_else(|_| path.clone());
-            if cfg!(windows) {
-                canonical
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case(&protected.to_string_lossy())
-            } else {
-                canonical == protected
-            }
-        }) {
+        if excluded.iter().any(|path| canonical.starts_with(path)) {
             skipped.push(file.display().to_string());
             continue;
         }
         match scan_file(file, &mut stats, &ctx, &mut bytes_scanned) {
-            Ok(()) => files_scanned += 1,
+            Ok(true) => files_scanned += 1,
+            Ok(false) => skipped.push(file.display().to_string()),
             Err(e) => errors.push(json!({
                 "file": file.display().to_string(),
                 "error": e.to_string(),
@@ -947,7 +958,7 @@ fn scan_file(
     stats: &mut [PatternStat],
     ctx: &ScanCtx<'_>,
     bytes_scanned: &mut u64,
-) -> Result<()> {
+) -> Result<bool> {
     let label = file.display().to_string();
     let mut f = fs::File::open(file).map_err(|e| tool_err(format!("打开失败：{e}")))?;
     let mut head = [0u8; 4];
@@ -967,6 +978,9 @@ fn scan_file(
         let bytes = fs::read(file).map_err(|e| tool_err(format!("读取失败：{e}")))?;
         *bytes_scanned += bytes.len() as u64;
         let text = decode_bytes(&bytes);
+        if text.contains('\0') {
+            return Ok(false);
+        }
         let mut pieces: Vec<&str> = text.split('\n').collect();
         if text.ends_with('\n') {
             pieces.pop();
@@ -975,11 +989,40 @@ fn scan_file(
             let line = raw.strip_suffix('\r').unwrap_or(raw);
             scan_line(line, &label, (i + 1) as u64, stats, ctx);
         }
-        return Ok(());
+        return Ok(true);
     }
     f.seek(SeekFrom::Start(0))
         .map_err(|e| tool_err(format!("seek 失败：{e}")))?;
     let mut reader = BufReader::new(f);
+    // 先确认整个文件是文本，避免把二进制片段加入统计或样本后再发现 NUL。
+    let mut pending = Vec::new();
+    loop {
+        let chunk = reader
+            .fill_buf()
+            .map_err(|e| tool_err(format!("读取失败：{e}")))?;
+        if chunk.is_empty() {
+            break;
+        }
+        let count = chunk.len();
+        pending.extend_from_slice(chunk);
+        if pending.contains(&0) {
+            return Ok(false);
+        }
+        match std::str::from_utf8(&pending) {
+            Ok(_) => pending.clear(),
+            Err(error) if error.error_len().is_none() => {
+                pending.drain(..error.valid_up_to());
+            }
+            Err(_) => return Ok(false),
+        }
+        reader.consume(count);
+    }
+    if !pending.is_empty() {
+        return Ok(false);
+    }
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| tool_err(format!("seek 失败：{e}")))?;
     let mut buf: Vec<u8> = Vec::new();
     let mut line_no = 0u64;
     let mut first = true;
@@ -1011,7 +1054,7 @@ fn scan_file(
         }
         scan_line(&lossy, &label, line_no, stats, ctx);
     }
-    Ok(())
+    Ok(true)
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {
@@ -1273,5 +1316,36 @@ mod tests {
             "UTF-16 内容必须被解码扫描：{out}"
         );
         assert!(out.contains("\"complete\":true"), "{out}");
+    }
+
+    #[test]
+    fn search_skips_binary_content_without_partial_matches() {
+        let dir = fixture("search-binary");
+        fs::write(dir.join("valid.txt"), "中".repeat(15000)).unwrap();
+        fs::write(dir.join("binary.txt"), b"NEEDLE\n\0NEEDLE").unwrap();
+        fs::write(dir.join("invalid.txt"), b"NEEDLE\n\xffNEEDLE").unwrap();
+        let result = search(
+            &dir,
+            &json!({"path":".","pattern":"NEEDLE|中","sampleLimit":0}),
+        )
+        .unwrap();
+        assert_eq!(result["filesScanned"], 1);
+        assert_eq!(result["patterns"][0]["totalMatches"], 15000);
+        assert_eq!(result["skipped"].as_array().unwrap().len(), 2);
+        assert_eq!(result["complete"], true);
+    }
+
+    #[test]
+    fn search_excludes_runtime_directory_before_walking_it() {
+        let dir = fixture("search-excluded-directory");
+        let runtime = dir.join("runtime");
+        fs::create_dir(&runtime).unwrap();
+        fs::write(runtime.join("trace.json"), "NEEDLE").unwrap();
+        fs::write(dir.join("source.txt"), "NEEDLE").unwrap();
+        let result =
+            search_excluding(&dir, &json!({"path":".","pattern":"NEEDLE"}), &[runtime]).unwrap();
+        assert_eq!(result["filesScanned"], 1);
+        assert_eq!(result["patterns"][0]["totalMatches"], 1);
+        assert_eq!(result["skipped"].as_array().unwrap().len(), 1);
     }
 }

@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "windows-scheduler",
   "name": "定时任务",
   "version": "0.1.4",
@@ -7,12 +7,8 @@
   "skills": [
     "./skills"
   ],
-  "mcpServers": [
-    {
-      "id": "local",
-      "transport": "inProcess",
-      "server": "windows-scheduler",
-      "timeoutMs": 60000
-    }
-  ]
+  "entry": {
+    "run": "builtin:windows-scheduler",
+    "timeoutMs": 60000
+  }
 }

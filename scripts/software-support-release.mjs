@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { pluginManifestFile } from "./plugin-manifest.mjs";
 
 const apps = new Set(["bgi"]);
 const [action, ...args] = process.argv.slice(2);
@@ -175,9 +176,7 @@ async function packageArtifact([
       release.sourceRevision,
     ]);
   } else {
-    const manifest = await read(
-      resolve(directory, ".pudding-plugin/plugin.json"),
-    );
+    const manifest = await read(pluginManifestFile(directory));
     if (
       manifest.id !== release.appId ||
       manifest.version !== release.connectionVersion ||

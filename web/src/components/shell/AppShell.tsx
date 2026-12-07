@@ -40,7 +40,7 @@ import { SidebarAccount } from "./SidebarAccount";
 import { TitleBar } from "./TitleBar";
 import { InlineRename } from "@pudding/ui/controls/InlineRename";
 import { DisclosureChevron } from "@pudding/ui/controls/DisclosureChevron";
-import { Toast } from "@pudding/ui/overlay/Toast";
+import { useMessage } from "@pudding/ui/overlay/Message";
 import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
 import {
   SIDEBAR_DEFAULT_WIDTH,
@@ -71,6 +71,7 @@ import {
   motionDisabled,
   springPosition,
   useCssPresence,
+  usePresence,
   useFlipList,
 } from "@pudding/ui/motion";
 
@@ -172,6 +173,7 @@ export function AppShell({
   composingNewChat = false,
 }: Props) {
   const t = useT();
+  const frameless = framelessWindow();
   const [collapsed, setCollapsed] = useState(
     () => localStorage.getItem("pudding-sidebar-collapsed") === "true",
   );
@@ -229,7 +231,7 @@ export function AppShell({
     (DragSession & { x: number; y: number }) | null
   >(null);
   const runningConversations = useRef<Set<string>>(new Set());
-  const [error, setError] = useState("");
+  const message = useMessage();
   const [wide, setWide] = useState(
     () => window.matchMedia("(min-width: 960px)").matches,
   );
@@ -390,7 +392,9 @@ export function AppShell({
     setLayout(next);
     writeLayout(next);
     if (bootstrap.conversationGroups === undefined) return;
-    void api.saveConversationGroups(next).catch(() => undefined);
+    void api.saveConversationGroups(next).catch((reason) => {
+      if (layoutRef.current === next) message.error(readError(reason));
+    });
   };
   const startNew = (groupId: string | null = null) => {
     pendingGroupRef.current = groupId;
@@ -404,12 +408,14 @@ export function AppShell({
       }
     }
     onNew();
+    if (!wide) foldSidebar();
   };
   const openExisting = (id: string) => {
     pendingGroupRef.current = null;
     setStartedNew(false);
     setDestination(layoutRef.current.membership[id] ?? null);
     onConversation(id);
+    if (!wide) foldSidebar();
   };
   useEffect(() => {
     if (conversationId) setStartedNew(false);
@@ -692,6 +698,10 @@ export function AppShell({
   const docked = wide && !collapsed;
   const overlayOpen = !docked && (peek || !collapsed);
   const sidebarVisible = docked || overlayOpen;
+  const collapseLabel = wide ? t.nav.collapseSidebar : t.nav.closeSidebar;
+  const scrim = useRef<HTMLButtonElement>(null);
+  const scrimOpen = !wide && !collapsed;
+  const scrimPresent = usePresence(scrimOpen, scrim, { y: 0, scale: 1, duration: 180 });
   const showPeek = () => {
     window.clearTimeout(peekTimer.current);
     setPeek(true);
@@ -737,6 +747,14 @@ export function AppShell({
     setPeek(false);
     setCollapsed(true);
   };
+  const openSidebarPage = (target: Page) => {
+    onPage(target);
+    if (!wide) foldSidebar();
+  };
+  useEffect(() => {
+    // 模型配置从首次引导直接进入，窄窗抽屉必须让出表单和引导的操作空间。
+    if (!wide && page === "models") foldSidebar();
+  }, [page, wide]);
   useEffect(() => {
     // 窄窗口优先给对话和任务面板留出空间。
     if (detailsPane && viewport - sidebarWidth < 800) foldSidebar();
@@ -818,45 +836,47 @@ export function AppShell({
     window.addEventListener("blur", stop);
     handle.addEventListener("lostpointercapture", stop);
   };
-  const showHeader = page === "chat" || collapsed;
+  const showHeader = page === "chat" || (!frameless && collapsed);
   const conversationAct = async (action: () => Promise<unknown>) => {
-    setError("");
+    message.dismiss();
     try {
       await action();
       await reload();
     } catch (reason) {
-      setError(readError(reason));
+      message.error(readError(reason));
     }
   };
 
   const aside = (
     <aside
       className="app-sidebar"
+      id="pudding-sidebar"
       aria-label={t.nav.sidebar}
       aria-hidden={!sidebarVisible}
       inert={!sidebarVisible}
       onPointerEnter={!docked ? showPeek : undefined}
       onPointerLeave={!docked ? hidePeek : undefined}
     >
-      {/* 品牌行占着窗口顶部条带的位置，空白处按住即可拖动窗口。 */}
-      <div
-        className="app-brand"
-        onPointerDown={(event) => {
-          if (event.button !== 0) return;
-          if (event.target instanceof Element && event.target.closest("button"))
-            return;
-          void api.windowDrag();
-        }}
-      >
-        <Wordmark />
-        <IconButton
-          title={wide ? t.nav.collapseSidebar : t.nav.closeSidebar}
-          aria-label={wide ? t.nav.collapseSidebar : t.nav.closeSidebar}
-          onClick={foldSidebar}
+      {!frameless && (
+        <div
+          className="app-brand"
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            if (event.target instanceof Element && event.target.closest("button"))
+              return;
+            void api.windowDrag();
+          }}
         >
-          <SidebarIcon className="button-icon" />
-        </IconButton>
-      </div>
+          <Wordmark />
+          <IconButton
+            title={collapseLabel}
+            aria-label={collapseLabel}
+            onClick={foldSidebar}
+          >
+            <SidebarIcon className="button-icon" />
+          </IconButton>
+        </div>
+      )}
       <button className="app-new" onClick={() => startNew(null)}>
         <PlusIcon className="button-icon" />
         <span>{t.nav.newChat}</span>
@@ -867,7 +887,7 @@ export function AppShell({
             key={target}
             className={`app-nav-item${page === target ? " is-active" : ""}`}
             aria-current={page === target ? "page" : undefined}
-            onClick={() => onPage(target)}
+            onClick={() => openSidebarPage(target)}
           >
             <Icon className="app-nav-icon" />
             <span>{t.nav[labelKey]}</span>
@@ -965,7 +985,7 @@ export function AppShell({
       </div>
       {hostPluginEnabled(bootstrap) && (
         <div className="app-sidebar-status">
-          <button className="app-connection" onClick={() => onPage("bridge")}>
+          <button className="app-connection" onClick={() => openSidebarPage("bridge")}>
             <BridgeIcon className="app-nav-icon" />
             <span>BetterGI</span>
             <small>{bridgeLabel}</small>
@@ -974,14 +994,15 @@ export function AppShell({
       )}
       <div className="app-sidebar-foot">
         <SidebarAccount
-          onHelp={() =>
+          onHelp={() => {
+            if (!wide) foldSidebar();
             window.dispatchEvent(
               new CustomEvent("pudding:open-release-notes", {
                 detail: "guide",
               }),
-            )
-          }
-          onSettings={() => onPage("settings")}
+            );
+          }}
+          onSettings={() => openSidebarPage("settings")}
         />
       </div>
       <div
@@ -1000,7 +1021,16 @@ export function AppShell({
 
   return (
     <>
-      {framelessWindow() && <TitleBar />}
+      {frameless && (
+        <TitleBar
+          sidebar={{
+            expanded: sidebarVisible,
+            label: sidebarVisible ? collapseLabel : t.nav.expandSidebar,
+            onToggle: sidebarVisible ? foldSidebar : pinSidebar,
+            onNewChat: sidebarVisible ? undefined : () => startNew(null),
+          }}
+        />
+      )}
       <div
         className="app-shell"
         ref={shell}
@@ -1024,36 +1054,41 @@ export function AppShell({
           />
         )}
         {aside}
-        {!wide && !collapsed && (
+        {scrimPresent && (
           <button
+            ref={scrim}
+            inert={!scrimOpen}
             className="app-scrim"
             aria-label={t.nav.closeSidebar}
             onClick={foldSidebar}
           />
         )}
-        <main className="app-main">
+        <main className="app-main" inert={scrimOpen}>
           {showHeader ? (
             <header className="app-header">
               <div className="app-header-title">
-                {/* 常驻并随侧栏滑动渐现，按钮增减不再跳。 */}
-                <div className="app-header-fold" data-collapsed={collapsed}>
-                  <IconButton
-                    title={t.nav.expandSidebar}
-                    aria-label={t.nav.expandSidebar}
-                    tabIndex={collapsed ? 0 : -1}
-                    onClick={pinSidebar}
+                {!frameless && (
+                  <div
+                    className="app-header-fold"
+                    data-collapsed={collapsed}
+                    inert={!collapsed || overlayOpen}
                   >
-                    <SidebarIcon className="button-icon" />
-                  </IconButton>
-                  <IconButton
-                    title={t.nav.newChat}
-                    aria-label={t.nav.newChat}
-                    tabIndex={collapsed ? 0 : -1}
-                    onClick={() => startNew(null)}
-                  >
-                    <PlusIcon className="button-icon" />
-                  </IconButton>
-                </div>
+                    <IconButton
+                      title={t.nav.expandSidebar}
+                      aria-label={t.nav.expandSidebar}
+                      onClick={pinSidebar}
+                    >
+                      <SidebarIcon className="button-icon" />
+                    </IconButton>
+                    <IconButton
+                      title={t.nav.newChat}
+                      aria-label={t.nav.newChat}
+                      onClick={() => startNew(null)}
+                    >
+                      <PlusIcon className="button-icon" />
+                    </IconButton>
+                  </div>
+                )}
                 {page === "chat" ? (
                   <h1>{conversation?.title ?? t.nav.newConversation}</h1>
                 ) : null}
@@ -1075,7 +1110,7 @@ export function AppShell({
               ) : null}
             </header>
           ) : null}
-          {error && <Toast message={error} onDismiss={() => setError("")} />}
+
           <div className="app-body" ref={body}>
             <div className="app-view">{children}</div>
             <div
@@ -1123,31 +1158,32 @@ function DraftRow({ nested = false }: { nested?: boolean }) {
 }
 
 function GroupContextMenu({
-  x,
-  y,
+  point,
   onRename,
   onDelete,
   onClose,
 }: {
-  x: number;
-  y: number;
+  point: { x: number; y: number } | null;
   onRename(): void;
   onDelete(): void;
   onClose(): void;
 }) {
   const t = useT();
   const root = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState({ left: x, top: y });
+  const open = point !== null;
+  const present = usePresence(open, root, { y: -4, duration: 180 });
+  const [pos, setPos] = useState({ left: 0, top: 0 });
   useLayoutEffect(() => {
     const node = root.current;
-    if (!node) return;
+    if (!node || !point) return;
     const rect = node.getBoundingClientRect();
     setPos({
-      left: Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)),
-      top: Math.max(8, Math.min(y, window.innerHeight - rect.height - 8)),
+      left: Math.max(8, Math.min(point.x, window.innerWidth - rect.width - 8)),
+      top: Math.max(8, Math.min(point.y, window.innerHeight - rect.height - 8)),
     });
-  }, [x, y]);
+  }, [point]);
   useEffect(() => {
+    if (!open) return;
     const onDown = (event: MouseEvent) => {
       if (
         event.target instanceof Node &&
@@ -1168,13 +1204,16 @@ function GroupContextMenu({
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("scroll", onClose, true);
     };
-  }, [onClose]);
+  }, [open, onClose]);
+  if (!present) return null;
   return createPortal(
     <div
       ref={root}
       className="app-context-menu"
       role="menu"
       aria-label={t.app.group}
+      inert={!open}
+      aria-hidden={!open}
       style={{ left: pos.left, top: pos.top }}
     >
       <button
@@ -1319,10 +1358,8 @@ function GroupRow({
           </div>
         </div>
       )}
-      {menu && (
         <GroupContextMenu
-          x={menu.x}
-          y={menu.y}
+          point={menu}
           onRename={() => {
             setEditing(true);
             onRenaming(true);
@@ -1330,7 +1367,6 @@ function GroupRow({
           onDelete={remove}
           onClose={() => setMenu(null)}
         />
-      )}
       {showBody && (
         <div
           className={`app-group-chats${group.collapsed ? " is-collapsed" : ""}`}

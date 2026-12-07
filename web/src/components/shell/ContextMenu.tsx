@@ -7,6 +7,8 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { usePresence } from "@pudding/ui/motion";
+import { useMessage } from "@pudding/ui/overlay/Message";
 import { useT } from "../../i18n";
 import "./context-menu.css";
 
@@ -77,6 +79,7 @@ function editableSelectionExists(el: HTMLElement): boolean {
  */
 export function ContextMenu() {
   const t = useT();
+  const message = useMessage();
   const [target, setTarget] = useState<TargetState | null>(null);
   const [active, setActive] = useState(0);
   const menu = useRef<HTMLDivElement>(null);
@@ -164,6 +167,11 @@ export function ContextMenu() {
     }
   }
   const hasItems = items.length > 0;
+  const present = usePresence(hasItems, menu, { y: -4, duration: 180 });
+  const exitItems = useRef<MenuItem[]>([]);
+  useLayoutEffect(() => {
+    if (hasItems) exitItems.current = items;
+  }, [hasItems, items]);
 
   useEffect(() => {
     if (target == null || !hasItems) {
@@ -211,25 +219,35 @@ export function ContextMenu() {
               );
             }
             if (item.id === "copy" && text) {
-              void navigator.clipboard?.writeText(text);
+              if (navigator.clipboard) void navigator.clipboard.writeText(text)
+                .catch(() => message.error(t.contextMenu.clipboardFailed));
+              else message.error(t.contextMenu.clipboardFailed);
+            } else {
+              message.error(t.contextMenu.clipboardFailed);
             }
           }
           break;
         case "paste":
-          void navigator.clipboard?.readText().then((text) => {
+          if (!navigator.clipboard) {
+            message.error(t.contextMenu.clipboardFailed);
+            break;
+          }
+          void navigator.clipboard.readText().then((text) => {
             if (!text) {
               return;
             }
             target.editable?.focus();
             document.execCommand("insertText", false, text);
-          });
+          }).catch(() => message.error(t.contextMenu.clipboardFailed));
           break;
         case "copyLink":
-          void navigator.clipboard?.writeText(target.linkHref ?? "");
+          if (navigator.clipboard) void navigator.clipboard.writeText(target.linkHref ?? "")
+            .catch(() => message.error(t.contextMenu.clipboardFailed));
+          else message.error(t.contextMenu.clipboardFailed);
           break;
       }
     },
-    [close, target],
+    [close, target, message, t.contextMenu.clipboardFailed],
   );
 
   // 键盘支持放在 window 层：菜单不抢焦点，右键命中的输入框保持焦点，
@@ -305,7 +323,7 @@ export function ContextMenu() {
     setPlacement({ left, top });
   }, [target, hasItems]);
 
-  if (target == null || !hasItems) {
+  if (!present) {
     return null;
   }
 
@@ -315,9 +333,11 @@ export function ContextMenu() {
       className="context-menu"
       style={placement}
       role="menu"
+      inert={!hasItems}
+      aria-hidden={!hasItems}
       onPointerDown={(event) => event.stopPropagation()}
     >
-      {items.map((item, index) => (
+      {(hasItems ? items : exitItems.current).map((item, index) => (
         <Fragment key={item.id}>
           {item.id === "copyLink" && index > 0 && (
             <div

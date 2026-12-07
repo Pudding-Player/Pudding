@@ -19,6 +19,41 @@ const { chromium } = await import("playwright");
 const production = process.argv.includes("--production");
 const theme = process.argv.includes("--dark") ? "dark" : "light";
 const native = process.argv.includes("--webview2");
+
+async function assertDiscardCard(page, pointer) {
+  const selector = '.schedule-drag-ghost[data-drop-action="discard"]';
+  await page.waitForFunction((target) => {
+    const card = document.querySelector(target);
+    return card && Number(getComputedStyle(card).getPropertyValue("--schedule-discard-progress")) > 0.98;
+  }, selector);
+  const appearance = await page.locator(selector).evaluate((card, point) => {
+    const label = card.querySelector(".schedule-drag-discard");
+    const title = card.querySelector(".schedule-drag-title");
+    const hint = label.getBoundingClientRect();
+    const bounds = card.getBoundingClientRect();
+    const distance = Math.hypot(
+      Math.max(hint.left - point.x, point.x - hint.right, 0),
+      Math.max(hint.top - point.y, point.y - hint.bottom, 0),
+    );
+    return {
+      complete:
+        bounds.left >= 0 && bounds.right <= innerWidth &&
+        bounds.top >= 0 && bounds.bottom <= innerHeight &&
+        title.getClientRects().length > 0 &&
+        hint.left >= bounds.left && hint.right <= bounds.right,
+      rounded: parseFloat(getComputedStyle(card).borderTopLeftRadius) >= 12,
+      padded: parseFloat(getComputedStyle(title.parentElement).paddingTop) >= 14,
+      separated: distance >= 12 && hint.top >= title.getBoundingClientRect().bottom + 3,
+    };
+  }, pointer);
+  assert.deepEqual(appearance, {
+    complete: true,
+    rounded: true,
+    padded: true,
+    separated: true,
+  }, "拖回任务库时完整显示有留白的卡片和避开指针的移除提示");
+}
+
 const version = JSON.parse(
   fs.readFileSync(path.join(root, "package.json")),
 ).version;
@@ -77,6 +112,7 @@ const task = {
 };
 const bootstrap = {
   configPath: "E:\\Pudding\\user\\config.json",
+  onboarding: { aiSetupCompleted: true },
   models: [
     {
       id: "demo",
@@ -398,7 +434,9 @@ try {
     .click();
   await page.getByRole("heading", { name: "定时任务", exact: true }).waitFor();
   await page.locator(".app-account").click();
-  const themeControl = page.getByRole("switch", { name: "主题", exact: true });
+  const themeControl = page
+    .locator(".app-account-menu")
+    .getByRole("menuitemcheckbox", { name: "主题", exact: true });
   await themeControl.waitFor();
   await page.waitForTimeout(180);
   const themeBox = await themeControl.boundingBox();
@@ -590,7 +628,7 @@ try {
     exact: true,
   });
   await dialog
-    .getByRole("button", { name: "添加 每日委托", exact: true })
+    .getByRole("group", { name: "每日委托", exact: true })
     .waitFor();
   await page.waitForFunction(() =>
     document.activeElement?.classList.contains("schedule-dialog"),
@@ -695,7 +733,7 @@ try {
     const rows = await queue.locator(".schedule-queue-row").all();
     const last = rows.length ? await rows.at(-1).boundingBox() : null;
     await drag(
-      dialog.getByRole("button", { name: `添加 ${title}`, exact: true }),
+      dialog.getByRole("group", { name: title, exact: true }),
       {
         x: box.x + box.width / 2,
         y: last
@@ -737,25 +775,15 @@ try {
       source.y + source.height / 2,
     );
     await page.mouse.down();
-    await page.mouse.move(region.x + region.width / 2, region.y + 20, {
-      steps: 10,
-    });
+    const pointer = { x: region.x + region.width - 10, y: region.y + 20 };
+    await page.mouse.move(pointer.x, pointer.y, { steps: 10 });
     await page.waitForFunction(
       () =>
         document
           .querySelector(".schedule-library")
           ?.getAttribute("data-drop-action") === "discard",
     );
-    assert.equal(
-      await page
-        .locator(".schedule-drag-ghost .schedule-drag-discard")
-        .evaluate((node) => {
-          const rect = node.getBoundingClientRect();
-          return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth;
-        }),
-      true,
-      "拖回移除提示应完整显示在窗口内",
-    );
+    await assertDiscardCard(page, pointer);
     assert.deepEqual(
       await entryIds(),
       expectedIds,
@@ -810,7 +838,7 @@ try {
   assert.equal(await dialog.locator(".schedule-library-row").count(), 2);
   await dialog.getByRole("button", { name: "快捷任务", exact: true }).click();
   await dialog
-    .getByRole("button", { name: "添加 每日委托", exact: true })
+    .getByRole("group", { name: "每日委托", exact: true })
     .waitFor();
   assert.equal(await dialog.locator(".schedule-library-row").count(), 18);
   const restoreFirst = await queue
@@ -818,7 +846,7 @@ try {
     .first()
     .boundingBox();
   await drag(
-    dialog.getByRole("button", { name: "添加 每日委托", exact: true }),
+    dialog.getByRole("group", { name: "每日委托", exact: true }),
     { x: restoreFirst.x + 60, y: restoreFirst.y + 2 },
   );
   assert.deepEqual(await names(), ["每日委托", "领取奖励", "每日委托"]);
@@ -826,7 +854,7 @@ try {
   report.dragBackDiscardsOnlyEntry = true;
   await dialog.getByRole("button", { name: "默认", exact: true }).click();
   await dialog
-    .getByRole("button", { name: "添加 关闭游戏", exact: true })
+    .getByRole("group", { name: "关闭游戏", exact: true })
     .waitFor();
   await append("关闭游戏");
   await dialog
@@ -854,7 +882,7 @@ try {
   }
   await dialog.getByRole("button", { name: "快捷任务", exact: true }).click();
   await dialog
-    .getByRole("button", { name: "添加 每日委托", exact: true })
+    .getByRole("group", { name: "每日委托", exact: true })
     .waitFor();
   report.defaultActionsDragAndRepeat = true;
   const first = await queue
@@ -935,7 +963,7 @@ try {
     .press("ArrowDown");
   assert.deepEqual(await names(), ["每日委托", "领取奖励", "每日委托"]);
   const from = await dialog
-    .getByRole("button", { name: "添加 领取奖励", exact: true })
+    .getByRole("group", { name: "领取奖励", exact: true })
     .boundingBox();
   await page.mouse.move(from.x + 60, from.y + 20);
   await page.mouse.down();
@@ -1121,23 +1149,17 @@ try {
       mobileSourceBox.y + mobileSourceBox.height / 2,
     );
     await page.mouse.down();
-    await page.mouse.move(
-      mobileReturnBox.x + mobileReturnBox.width / 2,
-      mobileReturnBox.y + mobileReturnBox.height / 2,
-      { steps: 10 },
-    );
+    const pointer = {
+      x: mobileReturnBox.x + mobileReturnBox.width / 2,
+      y: mobileReturnBox.y + mobileReturnBox.height / 2,
+    };
+    await page.mouse.move(pointer.x, pointer.y, { steps: 10 });
     await page.waitForFunction(
       () =>
         document.querySelector('.schedule-mobile-tabs [data-tab-id="library"]')
           ?.dataset.dropAction === "discard",
     );
-    const hintVisible = await page
-      .locator(".schedule-drag-ghost .schedule-drag-discard")
-      .evaluate((node) => {
-        const rect = node.getBoundingClientRect();
-        return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth;
-      });
-    assert.equal(hintVisible, true, "窄窗移除提示不能被屏幕边界裁掉");
+    await assertDiscardCard(page, pointer);
     await page.screenshot({
       path: path.join(
         scratch,
@@ -1351,10 +1373,10 @@ try {
   const beforeEnable = toggles();
   await row.click({ position: { x: 8, y: 30 } });
   await page.getByRole("alert").filter({ hasText: "执行时间已过" }).waitFor();
+  const expiredToast = page.locator(".toast").filter({ hasText: "执行时间已过" });
   await page.waitForTimeout(260);
   assert.equal(
-    await page
-      .getByRole("alert")
+    await expiredToast
       .evaluate((node) => getComputedStyle(node).opacity),
     "1",
   );
@@ -1363,12 +1385,11 @@ try {
   await page.screenshot({
     path: path.join(scratch, `schedule-message-${theme}.png`),
   });
-  await page.getByRole("alert").waitFor({ state: "hidden", timeout: 5000 });
+  await expiredToast.waitFor({ state: "hidden", timeout: 9000 });
   assert.ok(Math.abs((await row.boundingBox()).y - beforeMessage.y) < 1);
   report.actionMessageAutoDismiss = true;
   await row.click({ position: { x: 8, y: 30 } });
-  await page
-    .getByRole("alert")
+  await expiredToast
     .getByRole("button", { name: "修改时间", exact: true })
     .click();
   const expiredEditor = page.getByRole("dialog", {
@@ -1487,10 +1508,20 @@ try {
   for (const width of [1456, 1000, 360]) {
     await page.setViewportSize({ width, height: 876 });
     await page.waitForTimeout(220);
+    const timing = edit.locator('.schedule-primary-timing[data-mode="daily"]');
+    const bodyBox = await timing.boundingBox();
     const dateBox = await startInput.locator("..").boundingBox();
     const clockBox = await edit.locator(".schedule-time-field").boundingBox();
-    assert.ok(Math.abs(dateBox.width - clockBox.width) < 1);
-    if (width > 380) assert.ok(Math.abs(dateBox.y - clockBox.y) < 1);
+    const intervalBox = await edit.locator(".schedule-day-interval").boundingBox();
+    const gap = await timing.evaluate((node) => parseFloat(getComputedStyle(node).columnGap));
+    const column = (bodyBox.width - gap) / 2;
+    assert.ok(Math.abs(dateBox.width - bodyBox.width) < 1, "开始日期独占一行");
+    assert.ok(dateBox.y + dateBox.height < clockBox.y);
+    assert.ok(Math.abs(intervalBox.x - bodyBox.x) < 1);
+    assert.ok(Math.abs(clockBox.x - bodyBox.x - column - gap) < 1);
+    assert.ok(Math.abs(clockBox.width - column) < 1, "时刻在等分后的第二列");
+    const middle = ({ y, height }) => y + height / 2;
+    assert.ok(Math.abs(middle(intervalBox) - middle(clockBox)) < 1);
     await page.screenshot({
       path: path.join(scratch, `daily-interval-${theme}-${width}.png`),
     });
@@ -1517,11 +1548,13 @@ try {
     .waitFor({ state: "hidden" });
   await startInput.waitFor({ state: "hidden" });
   await page.waitForTimeout(220);
-  const timingBox = await edit
-    .locator(".schedule-primary-timing")
-    .boundingBox();
+  const dailyTiming = edit.locator('.schedule-primary-timing[data-mode="daily"]');
+  const timingBox = await dailyTiming.boundingBox();
+  const dailyGap = await dailyTiming.evaluate((node) => parseFloat(getComputedStyle(node).columnGap));
+  const dailyColumn = (timingBox.width - dailyGap) / 2;
   const dailyClock = await edit.locator(".schedule-time-field").boundingBox();
-  assert.ok(Math.abs(timingBox.x - dailyClock.x) < 1);
+  assert.ok(Math.abs(dailyClock.x - timingBox.x - dailyColumn - dailyGap) < 1);
+  assert.ok(Math.abs(dailyClock.width - dailyColumn) < 1);
   report.dayIntervalSaveReopenAndAnimation = true;
   await edit.getByRole("button", { name: "取消", exact: true }).click();
   const intervalDiscard = page.getByRole("dialog", {
@@ -1644,7 +1677,7 @@ try {
     .getByRole("dialog", { name: /运行记录/ })
     .waitFor({ state: "hidden" });
   await page
-    .getByRole("alert")
+    .locator('.toast[data-visible="true"]')
     .getByRole("button", { name: "重新读取", exact: true })
     .click();
   await page
@@ -1829,6 +1862,10 @@ try {
     name: "快捷任务",
     exact: true,
   });
+  const detailsMenu = page.getByRole("menu", {
+    name: "每日委托 的更多操作",
+    exact: true,
+  });
   await details
     .getByRole("button", { name: "每日委托 的更多操作", exact: true })
     .click();
@@ -1836,10 +1873,11 @@ try {
     (call) => call.method === "scheduler.create",
   ).length;
   rejectPreview = true;
-  await details
+  await detailsMenu
     .getByRole("menuitem", { name: "安排时间", exact: true })
     .click();
   await page
+    .getByRole("alert")
     .getByText("「每日委托」暂不支持定时执行", { exact: true })
     .waitFor();
   assert.equal(await dialog.count(), 0);
@@ -1852,11 +1890,14 @@ try {
     .locator(".app-nav")
     .getByRole("button", { name: "快捷任务", exact: true })
     .click();
-  await page.getByRole("button", { name: "每日委托", exact: true }).click();
+  await page
+    .locator(".tasks-page")
+    .getByRole("button", { name: "每日委托", exact: true })
+    .click();
   await details
     .getByRole("button", { name: "每日委托 的更多操作", exact: true })
     .click();
-  await details
+  await detailsMenu
     .getByRole("menuitem", { name: "安排时间", exact: true })
     .click();
   await dialog.waitFor();
@@ -1885,7 +1926,7 @@ try {
   ];
   await page.getByRole("button", { name: "新建定时任务", exact: true }).click();
   await dialog
-    .getByRole("button", { name: "添加 跑千星脚本", exact: true })
+    .getByRole("group", { name: "跑千星脚本", exact: true })
     .waitFor();
   for (const width of [1456, 1000, 360]) {
     await page.setViewportSize({ width, height: width === 1456 ? 876 : 760 });
@@ -1974,7 +2015,12 @@ try {
     await calendar.getByRole("button", { name: "上个月", exact: true }).click();
     const date = new Date(Date.now() + 86400000 * 2);
     const chosen = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-    await calendar.getByRole("button", { name: chosen, exact: true }).click();
+    await calendar
+      .getByRole("button", {
+        name: `${date.getDate()} 日，${date.getFullYear()} 年 ${date.getMonth() + 1} 月`,
+        exact: true,
+      })
+      .click();
     assert.equal(
       await dialog.getByLabel("执行日期", { exact: true }).inputValue(),
       chosen,
@@ -2069,7 +2115,7 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForTimeout(220);
   const movingSource = await dialog
-    .getByRole("button", { name: "添加 跑千星脚本", exact: true })
+    .getByRole("group", { name: "跑千星脚本", exact: true })
     .boundingBox();
   await page.mouse.move(movingSource.x + 60, movingSource.y + 20);
   await page.mouse.down();

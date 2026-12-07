@@ -1,3 +1,7 @@
-// 程序图标。编号 1 同时被窗口（WM_SETICON）与托盘
-// （tray_icon::Icon::from_resource）按序号取用，改这里要一并改 src/main.rs。
+// 窗口、快捷方式和托盘使用各自的尺寸资源。
 1 ICON "pudding.ico"
+2 ICON "pudding-tray.ico"
+
+#define PUDDING_FILE_DESCRIPTION "Pudding"
+#define PUDDING_ORIGINAL_FILENAME "pudding.exe"
+#include "pudding-version.rc"

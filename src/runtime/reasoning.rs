@@ -15,7 +15,7 @@ impl Supervisor {
         }
         Some(ToolDefinition {
             name: "reasoning.set".into(), label: "调整本轮思考深度".into(),
-            description: "在当前模型与同一任务内调整后续请求的思考深度，保留上下文及已查结果。变更档位时本批其它动作暂不执行，下一轮用实际生效档位重新决定和提交；本次已生成的答案不会自动获得新档位的推理。按推理难度和延迟需要选择，缺资料仍应读取，不因某个关键词固定切换。不修改全局配置或权限。".into(),
+            description: "在同一模型和任务内调整后续请求的思考深度，保留上下文及已查结果。确定性检索、读取已定位材料和整理已知结论时选允许档位中较低开销的档位；复杂推导或难点核对再提高，不把每次工具往返都当作需要最高深度的分析。变更时本批其它动作暂不执行，下一轮按实际档位重新提交，本次已生成的答案不会自动获得新档位的推理。缺资料仍应读取，不能按关键词机械切换。不修改模型、全局配置或权限。".into(),
             input_schema: json!({"type":"object","properties":{"effort":{"type":"string","enum":efforts},"reason":{"type":"string","minLength":1}},"required":["effort","reason"],"additionalProperties":false}),
             output_schema: None, source: "core:runtime".into(), provider_version: Some(env!("CARGO_PKG_VERSION").into()),
             execution: ToolExecution { effect: ToolEffect::InternalState, deferred: false, always_load: true, model_usage: crate::extension::ModelUsage::None, ..ToolExecution::default() },

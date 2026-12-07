@@ -65,7 +65,6 @@ export function SidebarAccount({
           ref={trigger}
           type="button"
           className="app-account"
-          aria-label={t.account.localUser}
           aria-haspopup="menu"
           aria-expanded={open}
           aria-controls="app-account-menu"
@@ -100,10 +99,22 @@ export function SidebarAccount({
           aria-hidden={!open}
           role="menu"
           aria-label={t.account.menu}
+          onKeyDown={(event) => {
+            const { key, currentTarget } = event;
+            if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(key)) return;
+            const items = Array.from(currentTarget.querySelectorAll<HTMLButtonElement>(
+              '[role="menuitem"], [role="menuitemcheckbox"]',
+            ));
+            const current = items.findIndex((item) => item === document.activeElement);
+            const next = key === "Home" ? 0 : key === "End" ? items.length - 1 :
+              (current + (key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+            event.preventDefault();
+            items[next]?.focus({ preventScroll: true });
+          }}
         >
           <div className="app-account-menu-prefs">
             <SettingRow label={t.settings.theme} compact>
-              <ThemeSwitch theme={theme} onChange={writeTheme} />
+              <ThemeSwitch theme={theme} onChange={writeTheme} role="menuitemcheckbox" />
             </SettingRow>
           </div>
           <div className="app-account-menu-links">

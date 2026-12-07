@@ -15,6 +15,20 @@ export interface ModelInfo {
   apiKey?: string | null;
 }
 
+export interface ModelInput {
+  id: string;
+  name: string;
+  protocol: string;
+  model: string;
+  baseUrl: string;
+  apiKey: string;
+  timeoutMs?: number;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  auth?: string;
+  promptCache?: boolean;
+}
+
 export interface SkillInfo {
   name: string;
   displayName?: string | null;
@@ -53,7 +67,10 @@ export interface SoftwareSource {
   installed: boolean;
   current: boolean;
   updateAvailable?: boolean;
-  download?: { state: "downloading" | "completed" | "cancelled" | "failed"; received: number } | null;
+  download?: {
+    state: "downloading" | "completed" | "cancelled" | "failed";
+    received: number;
+  } | null;
 }
 export interface SoftwareSupportStatus {
   configured: boolean;

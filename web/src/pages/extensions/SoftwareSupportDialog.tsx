@@ -1,5 +1,6 @@
+import { useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
 import { useEffect, useRef, useState } from "react";
-import { Button, Dialog } from "@pudding/ui";
+import { Button, Dialog, MotionSwitch } from "@pudding/ui";
 import { Switch } from "@pudding/ui/controls/Switch";
 import { api } from "../../ipc/api";
 import type {
@@ -31,11 +32,13 @@ function megabytes(bytes: number) {
 
 export function SoftwareSupportDialog({
   app,
+  open = true,
   enabled,
   onClose,
   onRefresh,
 }: {
   app: SoftwareId;
+  open?: boolean;
   enabled: boolean;
   onClose(): void;
   onRefresh(): Promise<void>;
@@ -51,7 +54,9 @@ export function SoftwareSupportDialog({
   const returnToHistoryLink = useRef(false);
   const historyLink = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const message = useMessage();
+  useErrorMessage(open ? loadError : undefined);
   const current = status?.packages.find((item) => item.current);
   const downloading =
     status?.packages.some((item) => item.download?.state === "downloading") ??
@@ -68,11 +73,14 @@ export function SoftwareSupportDialog({
   }, [view]);
 
   useEffect(() => {
+    if (!open) return;
+    setView("detail");
     let active = true;
     api
       .softwareSupport(app)
       .then((value) => {
         if (!active) return;
+        setLoadError("");
         setStatus(value);
         if (value.configured) {
           return api.softwareSupport(app, true).then((refreshed) => {
@@ -88,23 +96,26 @@ export function SoftwareSupportDialog({
         }
       })
       .catch((reason) => {
-        if (active) setError(readError(reason));
+        if (active) setLoadError(readError(reason));
       });
     return () => {
       active = false;
     };
-  }, [app]);
+  }, [app, open]);
 
   useEffect(() => {
-    if (!downloading) return;
+    if (!open || !downloading) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
       try {
         const value = await api.softwareSupport(app);
-        if (active) setStatus(value);
+        if (active) {
+          setLoadError("");
+          setStatus(value);
+        }
       } catch (reason) {
-        if (active) setError(readError(reason));
+        if (active) setLoadError(readError(reason));
       } finally {
         if (active) timer = setTimeout(tick, 950);
       }
@@ -114,18 +125,18 @@ export function SoftwareSupportDialog({
       active = false;
       clearTimeout(timer);
     };
-  }, [app, downloading]);
+  }, [app, downloading, open]);
 
   async function act(action: () => Promise<unknown>, next?: typeof view) {
     if (busy) return;
     setBusy(true);
-    setError("");
+    message.dismiss();
     try {
       await action();
       setStatus(await api.softwareSupport(app));
       if (next) setView(next);
     } catch (reason) {
-      setError(readError(reason));
+      message.error(readError(reason));
     } finally {
       setBusy(false);
     }
@@ -151,7 +162,7 @@ export function SoftwareSupportDialog({
         onClick={() => {
           setSelected(item);
           setFromHistory(history);
-          setError("");
+          message.dismiss();
           setView("confirm");
         }}
       >
@@ -180,15 +191,10 @@ export function SoftwareSupportDialog({
   }
 
   const back = () => {
-    setError("");
+    message.dismiss();
     if (view === "history") returnToHistoryLink.current = true;
     setView(view === "confirm" && fromHistory ? "history" : "detail");
   };
-  const alert = error ? (
-    <p className="software-alert" role="alert">
-      {error}
-    </p>
-  ) : null;
   const connection = status?.connected ? "已连接" : "未连接";
   const connect = () =>
     act(async () => {
@@ -197,7 +203,7 @@ export function SoftwareSupportDialog({
     }, "detail");
   const openSettings = () => {
     setPreferences(status?.preferences);
-    setError("");
+    message.dismiss();
     setView("settings");
   };
   const identification = current
@@ -206,18 +212,9 @@ export function SoftwareSupportDialog({
       ? `当前版本 ${status.hostVersion} 暂无匹配的分析资料。`
       : "尚未识别本机软件版本。";
 
-  return (
-    <>
-      <Dialog
-        open={view === "detail"}
-        compact
-        className="extensions-dialog software-dialog"
-        title={product.name}
-        titleIcon={icon}
-        description={product.description}
-        onClose={onClose}
-      >
-        {alert}
+  const content = {
+    detail: (
+      <>
         <section className="software-row" aria-labelledby={`${app}-connection`}>
           <div>
             <h3 id={`${app}-connection`}>软件连接</h3>
@@ -253,7 +250,7 @@ export function SoftwareSupportDialog({
                   ? status.configured
                     ? identification
                     : "分析资料分发尚未配置。"
-                  : error
+                  : loadError
                     ? "暂时无法读取分析资料。"
                     : "正在读取分析资料…"}
               </p>
@@ -264,7 +261,7 @@ export function SoftwareSupportDialog({
                   type="button"
                   aria-haspopup="dialog"
                   onClick={() => {
-                    setError("");
+                    message.dismiss();
                     setView("history");
                   }}
                 >
@@ -276,36 +273,10 @@ export function SoftwareSupportDialog({
           </div>
           {current && progress(current)}
         </section>
-      </Dialog>
-      <Dialog
-        open={view === "settings"}
-        compact
-        className="extensions-dialog software-dialog"
-        title={`${product.name} 连接设置`}
-        onClose={back}
-        footer={
-          <>
-            <Button type="button" onClick={back}>
-              返回
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              disabled={busy || !preferences}
-              onClick={() =>
-                preferences &&
-                void act(
-                  () => api.saveSoftwarePreferences(app, preferences),
-                  "detail",
-                )
-              }
-            >
-              保存
-            </Button>
-          </>
-        }
-      >
-        {alert}
+      </>
+    ),
+    settings: (
+      <>
         {preferences &&
           (
             [
@@ -377,7 +348,7 @@ export function SoftwareSupportDialog({
               <Button
                 disabled={busy}
                 onClick={() => {
-                  setError("");
+                  message.dismiss();
                   setView("update");
                 }}
               >
@@ -386,31 +357,10 @@ export function SoftwareSupportDialog({
             </div>
           )
         )}
-      </Dialog>
-      <Dialog
-        open={view === "update"}
-        compact
-        className="extensions-dialog software-dialog"
-        title={`${product.name} 连接更新`}
-        onClose={() => !busy && setView("settings")}
-        footer={
-          <>
-            <Button disabled={busy} onClick={() => setView("settings")}>
-              返回设置
-            </Button>
-            <Button
-              variant="primary"
-              disabled={busy || !status?.connectionUpdate}
-              onClick={() =>
-                void act(() => api.updateSoftwareConnection(app), "settings")
-              }
-            >
-              {busy ? "正在下载…" : "下载更新"}
-            </Button>
-          </>
-        }
-      >
-        {alert}
+      </>
+    ),
+    update: (
+      <>
         <p>更新将在重新启动 Pudding 后生效。</p>
         {status?.connectionUpdate && (
           <dl className="software-download-summary">
@@ -420,16 +370,10 @@ export function SoftwareSupportDialog({
             <dd>{megabytes(status.connectionUpdate.bytes)}</dd>
           </dl>
         )}
-      </Dialog>
-      <Dialog
-        open={view === "history"}
-        compact
-        className="extensions-dialog software-dialog"
-        title={`${product.name} 历史版本`}
-        onClose={back}
-        footer={<Button onClick={back}>返回软件详情</Button>}
-      >
-        {alert}
+      </>
+    ),
+    history: (
+      <>
         <table className="software-releases" aria-label="历史版本">
           <thead>
             <tr>
@@ -458,33 +402,10 @@ export function SoftwareSupportDialog({
             ))}
           </tbody>
         </table>
-      </Dialog>
-      <Dialog
-        open={view === "confirm"}
-        compact
-        className="extensions-dialog software-dialog"
-        title="下载分析资料"
-        onClose={back}
-        footer={
-          <>
-            <Button onClick={back}>返回</Button>
-            <Button
-              variant="primary"
-              disabled={busy || !selected}
-              onClick={() =>
-                selected &&
-                void act(
-                  () => api.downloadSoftwareSource(app, selected.id),
-                  fromHistory ? "history" : "detail",
-                )
-              }
-            >
-              下载
-            </Button>
-          </>
-        }
-      >
-        {alert}
+      </>
+    ),
+    confirm: (
+      <>
         <p>AI 可以结合源码和日志排查报错，读取源码可能增加模型费用。</p>
         {selected && (
           <dl className="software-download-summary">
@@ -496,7 +417,67 @@ export function SoftwareSupportDialog({
             <dd>{megabytes(selected.bytes)}</dd>
           </dl>
         )}
-      </Dialog>
-    </>
+      </>
+    ),
+  };
+  const footer = {
+    detail: null,
+    settings: (
+      <>
+        <Button type="button" onClick={back}>返回</Button>
+        <Button type="button" variant="primary" disabled={busy || !preferences}
+          onClick={() => preferences && void act(() => api.saveSoftwarePreferences(app, preferences), "detail")}>
+          保存
+        </Button>
+      </>
+    ),
+    update: (
+      <>
+        <Button disabled={busy} onClick={() => setView("settings")}>返回设置</Button>
+        <Button variant="primary" disabled={busy || !status?.connectionUpdate}
+          onClick={() => void act(() => api.updateSoftwareConnection(app), "settings")}>
+          {busy ? "正在下载…" : "下载更新"}
+        </Button>
+      </>
+    ),
+    history: <Button onClick={back}>返回软件详情</Button>,
+    confirm: (
+      <>
+        <Button onClick={back}>返回</Button>
+        <Button variant="primary" disabled={busy || !selected}
+          onClick={() => selected && void act(() => api.downloadSoftwareSource(app, selected.id), fromHistory ? "history" : "detail")}>
+          下载
+        </Button>
+      </>
+    ),
+  };
+  const title = {
+    detail: product.name,
+    settings: product.name + " 连接设置",
+    update: product.name + " 连接更新",
+    history: product.name + " 历史版本",
+    confirm: "下载分析资料",
+  };
+  const close = () => {
+    if (busy) return;
+    if (view === "detail") onClose();
+    else if (view === "update") setView("settings");
+    else back();
+  };
+  return (
+    <Dialog
+      open={open}
+      compact
+      className="extensions-dialog software-dialog"
+      title={title[view]}
+      {...(view === "detail" ? { titleIcon: icon, description: product.description } : {})}
+      dismissible={!busy}
+      onClose={close}
+      footer={footer[view]}
+    >
+      <MotionSwitch viewKey={view} kind="panel" className="software-view">
+        {content[view]}
+      </MotionSwitch>
+    </Dialog>
   );
 }

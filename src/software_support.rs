@@ -1,4 +1,7 @@
-use crate::{Error, Result};
+use crate::{
+    Error, Result,
+    extension::plugins::{MANIFEST_PATH, PluginManifest, read_manifest},
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -228,9 +231,9 @@ impl Support {
         })).collect();
         let update = self.connection_update(app, connection, host)?;
         let pending = self.connection_path(app).is_some_and(|path| {
-            fs::read(path.join(".pudding-plugin/plugin.json"))
+            read_manifest::<Value>(&path)
                 .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .flatten()
                 .is_some_and(|manifest| manifest["version"] != connection)
         });
         Ok(
@@ -297,9 +300,7 @@ impl Support {
                         .is_ok_and(|rule| rule.matches(&pudding))
             })?;
         let path = self.root.join("connections").join(digest).join("tree");
-        let manifest: Value =
-            serde_json::from_reader(File::open(path.join(".pudding-plugin/plugin.json")).ok()?)
-                .ok()?;
+        let manifest: Value = read_manifest(&path).ok()??;
         (manifest["id"] == app && manifest["version"] == release.connection_version).then_some(path)
     }
 
@@ -316,12 +317,11 @@ impl Support {
             .ok_or_else(|| Error::Tool("当前软件没有可用的连接组件更新。".into()))?;
         let digest = &release.artifact.sha256;
         let destination = self.root.join("connections").join(digest);
-        let manifest_path = Path::new(".pudding-plugin/plugin.json");
         let validate = |tree: &Path| -> Result<()> {
-            let manifest: crate::extension::plugins::PluginManifest =
-                serde_json::from_reader(File::open(tree.join(manifest_path))?)?;
-            if manifest.schema_version != 1
-                || manifest.id != app
+            let manifest: PluginManifest = read_manifest(tree)?
+                .ok_or_else(|| Error::Tool(format!("连接组件缺少 {MANIFEST_PATH}")))?;
+            let entry = manifest.unified_entry()?;
+            if manifest.id != app
                 || manifest.version != release.connection_version
                 || !manifest.adapters.is_empty()
                 || manifest
@@ -334,6 +334,9 @@ impl Support {
                     .any(|tool| tool.execution.validate().is_err())
             {
                 return Err(Error::Tool("连接组件的版本或软件标识不匹配。".into()));
+            }
+            if let Some(entry) = entry {
+                entry.packaged_file(tree)?;
             }
             if !manifest
                 .skills

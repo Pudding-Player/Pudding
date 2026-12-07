@@ -90,8 +90,7 @@ impl Scheduler {
             .ok_or_else(|| Error::Conflict(format!("{}接口尚未启用", action.title())))?;
         if crate::extension::providers::provider_of_tool(&tool.name, &tool.source).as_deref()
             != Some(&provider)
-            || (provider == "bgi"
-                && !matches!(tool.source.as_str(), "core:bgi" | "plugin:bgi:mcp:bridge"))
+            || (provider == "bgi" && !crate::extension::providers::is_bgi_source(&tool.source))
         {
             return Err(Error::Config("关闭接口不属于前一个任务的软件".into()));
         }

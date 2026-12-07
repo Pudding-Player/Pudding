@@ -32,7 +32,7 @@ export function installPuddingFixture({ theme, version, state, frameless = false
   }).flat() : null;
   const shortcut = {
     id: "shortcut-fixture", name: "采集路线", description: sampleTitle,
-    state: "readyUnverified", runnable: true, pinned: false, zeroToken: true,
+    state: "readyUnverified", runnable: true, actionLabel: "运行", pinned: false, zeroToken: true,
     sourceDeleted: false, publishedRevision: 1,
     shortcut: { applicationName: "BetterGI", targetName: "采集路线组", prepare: [], action: { tool: "demo.run", arguments: {} } },
   };
@@ -71,10 +71,11 @@ export function installPuddingFixture({ theme, version, state, frameless = false
     connected: bridge.connected, configured: true, packages: [],
     preferences: { autoConnect: false, launch: false, reconnect: true, closeLaunched: false },
   };
+  let memory = { enabled: true, revision: 1 };
   const reads = {
     bootstrap, "bridge.status": bridge, "bridge.catalog": { total: 0, items: [] },
     "bridge.recoveryList": { records: [], runningTargets: [] },
-    "memory.state": { enabled: true, revision: 1 }, "memory.list": { entries: [] },
+    "memory.list": { entries: [] },
     "task.list": [], "events.read": { events: [] }, "model.list": { models: [] },
     "release.state": release, "release.check": release,
     "scheduler.list": { items: empty ? [] : [schedule] },
@@ -102,7 +103,12 @@ export function installPuddingFixture({ theme, version, state, frameless = false
       window.setTimeout(() => {
         const failure = failures[request.method];
         let result = reads[request.method] ?? {};
-        if (request.method === "conversation.get") {
+        if (request.method === "memory.state") {
+          result = memory;
+        } else if (request.method === "memory.setEnabled") {
+          memory = { enabled: request.params.enabled, revision: memory.revision + 1 };
+          result = memory;
+        } else if (request.method === "conversation.get") {
           result = {
             conversation: bootstrap.conversations.find((item) => item.id === request.params.id),
             messages: (request.params.id === "other" && history) ||

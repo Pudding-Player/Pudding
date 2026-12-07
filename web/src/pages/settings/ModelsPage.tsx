@@ -1,9 +1,10 @@
+import { EyeIcon, EyeOffIcon } from "@pudding/ui/icons";
 import { FormField } from "@pudding/ui";
 import { Button, Badge, Guide, type GuideStep } from "@pudding/ui";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../ipc/api";
 import { readError } from "../../session";
-import { Toast } from "@pudding/ui/overlay/Toast";
+import { useMessage } from "@pudding/ui/overlay/Message";
 import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
 import { PlusIcon, TrashIcon } from "@pudding/ui/icons";
 import { Select } from "@pudding/ui/controls/Select";
@@ -163,8 +164,7 @@ export function ModelsPage({
   const [showKey, setShowKey] = useState(false);
   const [busy, setBusy] = useState(false);
   const [listing, setListing] = useState(false);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const message = useMessage();
   const [askingDelete, setAskingDelete] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   // 教程只借用表单展示示例，结束后原样恢复用户尚未保存的编辑内容。
@@ -200,8 +200,7 @@ export function ModelsPage({
     setContextWindows({});
     setAdvanced(false);
     setShowKey(false);
-    setError("");
-    setNotice("");
+    message.dismiss();
   };
   const choose = (id: string) => {
     drafts.current.set(selectedId, form);
@@ -281,8 +280,7 @@ export function ModelsPage({
   const fetchModels = async () => {
     if (guideOpen) return;
     setListing(true);
-    setError("");
-    setNotice("");
+    message.dismiss();
     try {
       const matched =
         preset != null &&
@@ -300,7 +298,7 @@ export function ModelsPage({
       const reported = result.contextWindows ?? {};
       setContextWindows(reported);
       if (!models.length) {
-        setNotice(t.models.noModels);
+        message.info(t.models.noModels);
         return;
       }
       updateForm((draft) => {
@@ -318,9 +316,9 @@ export function ModelsPage({
             : {}),
         };
       });
-      setNotice(t.models.fetched(models.length));
+      message.success(t.models.fetched(models.length));
     } catch (reason) {
-      setError(readError(reason));
+      message.error(readError(reason));
     } finally {
       setListing(false);
     }
@@ -333,12 +331,11 @@ export function ModelsPage({
       !form.baseUrl.trim() ||
       !form.model.trim()
     ) {
-      setError(t.models.required);
+      message.error(t.models.required);
       return false;
     }
     setBusy(true);
-    setError("");
-    setNotice("");
+    message.dismiss();
     try {
       const { contextWindowManual: _manual, ...modelInput } = form;
       await api.saveModel(modelInput);
@@ -348,10 +345,10 @@ export function ModelsPage({
       const saved = { ...form, contextWindowManual: true };
       drafts.current.set(form.id, saved);
       setForm(saved);
-      setNotice(t.models.saved);
+      message.success(t.models.saved);
       return true;
     } catch (reason) {
-      setError(readError(reason));
+      message.error(readError(reason));
       return false;
     } finally {
       setBusy(false);
@@ -364,7 +361,7 @@ export function ModelsPage({
       await reload();
       return true;
     } catch (reason) {
-      setError(readError(reason));
+      message.error(readError(reason));
       return false;
     } finally {
       setBusy(false);
@@ -500,12 +497,6 @@ export function ModelsPage({
                   <Badge active>{t.models.defaultModel}</Badge>
                 )}
               </header>
-              {error && (
-                <Toast message={error} onDismiss={() => setError("")} />
-              )}
-              {notice && (
-                <Toast message={notice} onDismiss={() => setNotice("")} />
-              )}
               <section className="form-section">
                 <div className="model-guide-fields" data-ai-guide="provider">
                   <FormField label={<>{t.models.provider}</>}>
@@ -599,35 +590,7 @@ export function ModelsPage({
                         aria-pressed={showKey}
                         onClick={() => setShowKey((shown) => !shown)}
                       >
-                        {showKey ? (
-                          <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path
-                              d="M12 5C5.5 5 1.7 11.2 1.6 11.5a1 1 0 0 0 0 .9C1.7 12.8 5.5 19 12 19s10.3-6.2 10.4-6.6a1 1 0 0 0 0-.9C22.3 11.2 18.5 5 12 5Zm0 11.5A4.5 4.5 0 1 1 16.5 12 4.5 4.5 0 0 1 12 16.5Z"
-                              fill="currentColor"
-                            />
-                            <circle
-                              cx="12"
-                              cy="12"
-                              r="2.6"
-                              fill="currentColor"
-                            />
-                          </svg>
-                        ) : (
-                          <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path
-                              d="M12 5C5.5 5 1.7 11.2 1.6 11.5a1 1 0 0 0 0 .9l1.8-.9C4.7 9.9 7.8 7 12 7s7.3 2.9 8.6 4.5c-.4.5-1.2 1.5-2.4 2.4l1.3 1.5c1.8-1.4 2.8-3.1 2.9-3.4a1 1 0 0 0 0-.9C22.3 11.2 18.5 5 12 5Z"
-                              fill="currentColor"
-                            />
-                            <path
-                              d="M4.3 3 3 4.3l16.7 16.7 1.3-1.3Z"
-                              fill="currentColor"
-                            />
-                            <path
-                              d="M8.1 9.3A4.4 4.4 0 0 0 12 16.4c1.2 0 2.3-.5 3.1-1.2l-1.4-1.4A2.5 2.5 0 0 1 9.5 10.7Z"
-                              fill="currentColor"
-                            />
-                          </svg>
-                        )}
+                        {showKey ? <EyeOffIcon /> : <EyeIcon />}
                       </button>
                     </div>
                   </FormField>
@@ -766,7 +729,7 @@ export function ModelsPage({
                     void api
                       .useModel(selected.id)
                       .then(reload)
-                      .catch((reason) => setError(readError(reason)))
+                      .catch((reason) => message.error(readError(reason)))
                       .finally(() => setBusy(false));
                   }}
                 >
@@ -812,9 +775,9 @@ export function ModelsPage({
                 ) ?? bootstrap.models.find((model) => model.id !== selected.id);
               resetEditor(next?.id ?? "new", formFor(next));
               setAskingDelete(false);
-              setNotice(t.models.deleted);
+              message.success(t.models.deleted);
             })
-            .catch((reason) => setError(readError(reason)))
+            .catch((reason) => message.error(readError(reason)))
             .finally(() => setBusy(false));
         }}
       >

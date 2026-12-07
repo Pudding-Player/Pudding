@@ -4,7 +4,7 @@ import { Button, Dialog } from "@pudding/ui";
 import { useEffect, useRef, useState } from "react";
 import "./ExtensionsPage.css";
 import { api } from "../../ipc/api";
-import { Toast } from "@pudding/ui/overlay/Toast";
+import { useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
 import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
 import { PluginIcon, PlusIcon } from "@pudding/ui/icons";
 import { readError } from "../../session";
@@ -43,10 +43,11 @@ export function ExtensionsPage({
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState("");
   const [softwareApp, setSoftwareApp] = useState<SoftwareId>();
+  const [softwareOpen, setSoftwareOpen] = useState(false);
   const [install, setInstall] = useState(false);
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const message = useMessage();
   const [pendingRemove, setPendingRemove] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [toggling, setToggling] = useState<Map<string, boolean>>(
@@ -55,13 +56,13 @@ export function ExtensionsPage({
   const pending = useRef(new Set<string>());
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
-    setError("");
+    message.dismiss();
     try {
       await action();
       await reload();
       return true;
     } catch (reason) {
-      setError(readError(reason));
+      message.error(readError(reason));
       return false;
     } finally {
       setBusy(false);
@@ -124,13 +125,13 @@ export function ExtensionsPage({
     if (pending.current.has(key)) return;
     pending.current.add(key);
     setToggling((current) => new Map(current).set(key, enabled));
-    setError("");
+    message.dismiss();
     try {
       if (currentTab === "skills") await api.setSkillEnabled(id, enabled);
       else await api.setPluginEnabled(id, enabled);
       await reload();
     } catch (reason) {
-      setError(readError(reason));
+      message.error(readError(reason));
     } finally {
       pending.current.delete(key);
       setToggling((current) => {
@@ -147,7 +148,7 @@ export function ExtensionsPage({
         .reloadExtensions()
         .then(() => (cancelled ? undefined : reload()))
         .catch((reason) => {
-          if (!cancelled) setError(readError(reason));
+          if (!cancelled) message.error(readError(reason));
         });
     };
     scan();
@@ -160,6 +161,7 @@ export function ExtensionsPage({
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [reload]);
+  useErrorMessage(open && !install ? current?.error : undefined, current?.id);
   return (
     <div className="page-sheet extensions-page">
       <div className="page-title">
@@ -168,7 +170,7 @@ export function ExtensionsPage({
           variant="secondary"
           onClick={() => {
             setInstall(true);
-            setError("");
+            message.dismiss();
             setOpen(true);
           }}
         >
@@ -185,7 +187,7 @@ export function ExtensionsPage({
           onChange={(value) => {
             setTab(value);
             setQuery("");
-            setError("");
+            message.dismiss();
           }}
           items={[
             {
@@ -213,9 +215,6 @@ export function ExtensionsPage({
           onChange={(event) => setQuery(event.target.value)}
         />
       </div>
-      {error && !open && (
-        <Toast message={error} onDismiss={() => setError("")} />
-      )}
       <MotionSwitch viewKey={currentTab} kind="panel">
         {filtered.length ? (
           <ExtensionList>
@@ -236,10 +235,10 @@ export function ExtensionsPage({
                     <PluginIcon />
                   )
                 }
-                error={item.error ? t.extensions.loadFailed : ""}
+                error={item.error}
                 flag={
                   item.enabled && !item.available && item.unavailableReason
-                    ? "当前未生效：" + item.unavailableReason
+                    ? "当前未生效"
                     : ""
                 }
                 enabled={
@@ -249,11 +248,12 @@ export function ExtensionsPage({
                 onOpen={() => {
                   if (currentTab === "plugins" && isSoftware(item.id)) {
                     setSoftwareApp(item.id);
+                    setSoftwareOpen(true);
                     return;
                   }
                   setSelected(item.id);
                   setInstall(false);
-                  setError("");
+                  message.dismiss();
                   setOpen(true);
                 }}
                 onChange={(enabled) => void toggle(item.id, enabled)}
@@ -279,10 +279,11 @@ export function ExtensionsPage({
         <SoftwareSupportDialog
           key={softwareApp}
           app={softwareApp}
+          open={softwareOpen}
           enabled={
             items.find((item) => item.id === softwareApp)?.enabled ?? false
           }
-          onClose={() => setSoftwareApp(undefined)}
+          onClose={() => setSoftwareOpen(false)}
           onRefresh={reload}
         />
       )}
@@ -299,7 +300,6 @@ export function ExtensionsPage({
             : (current?.name ?? "")
         }
       >
-        {error && <Toast message={error} onDismiss={() => setError("")} />}
         {install ? (
           <form
             className="form-section"
@@ -348,7 +348,6 @@ export function ExtensionsPage({
           current && (
             <>
               <p>{current.description}</p>
-              {current.error && <p>{current.error}</p>}
               {currentTab === "skills" ? (
                 <section className="page-block">
                   <h3>{t.extensions.commandsHeading}</h3>

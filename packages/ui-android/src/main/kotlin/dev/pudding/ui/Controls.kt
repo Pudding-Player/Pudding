@@ -3,6 +3,8 @@
 package dev.pudding.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -30,7 +32,7 @@ fun PuddingButton(label: String, onClick: () -> Unit, modifier: Modifier = Modif
         if (loading) { CircularProgressIndicator(Modifier.size(16.dp), color = LocalContentColor.current, strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)) }
         Text(label)
     }
-    val shape = MaterialTheme.shapes.medium
+    val shape = CircleShape
     val size = modifier.heightIn(min = 48.dp)
     when (variant) {
         ButtonVariant.Primary -> Button(onClick, size, enabled && !loading, shape = shape, content = content)
@@ -46,12 +48,13 @@ fun PuddingIconButton(label: String, onClick: () -> Unit, modifier: Modifier = M
 
 @Composable
 fun PuddingTextField(value: String, onValueChange: (String) -> Unit, label: String, modifier: Modifier = Modifier, placeholder: String = "", enabled: Boolean = true, error: String? = null, multiline: Boolean = false, password: Boolean = false) {
-    OutlinedTextField(value, onValueChange, modifier, enabled = enabled, label = { Text(label) }, placeholder = { Text(placeholder) }, isError = error != null, supportingText = error?.let { { Text(it) } }, singleLine = !multiline, minLines = if (multiline) 3 else 1, maxLines = if (multiline) 8 else 1, visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None, shape = MaterialTheme.shapes.medium)
+    PuddingErrorMessage(error)
+    OutlinedTextField(value, onValueChange, modifier, enabled = enabled, label = { Text(label) }, placeholder = { Text(placeholder) }, isError = !error.isNullOrBlank(), singleLine = !multiline, minLines = if (multiline) 3 else 1, maxLines = if (multiline) 8 else 1, visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None, shape = MaterialTheme.shapes.medium)
 }
 
 @Composable
 fun PuddingSearchField(value: String, onValueChange: (String) -> Unit, modifier: Modifier = Modifier, placeholder: String = "搜索", enabled: Boolean = true) {
-    OutlinedTextField(value, onValueChange, modifier, enabled = enabled, singleLine = true, placeholder = { Text(placeholder) }, leadingIcon = { Text("⌕", style = MaterialTheme.typography.titleLarge) }, shape = MaterialTheme.shapes.medium)
+    OutlinedTextField(value, onValueChange, modifier, enabled = enabled, singleLine = true, placeholder = { Text(placeholder) }, leadingIcon = { PuddingGlyph(PuddingSymbol.Search) }, shape = MaterialTheme.shapes.medium)
 }
 
 @Composable
@@ -87,9 +90,16 @@ fun PuddingSelect(value: String, onValueChange: (String) -> Unit, label: String,
 
 @Composable
 fun PuddingTabs(value: String, onValueChange: (String) -> Unit, items: List<SelectOption>, modifier: Modifier = Modifier) {
-    Row(modifier.clip(MaterialTheme.shapes.medium).background(PuddingTheme.colors.subtle).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    val colors = PuddingTheme.colors
+    val motion = tween<Color>(PuddingTheme.design.motionMillis)
+    Row(modifier.clip(CircleShape).background(colors.subtle).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         items.forEach { item ->
-            TextButton({ onValueChange(item.value) }, Modifier.weight(1f), shape = MaterialTheme.shapes.small, colors = ButtonDefaults.textButtonColors(containerColor = if (item.value == value) PuddingTheme.colors.selected else Color.Transparent)) { Text(item.label, maxLines = 1) }
+            val selected = item.value == value
+            val fill by animateColorAsState(if (selected) colors.selected else Color.Transparent, motion, label = "tab-fill")
+            TextButton(
+                { onValueChange(item.value) }, Modifier.weight(1f), shape = CircleShape,
+                colors = ButtonDefaults.textButtonColors(containerColor = fill, contentColor = if (selected) colors.text else colors.secondary),
+            ) { Text(item.label, maxLines = 1) }
         }
     }
 }

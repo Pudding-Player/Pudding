@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 2,
+  "id": "example-weather",
+  "name": "Example Weather Tool",
+  "version": "1.0.0",
+  "description": "演示用 DLL 提供天气查询工具。使用前需在清单中配置天气接口。",
+  "skills": ["./skills"],
+  "entry": {
+    "run": "./pudding_example_weather.dll",
+    "settings": {
+      "url": "https://example.invalid/weather"
+    }
+  }
+}

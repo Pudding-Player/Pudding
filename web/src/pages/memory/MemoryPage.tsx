@@ -1,3 +1,4 @@
+import { useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
 import {
   Button,
   ConfirmDialog,
@@ -81,7 +82,9 @@ export function MemoryPage({
   const memoryState = useMemoryState();
   const [forgetting, setForgetting] = useState<MemoryEntry | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
-  const [error, setError] = useState("");
+  const message = useMessage();
+  const [loadError, setLoadError] = useState("");
+  useErrorMessage(loadError);
   const [loading, setLoading] = useState(true);
   const [reviewing, setReviewing] = useState(false);
   const [editing, setEditing] = useState<MemoryEntry | null>(null);
@@ -106,11 +109,12 @@ export function MemoryPage({
           const result = await api.memories();
           if (alive) {
             setRows(result.entries);
+            setLoadError("");
             revision = state.revision;
           }
         }
       } catch (reason) {
-        if (alive) setError(readError(reason));
+        if (alive) setLoadError(readError(reason));
       } finally {
         reading = false;
         if (alive) setLoading(false);
@@ -140,13 +144,13 @@ export function MemoryPage({
   const save = async () => {
     if (!editing || !draft || busy) return;
     setBusy(true);
-    setError("");
+    message.dismiss();
     try {
       await api.memoryUpdate(editing.id, editing.revision, draft);
       await refresh();
       setEditorOpen(false);
     } catch (reason) {
-      setError(readError(reason));
+      message.error(readError(reason));
     } finally {
       setBusy(false);
     }
@@ -154,14 +158,14 @@ export function MemoryPage({
   const forget = async (entry: MemoryEntry) => {
     if (busy) return;
     setBusy(true);
-    setError("");
+    message.dismiss();
     try {
       await api.memoryDelete(entry.id, entry.revision);
       await refresh();
       setForgetting(null);
       setDetailOpen(false);
     } catch (reason) {
-      setError(readError(reason));
+      message.error(readError(reason));
     } finally {
       setBusy(false);
     }
@@ -190,17 +194,12 @@ export function MemoryPage({
         </div>
         <MemoryToggle compact />
       </header>
-      {error && (
-        <p className="memory-error" role="alert">
-          {error}
-        </p>
-      )}
       <div className="memory-content">
         {loading ? (
           <p className="memory-loading" role="status">
             {t.common.loading}
           </p>
-        ) : rows.length === 0 && !error ? (
+        ) : rows.length === 0 ? (
           <EmptyState
             icon={<HistoryIcon />}
             title={
@@ -232,7 +231,7 @@ export function MemoryPage({
                   aria-label={title}
                   aria-haspopup="dialog"
                   onClick={() => {
-                    setError("");
+                    message.dismiss();
                     setSelected({ entry, compatible });
                     setDetailOpen(true);
                   }}
@@ -264,7 +263,7 @@ export function MemoryPage({
                 className="memory-detail-forget"
                 disabled={busy}
                 onClick={() => {
-                  setError("");
+                  message.dismiss();
                   setForgetting(current.entry);
                 }}
               >
@@ -274,7 +273,7 @@ export function MemoryPage({
                 variant="primary"
                 disabled={busy}
                 onClick={() => {
-                  setError("");
+                  message.dismiss();
                   setEditing(current.entry);
                   setDraft({
                     ...structuredClone(current.entry.experience),
@@ -428,11 +427,6 @@ export function MemoryPage({
           }}
         >
           <SettingsScope className="memory-editor">
-            {error && (
-              <p role="alert" className="memory-error">
-                {error}
-              </p>
-            )}
             <label>
               {t.settings.memoryTitle}
               <input
@@ -574,11 +568,6 @@ export function MemoryPage({
           if (forgetting) void forget(forgetting);
         }}
       >
-        {error && (
-          <p role="alert" className="memory-error">
-            {error}
-          </p>
-        )}
         <p>{forgetting?.experience.intent}</p>
         <p>{t.settings.memoryForgetHint}</p>
       </ConfirmDialog>

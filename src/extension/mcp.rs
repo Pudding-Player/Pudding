@@ -18,6 +18,7 @@ use rmcp::{
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
+    path::Path,
     process::Stdio,
     sync::{Arc, Mutex},
     time::Duration,
@@ -37,13 +38,29 @@ pub struct McpClient {
 }
 
 impl McpClient {
+    pub(crate) fn is_in_process(&self) -> bool {
+        self.trusted_local
+    }
+
     pub fn start(manifest: &McpServerManifest) -> Result<Arc<Self>> {
+        Self::start_at(manifest, None, None)
+    }
+
+    pub(super) fn start_at(
+        manifest: &McpServerManifest,
+        directory: Option<&Path>,
+        executable: Option<&Path>,
+    ) -> Result<Arc<Self>> {
         manifest.validate()?;
         crate::runtime::executor().block_on(async {
             let timeout = Duration::from_millis(manifest.timeout_ms);
             let (session, child, constraint) = match manifest.transport {
                 McpTransport::Stdio => {
-                    let mut command = Command::new(&manifest.command);
+                    let mut command =
+                        Command::new(executable.unwrap_or_else(|| Path::new(&manifest.command)));
+                    if let Some(directory) = directory {
+                        command.current_dir(directory);
+                    }
                     command
                         .args(&manifest.args)
                         .stdin(Stdio::piped())
@@ -161,6 +178,40 @@ impl McpClient {
         plugin_version: &str,
         execution: &HashMap<String, ToolExecution>,
     ) -> Result<Vec<Arc<dyn Tool>>> {
+        self.list_tools_with_prefix(
+            &format!("{plugin_id}.{server_id}"),
+            &format!("plugin:{plugin_id}:mcp:{server_id}"),
+            plugin_version,
+            execution,
+        )
+    }
+
+    pub(super) fn list_entry_tools(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        plugin_version: &str,
+        execution: &HashMap<String, ToolExecution>,
+    ) -> Result<Vec<Arc<dyn Tool>>> {
+        let kind = if self.trusted_local {
+            "builtin"
+        } else {
+            "entry"
+        };
+        self.list_tools_with_prefix(
+            &super::plugin_entry::tool_prefix(plugin_id),
+            &format!("plugin:{plugin_id}:{kind}"),
+            plugin_version,
+            execution,
+        )
+    }
+
+    fn list_tools_with_prefix(
+        self: &Arc<Self>,
+        prefix: &str,
+        source: &str,
+        plugin_version: &str,
+        execution: &HashMap<String, ToolExecution>,
+    ) -> Result<Vec<Arc<dyn Tool>>> {
         let mut tools = Vec::new();
         let mut cursor = None::<String>;
         let mut seen = HashSet::new();
@@ -205,7 +256,7 @@ impl McpClient {
                     name: if self.trusted_local {
                         remote_name.clone()
                     } else {
-                        sanitize(&format!("{plugin_id}.{server_id}.{remote_name}"))
+                        sanitize(&format!("{prefix}.{remote_name}"))
                     },
                     label: value["title"]
                         .as_str()
@@ -215,7 +266,7 @@ impl McpClient {
                     description: value["description"].as_str().unwrap_or("MCP 工具").into(),
                     input_schema: value["inputSchema"].clone(),
                     output_schema: self.trusted_local.then(|| output_schema.clone()).flatten(),
-                    source: format!("plugin:{plugin_id}:mcp:{server_id}"),
+                    source: source.to_owned(),
                     provider_version: Some(plugin_version.into()),
                     execution: policy,
                 };

@@ -1,5 +1,6 @@
 import type {
   Bootstrap,
+  ModelInput,
   BridgeCatalog,
   BridgeMethodDetail,
   ConversationInfo,
@@ -221,10 +222,12 @@ export const api = {
   releaseConfigureUpdates: (
     route: "auto" | "github" | "cnb",
     automaticUpdates: boolean,
+    channel?: "stable" | "test",
   ) =>
     invoke<ReleaseState>("release.configureUpdates", {
       route,
       automaticUpdates,
+      ...(channel ? { channel } : {}),
     }),
   releaseConfigure: (analyticsEnabled: boolean, channel: string) =>
     invoke<ReleaseState>("release.configure", { analyticsEnabled, channel }),
@@ -292,19 +295,8 @@ export const api = {
   permission: () => invoke<PermissionState>("permission.get"),
   setPermission: (mode: string) =>
     invoke<{ mode: string; label: string }>("permission.set", { mode }),
-  saveModel: (model: {
-    id: string;
-    name: string;
-    protocol: string;
-    model: string;
-    baseUrl: string;
-    apiKey: string;
-    timeoutMs?: number;
-    contextWindow?: number;
-    maxOutputTokens?: number;
-    auth?: string;
-    promptCache?: boolean;
-  }) => invoke<{ saved: boolean }>("model.save", { model }),
+  saveModel: (model: ModelInput) =>
+    invoke<{ saved: boolean }>("model.save", { model }),
   completeAiSetup: (): Promise<{ completed: boolean }> =>
     invoke("onboarding.completeAiSetup"),
   listModels: (probe: {
@@ -491,6 +483,7 @@ export const api = {
 export interface ReleaseState {
   route?: "auto" | "github" | "cnb";
   automaticUpdates?: boolean;
+  lastChecked?: string | null;
   update?: {
     phase: "idle" | "checking" | "downloading" | "ready";
     received: number;

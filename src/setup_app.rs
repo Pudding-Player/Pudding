@@ -21,7 +21,7 @@ struct Context {
     update: bool,
     uninstall: bool,
     repair_runtime: bool,
-    shortcut: bool,
+    options: setup::InstallOptions,
     close_blockers: bool,
 }
 
@@ -37,7 +37,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|s| s == "--apply-update") {
-        return apply_update(args.get(2).ok_or("缺少待退出进程号")?.parse()?);
+        return apply_update(
+            args.get(2).ok_or("缺少待退出进程号")?.parse()?,
+            !args.iter().any(|argument| argument == "--no-relaunch"),
+        );
     }
     let repair_runtime = args.iter().any(|s| s == "--repair-runtime");
     let uninstall = setup::is_uninstall_mode() && !repair_runtime;
@@ -63,7 +66,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         update: installed.is_some(),
         uninstall,
         repair_runtime,
-        shortcut: true,
+        options: setup::InstallOptions {
+            desktop_shortcut: true,
+            analytics_enabled: true,
+        },
         close_blockers: false,
     }));
     let ui = create_window()?;
@@ -90,7 +96,6 @@ fn create_window() -> Result<SetupWindow, Box<dyn std::error::Error>> {
         .select()?;
     let ui = SetupWindow::new()?;
     ui.set_target_version(setup::version().into());
-    ui.set_desktop_shortcut(true);
     install_window_chrome(ui.as_weak(), 10);
     Ok(ui)
 }
@@ -189,13 +194,50 @@ fn show_form(ui: &SetupWindow, c: &Context) {
         }
     } else {
         ui.set_show_form(true);
+        ui.set_desktop_shortcut(c.options.desktop_shortcut);
+        ui.set_analytics_enabled(c.options.analytics_enabled);
         ui.set_note("配置和会话记录也会保存在此文件夹中。".into());
         ui.set_primary_label("安装".into());
     }
 }
 
+fn show_done(ui: &SetupWindow, c: &Context) {
+    reset(ui, "done");
+    ui.set_status_icon(1);
+    ui.set_status_title(
+        if c.uninstall {
+            "已卸载 Pudding"
+        } else if c.repair_runtime {
+            "WebView2 已就绪"
+        } else if c.update {
+            "更新完成"
+        } else {
+            "安装完成"
+        }
+        .into(),
+    );
+    ui.set_description(
+        if c.uninstall {
+            "程序和用户数据已删除。"
+        } else {
+            ""
+        }
+        .into(),
+    );
+    ui.set_primary_label(
+        if c.uninstall {
+            "关闭"
+        } else {
+            "启动 Pudding"
+        }
+        .into(),
+    );
+    ui.set_cancel_visible(!c.uninstall);
+    ui.set_cancel_label("关闭".into());
+}
+
 fn newer(version: &str) -> bool {
-    crate::distribution::compare_versions(version, setup::version())
+    pudding::distribution::compare_versions(version, setup::version())
         .is_ok_and(|ordering| ordering.is_gt())
 }
 
@@ -263,7 +305,10 @@ fn bind(ui: &SetupWindow, ctx: Arc<Mutex<Context>>) {
                     if !state.update {
                         state.directory =
                             PathBuf::from(setup::resolve_directory(ui.get_directory().as_str()));
-                        state.shortcut = ui.get_desktop_shortcut();
+                        state.options = setup::InstallOptions {
+                            desktop_shortcut: ui.get_desktop_shortcut(),
+                            analytics_enabled: ui.get_analytics_enabled(),
+                        };
                     }
                     if let Err(e) = setup::validate_directory(&state.directory.to_string_lossy()) {
                         log::warn!("安装位置无效：{e}");
@@ -526,45 +571,12 @@ fn start(ui: &SetupWindow, ctx: Arc<Mutex<Context>>, runtime_first: bool) {
                     }
                     setup::update(&archive, &c.directory, &mut report)
                 } else {
-                    setup::install(&archive, &c.directory, c.shortcut, &mut report)
+                    setup::install(&archive, &c.directory, c.options, &mut report)
                 }
             })
         };
         let _ = weak.upgrade_in_event_loop(move |ui| match outcome {
-            Ok(()) => {
-                reset(&ui, "done");
-                ui.set_status_icon(1);
-                ui.set_status_title(
-                    if c.uninstall {
-                        "已卸载 Pudding"
-                    } else if c.repair_runtime {
-                        "WebView2 已就绪"
-                    } else if c.update {
-                        "更新完成"
-                    } else {
-                        "安装完成"
-                    }
-                    .into(),
-                );
-                ui.set_description(
-                    if c.uninstall {
-                        "程序和用户数据已删除。"
-                    } else {
-                        ""
-                    }
-                    .into(),
-                );
-                ui.set_primary_label(
-                    if c.uninstall {
-                        "关闭"
-                    } else {
-                        "启动 Pudding"
-                    }
-                    .into(),
-                );
-                ui.set_cancel_visible(!c.uninstall);
-                ui.set_cancel_label("关闭".into());
-            }
+            Ok(()) => show_done(&ui, &c),
             Err(e) => {
                 reset(&ui, "failed");
                 ui.set_bad(true);
@@ -622,7 +634,7 @@ fn cleanup() {
     }
 }
 
-fn apply_update(pid: u32) -> Result<(), Box<dyn std::error::Error>> {
+fn apply_update(pid: u32, relaunch: bool) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::{
@@ -643,7 +655,9 @@ fn apply_update(pid: u32) -> Result<(), Box<dyn std::error::Error>> {
         runtime::ensure(&setup::scratch_root(), &mut |_| {}).map_err(setup::Error::message)?;
     }
     setup::update(&open_archive()?, &installed.directory, &mut |_, _| {})?;
-    setup::launch(&installed.directory.join(setup::EXECUTABLE))?;
+    if relaunch {
+        setup::launch(&installed.directory.join(setup::EXECUTABLE))?;
+    }
     Ok(())
 }
 
@@ -740,7 +754,10 @@ pub fn preview() -> Result<(), Box<dyn std::error::Error>> {
         update: false,
         uninstall: false,
         repair_runtime: false,
-        shortcut: true,
+        options: setup::InstallOptions {
+            desktop_shortcut: true,
+            analytics_enabled: true,
+        },
         close_blockers: false,
     };
     show_form(&ui, &c);
@@ -862,6 +879,9 @@ pub fn preview() -> Result<(), Box<dyn std::error::Error>> {
             Duration::from_millis(300),
             move || {
                 if let Some(ui) = weak.upgrade() {
+                    use slint::platform::{Key, PointerEventButton, WindowEvent};
+                    let path_control = slint::LogicalPosition::new(310.0, 225.0);
+                    let primary_control = slint::LogicalPosition::new(650.0, 422.0);
                     match frame {
                         0 => {}
                         1 => ui.set_error("不能安装到系统目录，请选择其他位置。".into()),
@@ -880,8 +900,80 @@ pub fn preview() -> Result<(), Box<dyn std::error::Error>> {
                             reset(&ui, "runtime-failed");
                             ui.set_status_title("WebView2 下载失败".into());
                             ui.set_status_icon(2);
+                            ui.set_bad(true);
                             ui.set_show_download(true);
                             ui.set_primary_label("重试".into());
+                        }
+                        6 => {
+                            show_form(&ui, &c);
+                            ui.window().dispatch_event(WindowEvent::PointerMoved {
+                                position: path_control,
+                            });
+                        }
+                        7 => {
+                            ui.window().dispatch_event(WindowEvent::PointerPressed {
+                                position: path_control,
+                                button: PointerEventButton::Left,
+                            });
+                            ui.window().dispatch_event(WindowEvent::PointerReleased {
+                                position: path_control,
+                                button: PointerEventButton::Left,
+                            });
+                        }
+                        8 => {}
+                        9 => {
+                            let mut ctx = c.clone();
+                            ctx.update = true;
+                            show_form(&ui, &ctx);
+                            reset(&ui, "busy");
+                            ui.set_status_title("正在更新 Pudding".into());
+                            ui.set_show_progress(true);
+                            ui.set_progress(68.0);
+                            ui.set_primary_label("处理中…".into());
+                            ui.set_primary_enabled(false);
+                            ui.set_cancel_visible(false);
+                            ui.set_busy(true);
+                        }
+                        10 => {
+                            let mut ctx = c.clone();
+                            ctx.update = true;
+                            show_done(&ui, &ctx);
+                        }
+                        11 => ui.window().dispatch_event(WindowEvent::PointerMoved {
+                            position: primary_control,
+                        }),
+                        12 => ui.window().dispatch_event(WindowEvent::PointerPressed {
+                            position: primary_control,
+                            button: PointerEventButton::Left,
+                        }),
+                        13 => {
+                            ui.window().dispatch_event(WindowEvent::PointerReleased {
+                                position: primary_control,
+                                button: PointerEventButton::Left,
+                            });
+                            ui.window().dispatch_event(WindowEvent::PointerMoved {
+                                position: slint::LogicalPosition::new(520.0, 369.0),
+                            });
+                        }
+                        14 => {
+                            ui.window()
+                                .dispatch_event(WindowEvent::WindowActiveChanged(true));
+                            ui.window().dispatch_event(WindowEvent::KeyPressed {
+                                text: Key::Tab.into(),
+                            });
+                            ui.window().dispatch_event(WindowEvent::KeyReleased {
+                                text: Key::Tab.into(),
+                            });
+                        }
+                        15 => {
+                            ui.set_modal_title("关闭占用程序并更新？".into());
+                            ui.set_modal_description(
+                                "请先保存工作。关闭占用程序后，安装器会继续更新。".into(),
+                            );
+                            ui.set_modal_detail("Pudding\nD:\\Pudding\\pudding.exe".into());
+                            ui.set_modal_primary_label("关闭并更新".into());
+                            ui.set_modal_cancel_label("取消".into());
+                            ui.set_modal_visible(true);
                         }
                         _ => {
                             let _ = slint::quit_event_loop();
@@ -890,7 +982,8 @@ pub fn preview() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     let shot = ui.as_weak();
                     let file = path.join(format!("state-{frame}.png"));
-                    slint::Timer::single_shot(Duration::from_millis(220), move || {
+                    let delay = if frame == 7 { 55 } else { 240 };
+                    slint::Timer::single_shot(Duration::from_millis(delay), move || {
                         if let Some(ui) = shot.upgrade() {
                             let buffer = ui.window().take_snapshot().unwrap();
                             let mut encoder = png::Encoder::new(

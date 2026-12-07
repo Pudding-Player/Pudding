@@ -3,7 +3,7 @@ import { Button, EmptyState, SearchField } from "@pudding/ui";
 import { ScheduleCard } from "@pudding/ui/scheduling/ScheduleCard";
 import { Dialog } from "@pudding/ui/overlay/Dialog";
 import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
-import { useMessage } from "@pudding/ui/overlay/Message";
+import { ErrorDetailsButton, useMessage } from "@pudding/ui/overlay/Message";
 import { HistoryIcon, PlusIcon } from "@pudding/ui/icons";
 import { useFlipList } from "@pudding/ui/motion";
 import { api } from "../../ipc/api";
@@ -113,7 +113,7 @@ export function SchedulesPanel({
     });
   const acceptItems = (values: Schedule[]) => {
     setItems(values);
-    const issue = values.find(
+    const issues = values.filter(
       (item) =>
         item.error &&
         reportedIssues.current.get(item.id) !==
@@ -124,7 +124,8 @@ export function SchedulesPanel({
         .filter((item) => item.error)
         .map((item) => [item.id, `${item.revision}:${item.error}`]),
     );
-    if (issue) message.error(`「${issue.name}」：${issue.error}`);
+    if (issues.length)
+      message.error(issues.map((issue) => `「${issue.name}」：${issue.error}`).join("\n"));
   };
   useEffect(() => {
     let alive = true;
@@ -581,16 +582,15 @@ export function SchedulesPanel({
                   </Button>
                 )}
               </header>
-              {occurrence.error && (
-                <p className="schedule-error">{occurrence.error}</p>
-              )}
+              {occurrence.error && <ErrorDetailsButton error={occurrence.error} />}
               {occurrence.results.map((entry, index) => (
                 <div key={entry.entryId}>
                   <span>
                     {index + 1}. {entry.title}
                   </span>
-                  <span>{stateLabel(entry.state)}</span>
-                  {entry.error && <small>{entry.error}</small>}
+                  {entry.error ? (
+                    <ErrorDetailsButton error={entry.error}>{stateLabel(entry.state)}</ErrorDetailsButton>
+                  ) : <span>{stateLabel(entry.state)}</span>}
                 </div>
               ))}
             </section>

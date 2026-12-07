@@ -6,13 +6,16 @@ import {
   BridgeIcon,
   FolderIcon,
   HelpIcon,
+  PowerIcon,
   SettingsIcon,
   SidebarIcon,
   StopIcon,
 } from "@pudding/ui/icons";
 import { Switch } from "@pudding/ui/controls/Switch";
 import { ContextMenu } from "../components/shell/ContextMenu";
+import { MessageProvider } from "@pudding/ui/overlay/Message";
 import "@pudding/ui/styles.css";
+import "@pudding/ui/motion.css";
 import "./tray.css";
 
 interface TrayState {
@@ -80,7 +83,7 @@ function TrayMenu() {
     <div
       className="tray-menu"
       ref={menu}
-      role="menu"
+      role="group"
       aria-label="Pudding"
       data-running={Boolean(state.active)}
       onContextMenu={(event) => event.preventDefault()}
@@ -130,7 +133,6 @@ function TrayMenu() {
       <div className="tray-items">
         <button
           className="tray-row"
-          role="menuitem"
           onClick={() => send("open")}
         >
           <SidebarIcon />
@@ -138,7 +140,6 @@ function TrayMenu() {
         </button>
         <button
           className="tray-row"
-          role="menuitem"
           onClick={() => send("settings")}
         >
           <SettingsIcon />
@@ -146,7 +147,6 @@ function TrayMenu() {
         </button>
         <button
           className="tray-row"
-          role="menuitem"
           onClick={() => send("help")}
         >
           <HelpIcon />
@@ -154,7 +154,6 @@ function TrayMenu() {
         </button>
         <button
           className="tray-row"
-          role="menuitem"
           onClick={() => send("folder")}
         >
           <FolderIcon />
@@ -174,7 +173,6 @@ function TrayMenu() {
           </span>
           <Switch
             label="BetterGI 连接"
-            role="menuitemcheckbox"
             checked={Boolean(state.bridge)}
             disabled={Boolean(state.bridgeBusy)}
             onChange={(bridge) => {
@@ -185,7 +183,6 @@ function TrayMenu() {
         </label>
         <button
           className="tray-row tray-stop"
-          role="menuitem"
           disabled={!state.active}
           onClick={() => send("stop")}
         >
@@ -195,10 +192,8 @@ function TrayMenu() {
         </button>
       </div>
       <div className="tray-rule" role="separator" />
-      <button className="tray-row" role="menuitem" onClick={() => send("quit")}>
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 3v9M7 5a8 8 0 1 0 10 0" />
-        </svg>
+      <button className="tray-row" onClick={() => send("quit")}>
+        <PowerIcon />
         <span>{state.active ? "停止任务并退出" : "退出 Pudding"}</span>
       </button>
     </div>
@@ -206,8 +201,8 @@ function TrayMenu() {
 }
 
 createRoot(document.getElementById("root")!).render(
-  <>
+  <MessageProvider>
     <TrayMenu />
     <ContextMenu />
-  </>,
+  </MessageProvider>,
 );

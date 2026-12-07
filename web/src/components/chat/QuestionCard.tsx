@@ -2,6 +2,7 @@ import { Button, Radio } from "@pudding/ui";
 import { useEffect, useRef, useState } from "react";
 import { CheckIcon, HelpIcon } from "@pudding/ui/icons";
 import { useCssPresence } from "@pudding/ui/motion";
+import { useMessage } from "@pudding/ui/overlay/Message";
 import { readError } from "../../session";
 import { useT } from "../../i18n";
 import { MarkdownText } from "./Transcript";
@@ -138,7 +139,7 @@ function QuestionRequestCard({
   const [draft, setDraft] = useState<DraftState>(() => loadDraft(storageKey));
   const [sending, setSending] = useState(false);
   const [submitted, setSubmitted] = useState(false);
-  const [error, setError] = useState("");
+  const message = useMessage();
   const motion = useRef<HTMLDivElement>(null);
   const chip = useRef<HTMLButtonElement>(null);
   const collapse = useRef<HTMLButtonElement>(null);
@@ -172,7 +173,7 @@ function QuestionRequestCard({
       draft.signature === signature ? draft.clientKey : crypto.randomUUID();
     inFlight.current = true;
     setSending(true);
-    setError("");
+    message.dismiss();
     // 调用前同步保存本次签名与 key；只有成功 ACK 才删草稿、置 acked。
     patch({ clientKey, signature });
     try {
@@ -181,7 +182,7 @@ function QuestionRequestCard({
       setSubmitted(true);
       sessionStorage.removeItem(storageKey);
     } catch (reason) {
-      setError(readError(reason));
+      message.error(readError(reason));
     } finally {
       inFlight.current = false;
       setSending(false);
@@ -313,11 +314,6 @@ function QuestionRequestCard({
                   freeform()
                 )}
               </div>
-              {error && (
-                <p className="pending-request-error" role="alert">
-                  {error}
-                </p>
-              )}
               <footer className="pending-request-footer">
                 {questions.length > 1 && (
                   <Button

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/brand/avatar.png" width="88" alt="Pudding" />
+<img src="assets/brand/avatar.svg" width="88" alt="Pudding" />
 
 # Pudding
 
@@ -64,6 +64,15 @@ pnpm run dist
 - [仓库与构建链路](docs/repositories.md) —— 桥仓锁定、本地开发环境与正式构建
 - [BGI 桥说明](https://github.com/Pudding-Player/Pudding-BGI-Bridge/blob/main/bgi-bridge/README.md) · [宿主契约](docs/bgi/host-contracts.md) · [配置恢复](docs/bgi/config-recovery.md)
 - [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md)
+
+## Code signing policy
+
+Pudding 正在准备申请 SignPath Foundation 的开源项目签名计划。获批启用后，代码签名由 SignPath.io 免费提供，证书由 SignPath Foundation 提供。 [SignPath.io](https://signpath.io/) · [SignPath Foundation](https://signpath.org/)
+
+- 签名范围为从本仓库公开源码在 GitHub 托管运行器上构建的 Pudding Windows 主程序和安装器。
+- 项目维护者负责源码提交和外部贡献审核，组织所有者逐次批准正式签名请求。参与签名的账户须启用双因素认证。 [项目维护者](https://github.com/orgs/Pudding-Player/people) · [组织所有者](https://github.com/orgs/Pudding-Player/people?query=role%3Aowner)
+- 签名和时间戳验证通过后，从最终安装包生成 SHA-256 和发布清单。现有发布的签名状态以下载的文件为准。 [下载 Windows 安装包](https://github.com/Pudding-Player/Pudding/releases/latest)
+- 客户端的数据使用与统计开关见[隐私政策](docs/privacy.md)。
 
 ## 许可
 

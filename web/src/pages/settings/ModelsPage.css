@@ -91,7 +91,7 @@
 }
 
 .model-item small {
-  color: var(--muted);
+  color: var(--secondary);
   font-size: var(--font-label);
   overflow: hidden;
   text-overflow: ellipsis;

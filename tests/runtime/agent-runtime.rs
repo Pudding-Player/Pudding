@@ -2725,7 +2725,7 @@ async fn truncated_summary_is_retried_and_never_committed_as_complete() {
 #[tokio::test]
 async fn exhausted_reasoning_adapts_only_unconfigured_output_and_keeps_model() {
     let fixture = ModelFixture::new(|request| {
-        let limit = request["max_tokens"].as_u64().unwrap();
+        let limit = request["max_tokens"].as_u64().unwrap_or(8192);
         if limit <= 8192 {
             (
                 200,
@@ -2752,9 +2752,8 @@ async fn exhausted_reasoning_adapts_only_unconfigured_output_and_keeps_model() {
     let requests = fixture.task_requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0]["model"], requests[1]["model"]);
-    assert!(
-        requests[1]["max_tokens"].as_u64().unwrap() > requests[0]["max_tokens"].as_u64().unwrap()
-    );
+    assert!(requests[1]["max_tokens"].as_u64().unwrap() > 8192);
+    assert!(requests[0].get("max_tokens").is_none());
     assert!(
         supervisor.config.read().unwrap().models[0]
             .options

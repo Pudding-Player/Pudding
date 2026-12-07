@@ -5,13 +5,14 @@ use std::{
     time::Duration,
 };
 
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::runtime::host::adapter::AdapterClient;
 use crate::{
     error::{Error, Result},
     extension::mcp::McpClient,
+    extension::plugin_entry::{PluginEntry, PluginEntryManifest},
     extension::providers,
     extension::skills::{SkillRegistry, SkillSource},
     extension::{FunctionTool, ToolExecution, ToolRegistry},
@@ -42,7 +43,7 @@ pub struct HttpToolManifest {
 fn default_post() -> String {
     "POST".into()
 }
-const fn default_timeout() -> u64 {
+pub(super) const fn default_timeout() -> u64 {
     30_000
 }
 
@@ -153,12 +154,51 @@ pub struct PluginManifest {
     pub description: String,
     #[serde(default)]
     pub skills: Vec<PathBuf>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<PluginEntryManifest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub http_tools: Vec<HttpToolManifest>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServerManifest>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adapters: Vec<AdapterManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_library: Option<super::native::NativeLibraryManifest>,
+}
+
+pub const MANIFEST_PATH: &str = ".pudding-plugin/manifest.json";
+const LEGACY_MANIFEST_PATH: &str = ".pudding-plugin/plugin.json";
+
+pub fn read_manifest<T: DeserializeOwned>(directory: &Path) -> Result<Option<T>> {
+    for relative in [MANIFEST_PATH, LEGACY_MANIFEST_PATH] {
+        let path = directory.join(relative);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => return Ok(Some(serde_json::from_reader(fs::File::open(path)?)?)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(None)
+}
+
+impl PluginManifest {
+    pub(crate) fn unified_entry(&self) -> Result<Option<PluginEntry>> {
+        match self.schema_version {
+            1 if self.entry.is_none() => Ok(None),
+            2 if self.native_library.is_none()
+                && self.mcp_servers.is_empty()
+                && self.http_tools.is_empty()
+                && self.adapters.is_empty() =>
+            {
+                self.entry
+                    .as_ref()
+                    .map(PluginEntryManifest::resolve)
+                    .transpose()
+            }
+            1 | 2 => Err(Error::Config("插件运行入口与清单版本不匹配".into())),
+            _ => Err(Error::Config("不支持的插件清单版本".into())),
+        }
+    }
 }
 
 /// 插件在一次加载之后的状态。
@@ -238,15 +278,9 @@ impl PluginManager {
                 if entry.file_name().to_string_lossy().starts_with('.') {
                     continue;
                 }
-                let path = directory.join(".pudding-plugin/plugin.json");
-                if !path.exists() {
-                    continue;
-                }
-                let mut manifest: PluginManifest = match fs::read_to_string(&path)
-                    .map_err(Error::from)
-                    .and_then(|text| serde_json::from_str(&text).map_err(Error::from))
-                {
-                    Ok(value) => value,
+                let mut manifest: PluginManifest = match read_manifest(&directory) {
+                    Ok(Some(value)) => value,
+                    Ok(None) => continue,
                     Err(error) => {
                         self.plugins.push(PluginStatus {
                             manifest: failed_manifest(&directory),
@@ -257,11 +291,9 @@ impl PluginManager {
                     }
                 };
                 if let Some(replacement) = self.connection_overrides.get(&manifest.id)
-                    && let Ok(file) =
-                        fs::File::open(replacement.join(".pudding-plugin/plugin.json"))
-                    && let Ok(next) = serde_json::from_reader::<_, PluginManifest>(file)
+                    && let Ok(Some(next)) = read_manifest::<PluginManifest>(replacement)
                     && next.id == manifest.id
-                    && next.schema_version == 1
+                    && next.unified_entry().is_ok()
                     && semver::Version::parse(&next.version).ok()
                         > semver::Version::parse(&manifest.version).ok()
                 {
@@ -271,17 +303,26 @@ impl PluginManager {
                 if !providers::bridge_available(&manifest.id) {
                     continue;
                 }
-                if manifest.schema_version != 1
-                    || manifest.id.is_empty()
-                    || !ids.insert(manifest.id.clone())
-                {
+                if manifest.id.is_empty() || ids.contains(&manifest.id) {
                     self.plugins.push(PluginStatus {
                         manifest,
                         state: PluginState::Failed,
-                        error: Some("schemaVersion 无效、id 为空或 id 重复".into()),
+                        error: Some("插件 ID 为空或重复".into()),
                     });
                     continue;
                 }
+                let runner = match manifest.unified_entry() {
+                    Ok(runner) => runner,
+                    Err(error) => {
+                        self.plugins.push(PluginStatus {
+                            manifest,
+                            state: PluginState::Failed,
+                            error: Some(error.to_string()),
+                        });
+                        continue;
+                    }
+                };
+                ids.insert(manifest.id.clone());
                 if !providers::plugin_enabled(&manifest.id, enabled, disabled) {
                     log::info!("插件 {} 已停用，本次不加载", manifest.id);
                     self.plugins.push(PluginStatus {
@@ -296,7 +337,13 @@ impl PluginManager {
                 let client_count = self.mcp_clients.len();
                 let adapter_count = self.adapters.len();
                 let broker_count = self.broker_specs.len();
-                let result = self.enable(&directory, &manifest, &mut next_tools, &mut next_skills);
+                let result = self.enable(
+                    &directory,
+                    &manifest,
+                    runner.as_ref(),
+                    &mut next_tools,
+                    &mut next_skills,
+                );
                 let added = (
                     next_skills.len().saturating_sub(skills.len()),
                     next_tools.len().saturating_sub(tools.len()),
@@ -338,6 +385,7 @@ impl PluginManager {
         &mut self,
         directory: &Path,
         manifest: &PluginManifest,
+        runner: Option<&PluginEntry>,
         tools: &mut ToolRegistry,
         skills: &mut SkillRegistry,
     ) -> Result<()> {
@@ -376,7 +424,11 @@ impl PluginManager {
                 .with_provider_version(Some(manifest.version.clone())),
             )?;
         }
-        for server in &manifest.mcp_servers {
+        let entry_service = match runner {
+            Some(PluginEntry::Service { server, .. }) => Some(server),
+            _ => None,
+        };
+        for server in manifest.mcp_servers.iter().chain(entry_service) {
             for execution in server.tool_execution.values() {
                 execution.validate()?;
             }
@@ -388,6 +440,9 @@ impl PluginManager {
                     .filter(|_| key == manifest.id)
                     .ok_or_else(|| Error::Config("插件引用的本地 MCP 服务不可用".into()))?;
                 McpClient::in_process(server, implementation.clone())?
+            } else if let Some(entry) = runner {
+                let executable = entry.packaged_file(directory)?;
+                McpClient::start_at(server, Some(directory), executable.as_deref())?
             } else {
                 McpClient::start(server)?
             };
@@ -395,12 +450,17 @@ impl PluginManager {
                 skills.load_mcp_instructions(&manifest.id, &server.id, &instructions)?;
             }
             tools.register_mcp(&manifest.id, &server.id, client.clone());
-            for tool in client.list_tools(
-                &manifest.id,
-                &server.id,
-                &manifest.version,
-                &server.tool_execution,
-            )? {
+            let entry_tools = if entry_service.is_some() {
+                client.list_entry_tools(&manifest.id, &manifest.version, &server.tool_execution)?
+            } else {
+                client.list_tools(
+                    &manifest.id,
+                    &server.id,
+                    &manifest.version,
+                    &server.tool_execution,
+                )?
+            };
+            for tool in entry_tools {
                 tools.register_shared(tool)?;
             }
             self.mcp_clients.push(client);
@@ -480,6 +540,13 @@ impl PluginManager {
                 self.broker_specs
                     .push((format!("{}/{}", manifest.id, adapter.id), roots));
             }
+        }
+        let library = match runner {
+            Some(PluginEntry::Native(library)) => Some(library),
+            _ => manifest.native_library.as_ref(),
+        };
+        if let Some(library) = library {
+            super::native::register(directory, library, manifest, tools)?;
         }
         Ok(())
     }
@@ -614,9 +681,11 @@ fn failed_manifest(directory: &Path) -> PluginManifest {
         version: "未知".into(),
         description: String::new(),
         skills: vec![],
+        entry: None,
         http_tools: vec![],
         mcp_servers: vec![],
         adapters: vec![],
+        native_library: None,
     }
 }
 

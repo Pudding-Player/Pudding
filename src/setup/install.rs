@@ -15,14 +15,20 @@ use serde_json::{Value, json};
 /// 桥组件里定位布局用的那一个：它在哪，桥的配置就该在哪。
 const BRIDGE_INJECTOR: &str = "BgiBridge.Injector.exe";
 
+#[derive(Clone, Copy)]
+pub struct InstallOptions {
+    pub desktop_shortcut: bool,
+    pub analytics_enabled: bool,
+}
+
 /// 把载荷装到 `directory`。失败时删掉本次新建的文件，已被覆盖的只能在错误信息里列出。
 pub fn install(
     archive: &Archive,
     directory: &Path,
-    desktop_shortcut: bool,
+    options: InstallOptions,
     progress: Progress,
 ) -> Result<(), Error> {
-    apply(archive, directory, Some(desktop_shortcut), progress)
+    apply(archive, directory, Some(options), progress)
 }
 
 /// 在原目录更新程序文件，保留用户数据、配置和已有快捷方式。
@@ -33,7 +39,7 @@ pub fn update(archive: &Archive, directory: &Path, progress: Progress) -> Result
 fn apply(
     archive: &Archive,
     directory: &Path,
-    desktop_shortcut: Option<bool>,
+    options: Option<InstallOptions>,
     progress: Progress,
 ) -> Result<(), Error> {
     super::validate_directory(&directory.to_string_lossy())?;
@@ -41,7 +47,7 @@ fn apply(
         super::uninstall::close_program_files(&program_paths(archive, directory), "迁移")?;
     }
     ensure_programs_available(archive, directory)?;
-    let updating = desktop_shortcut.is_none();
+    let updating = options.is_none();
     progress(
         0.0,
         if updating {
@@ -71,7 +77,7 @@ fn apply(
                     "正在创建快捷方式…"
                 },
             );
-            integrate(directory, desktop_shortcut)
+            integrate(directory, options)
         });
     if let Err(error) = outcome {
         written.rollback();
@@ -369,7 +375,7 @@ fn pin_data_root(directory: &Path, archive: &Archive) -> Result<(), Error> {
 }
 
 /// 安装目录之外的集成：卸载入口、快捷方式、注册表登记。
-fn integrate(directory: &Path, desktop_shortcut: Option<bool>) -> Result<(), Error> {
+fn integrate(directory: &Path, options: Option<InstallOptions>) -> Result<(), Error> {
     let executable = directory.join(EXECUTABLE);
     let uninstaller = directory.join(UNINSTALLER);
     // 卸载入口是安装程序自己的副本。
@@ -377,15 +383,17 @@ fn integrate(directory: &Path, desktop_shortcut: Option<bool>) -> Result<(), Err
     fs::copy(&current, &uninstaller)
         .map_err(failed(format!("无法写入 {}", uninstaller.display())))?;
 
-    if let Some(desktop_shortcut) = desktop_shortcut {
+    if let Some(options) = options {
         let programs = shell::programs_directory()
             .ok_or_else(|| Error::message("找不到开始菜单目录，无法创建快捷方式"))?;
         shell::create_shortcut(&programs.join(shortcut_name()), &executable, "")?;
-        if desktop_shortcut && let Some(desktop) = shell::desktop_directory() {
+        if options.desktop_shortcut
+            && let Some(desktop) = shell::desktop_directory()
+        {
             shell::create_shortcut(&desktop.join(shortcut_name()), &executable, "")?;
         }
     }
-    registry::register(directory)
+    registry::register(directory, options.map(|options| options.analytics_enabled))
 }
 
 /// 开始菜单与桌面上的快捷方式文件名。

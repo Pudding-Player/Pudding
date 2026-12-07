@@ -1,4 +1,4 @@
-import { Button, ComposerAction } from "@pudding/ui";
+import { Button, ComposerAction, IconButton } from "@pudding/ui";
 import {
   useEffect,
   useId,
@@ -13,9 +13,8 @@ import { api } from "../../ipc/api";
 import {
   BrandIcon,
   HelpIcon,
-  SendIcon,
+  RefreshIcon,
   SettingsIcon,
-  StopIcon,
 } from "@pudding/ui/icons";
 import {
   SkillMenu,
@@ -32,7 +31,7 @@ import {
   taskLabels,
   useSession,
 } from "../../session";
-import { Toast } from "@pudding/ui/overlay/Toast";
+import { ErrorDetailsButton, useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
 import type {
   Bootstrap,
   QuestionAnswers,
@@ -171,7 +170,12 @@ export function ChatPage({
     }),
     [bootstrap.tools, bootstrap.runtimeToolLabels],
   );
-  const [error, setError] = useState("");
+  const message = useMessage();
+  const runProblem = task && !busy && ["failed", "partial", "blocked"].includes(task.state)
+    ? task.error || task.result || taskLabels[task.state]
+    : undefined;
+  useErrorMessage(runProblem, task?.id);
+  useErrorMessage(data.error, conversationId);
   const [now, setNow] = useState(Date.now());
   const [pendingModel, setPendingModel] = useState<string | null>(null);
   const conversation = bootstrap.conversations.find(
@@ -214,10 +218,10 @@ export function ChatPage({
   }, []);
   useLayoutEffect(() => {
     submissionEpoch.current += 1;
-    setError("");
+    message.dismiss();
     setSending(false);
     setPendingModel(null);
-  }, [draftKey]);
+  }, [draftKey, message]);
   useEffect(() => {
     onComposerDraft?.(!conversationId && prompt.trim().length > 0);
   }, [conversationId, prompt, onComposerDraft]);
@@ -325,7 +329,7 @@ export function ChatPage({
   // sending 只作防双击的事务守卫，不阻止编辑草稿或打开 + 菜单。
   const send = async () => {
     const value = prompt.trim();
-    if (!value || sending || !bootstrap.models.length) return;
+    if (!value || sending || interrupting || !bootstrap.models.length) return;
     const origin = conversationId;
     const epoch = ++submissionEpoch.current;
     const retryKey = `${draftKey}:pending`;
@@ -345,7 +349,7 @@ export function ChatPage({
     setSending(true);
     setSlash(null);
     follow.current = true;
-    setError("");
+    message.dismiss();
     setDraft("");
     try {
       const run = await api.submitTask(
@@ -387,7 +391,7 @@ export function ChatPage({
           current.current === origin &&
           submissionEpoch.current === epoch
         )
-          setError(readError(reason));
+          message.error(readError(reason));
       });
     } catch (reason) {
       // 提交失败要放回草稿，但期间用户已写的新草稿绝不能被旧提交文本
@@ -402,7 +406,7 @@ export function ChatPage({
           localStorage.setItem(draftKey, value);
           return value;
         });
-        setError(readError(reason));
+        message.error(readError(reason));
       }
     } finally {
       if (
@@ -413,13 +417,26 @@ export function ChatPage({
         setSending(false);
     }
   };
+  const stopTask = () => {
+    if (!task || interrupting || sending) return;
+    setStopping(true);
+    message.dismiss();
+    void api
+      .cancelTask(task.id)
+      .then(reload)
+      .catch((reason: unknown) => {
+        if (!alive.current || current.current !== task.conversationId) return;
+        setStopping(false);
+        message.error(readError(reason));
+      });
+  };
   const act = async (action: () => Promise<unknown>) => {
-    setError("");
+    message.dismiss();
     try {
       await action();
       await reload();
     } catch (reason) {
-      setError(readError(reason));
+      message.error(readError(reason));
     }
   };
   const welcome = !conversationId && !messages.length;
@@ -427,7 +444,7 @@ export function ChatPage({
     ? Math.max(0, Math.floor((now - new Date(task.createdAt).getTime()) / 1000))
     : 0;
   const phase = interrupting
-    ? "正在停止"
+    ? t.chat.stopping
     : question || questionRequests.length || approval
       ? undefined
       : phaseLabel(task);
@@ -436,6 +453,19 @@ export function ChatPage({
   const waitingForUser = Boolean(
     question || questionRequests.length || approval,
   );
+  const canSendDraft = Boolean(prompt.trim()) && bootstrap.models.length > 0;
+  const canStopTask = busy || task?.state === "blocked";
+  // 运行中有可发送的草稿时，发送与停止共用同一个按钮位。
+  const composerAction =
+    interrupting || (!sending && canStopTask && !canSendDraft) ? "stop" : "send";
+  const actionLabel =
+    composerAction === "send"
+      ? t.chat.send
+      : interrupting
+        ? t.chat.stopping
+        : waitingForUser
+          ? t.chat.cancelTask
+          : t.chat.stop;
   // 问答按真实剩余空间伸展，保留输入框和至少 112px 历史；不再固定卡死 320px。
   // 仅观察工作区/输入框高度，避免问答面板自身尺寸反馈造成抖动。
   useLayoutEffect(() => {
@@ -503,12 +533,12 @@ export function ChatPage({
       session(origin).resolveQuestionRequest(request.runId, request.requestId);
   };
   const decideApproval = async (target: RunApproval, approved: boolean) => {
-    setError("");
+    message.dismiss();
     try {
       await api.approve(target.id, approved);
       await reload();
     } catch (reason) {
-      setError(readError(reason));
+      message.error(readError(reason));
     }
   };
   return (
@@ -575,35 +605,6 @@ export function ChatPage({
                   toolActivities={toolActivities}
                 />
                 {plan && <RunPlanCard plan={plan} />}
-                {/* 取消与失败分别由对话记录标注。 */}
-                {task &&
-                  !busy &&
-                  ["failed", "partial", "blocked"].includes(task.state) && (
-                    <section className="run-error" role="status">
-                      <h3>{taskLabels[task.state]}</h3>
-                      <p>{task.error || task.result}</p>
-                      {task.state === "blocked" && (
-                        <div className="detail-actions">
-                          <Button
-                            variant="primary"
-                            onClick={() =>
-                              void act(() => api.resumeTask(task.id))
-                            }
-                          >
-                            重试任务
-                          </Button>
-                          <Button
-                            variant="secondary"
-                            onClick={() =>
-                              void act(() => api.cancelTask(task.id))
-                            }
-                          >
-                            停止任务
-                          </Button>
-                        </div>
-                      )}
-                    </section>
-                  )}
               </div>
             </div>
           )}
@@ -641,14 +642,6 @@ export function ChatPage({
         />
       </div>
       <div className="composer-dock" ref={dock} data-waiting={waitingForUser}>
-        {(error || data.error) && (
-          <Toast
-            message={error || data.error}
-            // 连接断开是持续状态，提示不自动消失。
-            duration={data.error ? 0 : 4000}
-            onDismiss={() => setError("")}
-          />
-        )}
         <ComposerDeck>
           <ComposerField
             id={inputId}
@@ -767,6 +760,12 @@ export function ChatPage({
               />
             </div>
             <div className="composer-submit">
+              {runProblem && <ErrorDetailsButton error={runProblem} />}
+              {task?.state === "blocked" && (
+                <IconButton aria-label={t.common.retry} title={t.common.retry} onClick={() => void act(() => api.resumeTask(task.id))}>
+                  <RefreshIcon className="button-icon" />
+                </IconButton>
+              )}
               <ContextMeter
                 used={contextUsed}
                 window={contextWindow}
@@ -801,67 +800,18 @@ export function ChatPage({
                   }}
                 />
               </div>
-              {/* 运行中停止照常可用；写了新草稿就同时显示发送，发送即打断上一轮。 */}
-              {busy && (
-                <ComposerAction
-                  aria-label={
-                    interrupting
-                      ? "正在停止"
-                      : waitingForUser
-                        ? t.chat.cancelTask
-                        : t.chat.stop
-                  }
-                  title={
-                    interrupting
-                      ? "正在停止"
-                      : waitingForUser
-                        ? t.chat.cancelTask
-                        : t.chat.stop
-                  }
-                  aria-busy={interrupting}
-                  disabled={interrupting}
-                  data-stopping={interrupting}
-                  onClick={() => {
-                    if (!task || stopping) return;
-                    setStopping(true);
-                    setError("");
-                    void api
-                      .cancelTask(task.id)
-                      .then(reload)
-                      .catch((reason: unknown) => {
-                        if (
-                          !alive.current ||
-                          current.current !== task.conversationId
-                        )
-                          return;
-                        setStopping(false);
-                        setError(readError(reason));
-                      });
-                  }}
-                >
-                  {interrupting ? (
-                    <span className="activity-spinner" aria-hidden="true" />
-                  ) : (
-                    <StopIcon className="button-icon" />
-                  )}
-                </ComposerAction>
-              )}
-              {(!busy || prompt.trim()) && (
-                <ComposerAction
-                  aria-label={t.chat.send}
-                  title={
-                    !bootstrap.models.length
-                      ? t.chat.addModelFirst
-                      : t.chat.send
-                  }
-                  disabled={
-                    sending || !prompt.trim() || !bootstrap.models.length
-                  }
-                  onClick={() => void send()}
-                >
-                  <SendIcon className="button-icon" />
-                </ComposerAction>
-              )}
+              <ComposerAction
+                action={composerAction}
+                pending={sending || interrupting}
+                aria-label={actionLabel}
+                title={
+                  composerAction === "send" && !bootstrap.models.length
+                    ? t.chat.addModelFirst
+                    : actionLabel
+                }
+                disabled={composerAction === "send" && !canSendDraft}
+                onClick={composerAction === "stop" ? stopTask : () => void send()}
+              />
             </div>
           </div>
         </ComposerDeck>

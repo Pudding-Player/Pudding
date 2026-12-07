@@ -193,7 +193,10 @@ pub fn user_plugin_directory(config_dir: &Path, config: &AppConfig) -> Option<Pa
         .plugins
         .directories
         .iter()
-        .find(|path| *path == &user)
+        .find(|path| {
+            crate::data_directory::relative_path(&user, path)
+                .is_some_and(|relative| relative.as_os_str().is_empty())
+        })
         .cloned()
 }
 

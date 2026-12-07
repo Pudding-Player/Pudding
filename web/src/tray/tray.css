@@ -71,7 +71,7 @@ body {
   margin: 0;
   padding: 7px 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius);
   color: var(--text);
   background: transparent;
   text-align: left;
@@ -122,7 +122,7 @@ body {
   margin: 7px 8px;
 }
 .tray-row kbd {
-  font: 10px var(--font-family);
+  font: var(--font-label) var(--font-family);
   letter-spacing: 0.2px;
   color: var(--secondary);
   white-space: nowrap;

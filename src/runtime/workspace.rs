@@ -3,6 +3,7 @@
 
 #[path = "workspace_io.rs"]
 mod workspace_io;
+pub use workspace_io::{resolve, search_excluding};
 
 use std::{
     fs,
