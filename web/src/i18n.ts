@@ -319,6 +319,33 @@ const zh = {
     memoryAnchors: "定位线索（使用前须核对，每行一项）",
   },
 
+  aiSetup: {
+    welcomeTitle: "AI 配置教程",
+    welcomeText: "接下来用一份示例配置，带你认识服务商、接口、密钥和模型设置。",
+    welcomePrepare: "教程无需真实密钥，不会保存模型配置或发送请求。",
+    start: "开始教程",
+    guide: "配置教程",
+    previous: "上一步",
+    next: "下一步",
+    done: "确定",
+    exampleName: "教程示例",
+    providerTitle: "选择 AI 服务商",
+    providerText:
+      "实际配置时，在这里选择已开通 API 服务的平台。预设会填入连接参数；其他平台选择“自定义”，再给配置起一个容易辨认的名称。",
+    endpointTitle: "确认协议和接口地址",
+    endpointText:
+      "这里填写平台支持的协议和 API 地址，不是聊天网页地址。当前显示的是教程示例，实际配置时以平台接入文档为准。",
+    keyTitle: "填写 API Key",
+    keyText:
+      "API Key 来自平台的开发者后台，不是登录密码。这里使用示例密钥，无需输入真实密钥；本机模型通常不需要密钥。",
+    modelTitle: "获取并选择模型",
+    modelText:
+      "实际配置时，“获取模型”会读取平台列表，也可以手动填写完整模型 ID。教程只展示示例模型，不连接平台。",
+    saveTitle: "了解保存位置",
+    saveText: "实际配置完成后，点击这里保存。",
+    completed: "教程已完成。",
+  },
+
   models: {
     add: "添加",
     delete: "删除模型",
@@ -879,6 +906,35 @@ const en: Dict = {
     memoryVerification: "Verification (one per line)",
     memoryPitfalls: "When to stop or change approach (one per line)",
     memoryAnchors: "Location hints (verify before use, one per line)",
+  },
+
+  aiSetup: {
+    welcomeTitle: "AI setup tutorial",
+    welcomeText:
+      "Learn about providers, endpoints, API keys and models with an example configuration.",
+    welcomePrepare:
+      "No real API key is needed. The tutorial does not save model settings or send requests.",
+    start: "Start tutorial",
+    guide: "Setup tutorial",
+    previous: "Previous",
+    next: "Next",
+    done: "Confirm",
+    exampleName: "Tutorial example",
+    providerTitle: "Choose your AI provider",
+    providerText:
+      "When setting up a real model, choose a platform where you have API access. Presets fill in connection details. For another platform, choose Custom and name the configuration.",
+    endpointTitle: "Check the protocol and API address",
+    endpointText:
+      "These fields contain the protocol and API endpoint, not a chat website address. The values shown are examples. Use your provider’s API documentation for a real configuration.",
+    keyTitle: "Enter your API key",
+    keyText:
+      "API keys come from the provider’s developer console, not your account password. This example does not need a real key. Local models usually do not require one.",
+    modelTitle: "Fetch and choose a model",
+    modelText:
+      "In a real configuration, Fetch models reads the provider’s list. You can also enter a full model ID manually. This tutorial only displays an example and does not contact the provider.",
+    saveTitle: "Where to save",
+    saveText: "Save your configuration here when it is ready.",
+    completed: "Tutorial completed.",
   },
 
   models: {

@@ -225,6 +225,7 @@ impl AppController {
                 | "bridge.setLaunchBehavior"
                 | "bridge.restore"
                 | "model.save"
+                | "onboarding.completeAiSetup"
                 | "model.delete"
                 | "skill.setEnabled"
                 | "skill.install"
@@ -972,6 +973,11 @@ impl AppController {
                 self.reload_runtime()?;
                 Ok(json!({"saved":true}))
             }
+            "onboarding.completeAiSetup" => {
+                AppConfig::complete_ai_setup(&self.config_path)?;
+                self.config.lock().unwrap().onboarding.ai_setup_completed = true;
+                Ok(json!({"completed":true}))
+            }
             "model.delete" => self.delete_model(required(&params, "id")?),
             "skill.setEnabled" => {
                 let name = required(&params, "name")?;
@@ -1650,7 +1656,7 @@ impl AppController {
             })
             .collect::<Vec<_>>();
         Ok(
-            json!({"permission":permission,"configPath":self.config_path.display().to_string(),"models":models,"skills":skills,"plugins":plugins,"tools":extensions.tools.definitions().into_iter().chain(self.supervisor.native_plugin_tool_definitions()).collect::<Vec<_>>(),"runtimeToolLabels":self.supervisor.runtime_tool_labels(),"conversations":self.supervisor.journal.conversations()?,"tasks":self.supervisor.journal.list()?.iter().map(crate::runtime::types::public_run).collect::<Vec<_>>(),"strategies":self.supervisor.journal.strategies()?,"workflows":self.supervisor.task_summaries(None)?,"operations":self.operations.store.list()?,"resources":self.operations.store.resources()?,"diagnostics":self.operations.store.diagnostics()?,"notifications":self.operations.store.notifications(true)?,"conversationGroups":self.supervisor.journal.conversation_groups()?,"bridge":bridge_status}),
+            json!({"permission":permission,"configPath":self.config_path.display().to_string(),"onboarding":config.onboarding,"models":models,"skills":skills,"plugins":plugins,"tools":extensions.tools.definitions().into_iter().chain(self.supervisor.native_plugin_tool_definitions()).collect::<Vec<_>>(),"runtimeToolLabels":self.supervisor.runtime_tool_labels(),"conversations":self.supervisor.journal.conversations()?,"tasks":self.supervisor.journal.list()?.iter().map(crate::runtime::types::public_run).collect::<Vec<_>>(),"strategies":self.supervisor.journal.strategies()?,"workflows":self.supervisor.task_summaries(None)?,"operations":self.operations.store.list()?,"resources":self.operations.store.resources()?,"diagnostics":self.operations.store.diagnostics()?,"notifications":self.operations.store.notifications(true)?,"conversationGroups":self.supervisor.journal.conversation_groups()?,"bridge":bridge_status}),
         )
     }
 

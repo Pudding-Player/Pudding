@@ -87,7 +87,7 @@ export function TitleBar({
       onPointerDown={onDragPointerDown}
       onDoubleClick={onDragDoubleClick}
     >
-      <div className="title-bar-controls">
+      <div className="title-bar-controls" data-guide-window-controls="">
         <button
           type="button"
           className="title-bar-button"

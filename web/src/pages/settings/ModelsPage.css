@@ -23,6 +23,21 @@
 .model-page-head .secondary-action {
   flex-shrink: 0;
 }
+.model-page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+.model-guide-fields {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.model-form [data-ai-guide] {
+  scroll-margin-block: 16px;
+}
 
 .model-workspace {
   display: grid;

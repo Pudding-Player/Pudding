@@ -39,6 +39,9 @@
     "grants": [],
     "trustGrants": []
   },
+  "onboarding": {
+    "aiSetupCompleted": false
+  },
   "tray": {
     "enabled": true
   }

@@ -40,11 +40,17 @@ export function SettingsPage({
   section,
   onSection,
   reload,
+  modelGuideRequested,
+  onModelGuideStart,
+  onModelGuideClose,
 }: {
   bootstrap: Bootstrap;
   section: Section;
   onSection(section: Section | HelpOpen): void;
   reload(): Promise<void>;
+  modelGuideRequested?: boolean;
+  onModelGuideStart?(): void;
+  onModelGuideClose?(reason: "complete" | "dismiss"): void;
 }) {
   const t = useT();
   const theme = useTheme();
@@ -121,84 +127,97 @@ export function SettingsPage({
           aria-label={t.account.settings}
           tabIndex={section === "models" ? undefined : 0}
         >
-          <MotionSwitch viewKey={section} kind="panel" className="settings-panel">
-          {section === "models" ? (
-            <ModelsPage bootstrap={bootstrap} reload={reload} />
-          ) : section === "bridge" ? (
-            <BridgePage bootstrap={bootstrap} reload={reload} />
-          ) : section === "sponsor" ? (
-            <SponsorNote />
-          ) : section === "about" ? (
-            <AboutPage />
-          ) : (
-            <div className="settings-general">
-              <h2>{t.settings.general}</h2>
-              <section className="settings-group" data-theme-control-group="">
-                <SettingRow label={t.settings.theme}>
-                  <ThemeSwitch theme={theme} onChange={writeTheme} />
-                </SettingRow>
-                <SettingRow label={t.settings.language}>
-                  <Select
-                    label={t.settings.language}
-                    value={locale}
-                    options={LOCALE_OPTIONS}
-                    onChange={(value) => writeLocale(value as LocaleId)}
-                  />
-                </SettingRow>
-              </section>
-              <section className="settings-group">
-                <h3>{t.settings.dialogHeading}</h3>
-                <SettingRow label={t.settings.sendKey}>
-                  <Select
-                    label={t.settings.sendKey}
-                    value={sendKey}
-                    options={[
-                      { value: "enter", label: t.settings.sendKeyEnter },
-                      { value: "modifier", label: t.settings.sendKeyModifier },
-                    ]}
-                    onChange={(value) => {
-                      setSendKey(value);
-                      localStorage.setItem("pudding-send-key", value);
-                    }}
-                  />
-                </SettingRow>
-              </section>
-              <MemorySettings onManage={() => onSection("memory")} />
-              {trayEnabled !== null ? (
-                <section className="settings-group">
-                  <h3>{t.settings.tray}</h3>
-                  <SettingRow
-                    label={t.settings.trayIcon}
-                    hint={t.settings.trayIconHint}
-                  >
+          <MotionSwitch
+            viewKey={section}
+            kind="panel"
+            className="settings-panel"
+          >
+            {section === "models" ? (
+              <ModelsPage
+                bootstrap={bootstrap}
+                reload={reload}
+                guideRequested={modelGuideRequested}
+                onGuideStart={onModelGuideStart}
+                onGuideClose={onModelGuideClose}
+              />
+            ) : section === "bridge" ? (
+              <BridgePage bootstrap={bootstrap} reload={reload} />
+            ) : section === "sponsor" ? (
+              <SponsorNote />
+            ) : section === "about" ? (
+              <AboutPage />
+            ) : (
+              <div className="settings-general">
+                <h2>{t.settings.general}</h2>
+                <section className="settings-group" data-theme-control-group="">
+                  <SettingRow label={t.settings.theme}>
+                    <ThemeSwitch theme={theme} onChange={writeTheme} />
+                  </SettingRow>
+                  <SettingRow label={t.settings.language}>
                     <Select
-                      label={t.settings.trayIcon}
-                      value={trayEnabled ? "show" : "hide"}
+                      label={t.settings.language}
+                      value={locale}
+                      options={LOCALE_OPTIONS}
+                      onChange={(value) => writeLocale(value as LocaleId)}
+                    />
+                  </SettingRow>
+                </section>
+                <section className="settings-group">
+                  <h3>{t.settings.dialogHeading}</h3>
+                  <SettingRow label={t.settings.sendKey}>
+                    <Select
+                      label={t.settings.sendKey}
+                      value={sendKey}
                       options={[
-                        { value: "show", label: t.settings.trayShow },
-                        { value: "hide", label: t.settings.trayHide },
+                        { value: "enter", label: t.settings.sendKeyEnter },
+                        {
+                          value: "modifier",
+                          label: t.settings.sendKeyModifier,
+                        },
                       ]}
                       onChange={(value) => {
-                        const next = value === "show";
-                        setTrayEnabled(next);
-                        api
-                          .traySetEnabled(next)
-                          .catch(() => setTrayEnabled(!next));
+                        setSendKey(value);
+                        localStorage.setItem("pudding-send-key", value);
                       }}
                     />
                   </SettingRow>
                 </section>
-              ) : null}
-              <section className="settings-group">
-                <h3>{t.settings.configHeading}</h3>
-                <SettingRow label={t.settings.configFile} hint={configPath}>
-                  <Button variant="subtle" onClick={() => setEditing(true)}>
-                    {t.configEditor.editConfig}
-                  </Button>
-                </SettingRow>
-              </section>
-            </div>
-          )}
+                <MemorySettings onManage={() => onSection("memory")} />
+                {trayEnabled !== null ? (
+                  <section className="settings-group">
+                    <h3>{t.settings.tray}</h3>
+                    <SettingRow
+                      label={t.settings.trayIcon}
+                      hint={t.settings.trayIconHint}
+                    >
+                      <Select
+                        label={t.settings.trayIcon}
+                        value={trayEnabled ? "show" : "hide"}
+                        options={[
+                          { value: "show", label: t.settings.trayShow },
+                          { value: "hide", label: t.settings.trayHide },
+                        ]}
+                        onChange={(value) => {
+                          const next = value === "show";
+                          setTrayEnabled(next);
+                          api
+                            .traySetEnabled(next)
+                            .catch(() => setTrayEnabled(!next));
+                        }}
+                      />
+                    </SettingRow>
+                  </section>
+                ) : null}
+                <section className="settings-group">
+                  <h3>{t.settings.configHeading}</h3>
+                  <SettingRow label={t.settings.configFile} hint={configPath}>
+                    <Button variant="subtle" onClick={() => setEditing(true)}>
+                      {t.configEditor.editConfig}
+                    </Button>
+                  </SettingRow>
+                </section>
+              </div>
+            )}
           </MotionSwitch>
         </ScrollArea>
       </div>

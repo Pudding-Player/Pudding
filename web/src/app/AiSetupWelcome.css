@@ -1,0 +1,12 @@
+.sd-dialog.ai-setup-welcome {
+  width: min(480px, 100%);
+}
+.ai-setup-welcome .sd-dialog-body {
+  gap: 12px;
+}
+.ai-setup-welcome .sd-dialog-body p {
+  margin: 0;
+  color: var(--secondary);
+  font-size: 15px;
+  line-height: 1.7;
+}

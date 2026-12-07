@@ -305,6 +305,8 @@ export const api = {
     auth?: string;
     promptCache?: boolean;
   }) => invoke<{ saved: boolean }>("model.save", { model }),
+  completeAiSetup: (): Promise<{ completed: boolean }> =>
+    invoke("onboarding.completeAiSetup"),
   listModels: (probe: {
     id?: string;
     protocol: string;

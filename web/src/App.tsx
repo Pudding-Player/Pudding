@@ -16,6 +16,7 @@ import { TasksPage } from "./pages/tasks/TasksPage";
 import { SchedulesPage } from "./pages/tasks/SchedulesPage";
 import { UpdateDialog, hasReleaseNotes } from "./app/UpdateDialog";
 import { ReleaseNotifications } from "./app/ReleaseSettings";
+import { AiSetupWelcome } from "./app/AiSetupWelcome";
 import { restoreTheme } from "./appearance";
 import { restoreLocale } from "./appearance/locale";
 import {
@@ -68,6 +69,27 @@ export default function App() {
       localStorage.getItem("pudding-version") !== __APP_VERSION__,
   );
   const [composingNewChat, setComposingNewChat] = useState(false);
+  const [aiSetupNotice, setAiSetupNotice] = useState(false);
+  const [aiSetup, setAiSetup] = useState<
+    "pending" | "welcome" | "configuring" | "idle"
+  >("pending");
+  const aiSetupScope = useRef("");
+
+  useEffect(() => {
+    if (!bootstrap) return;
+    const key = bootstrap.configPath;
+    if (aiSetupScope.current === key) return;
+    aiSetupScope.current = key;
+    if (!bootstrap.onboarding?.aiSetupCompleted) {
+      setAiSetup("welcome");
+      setReleaseNotesOpen(false);
+    } else setAiSetup("idle");
+  }, [bootstrap]);
+
+  useEffect(() => {
+    if (aiSetup !== "configuring" || page === "models") return;
+    setPage("models");
+  }, [aiSetup, page]);
 
   useEffect(
     () =>
@@ -95,9 +117,9 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!releaseNotesOpen) return;
+    if (!releaseNotesOpen || aiSetup !== "idle") return;
     localStorage.setItem("pudding-version", __APP_VERSION__);
-  }, [releaseNotesOpen]);
+  }, [releaseNotesOpen, aiSetup]);
 
   const reload = useCallback(async () => {
     const generation = ++bootstrapGeneration.current;
@@ -343,6 +365,14 @@ export default function App() {
           />
         ) : (
           <SettingsPage
+            modelGuideRequested={aiSetup === "configuring"}
+            onModelGuideStart={() => setAiSetup("configuring")}
+            onModelGuideClose={(reason) => {
+              if (reason === "complete") {
+                setAiSetup("idle");
+                setAiSetupNotice(true);
+              }
+            }}
             bootstrap={bootstrap}
             section={
               visiblePage === "models" ||
@@ -379,11 +409,25 @@ export default function App() {
         />
       )}
       <UpdateDialog
-        open={releaseNotesOpen}
+        open={releaseNotesOpen && aiSetup === "idle"}
         initialTab={releaseNotesTab}
         onClose={() => setReleaseNotesOpen(false)}
       />
-      <ReleaseNotifications paused={releaseNotesOpen} />
+      <AiSetupWelcome
+        open={aiSetup === "welcome"}
+        onStart={() => {
+          setPage("models");
+          setDetailsOpen(false);
+          setAiSetup("configuring");
+        }}
+      />
+      {aiSetupNotice && (
+        <Toast
+          message={t.aiSetup.completed}
+          onDismiss={() => setAiSetupNotice(false)}
+        />
+      )}
+      <ReleaseNotifications paused={releaseNotesOpen || aiSetup !== "idle"} />
     </AppShell>
   );
 }

@@ -1,6 +1,6 @@
 import { FormField } from "@pudding/ui";
-import { Button, Badge } from "@pudding/ui";
-import { useRef, useState } from "react";
+import { Button, Badge, Guide, type GuideStep } from "@pudding/ui";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../../ipc/api";
 import { readError } from "../../session";
 import { Toast } from "@pudding/ui/overlay/Toast";
@@ -134,9 +134,15 @@ function contextSuggestion(form: ModelForm, reported: Record<string, number>) {
 export function ModelsPage({
   bootstrap,
   reload,
+  guideRequested,
+  onGuideStart,
+  onGuideClose,
 }: {
   bootstrap: Bootstrap;
   reload(): Promise<void>;
+  guideRequested?: boolean | undefined;
+  onGuideStart?: (() => void) | undefined;
+  onGuideClose?: ((reason: "complete" | "dismiss") => void) | undefined;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -160,6 +166,16 @@ export function ModelsPage({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [askingDelete, setAskingDelete] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  // 教程只借用表单展示示例，结束后原样恢复用户尚未保存的编辑内容。
+  const beforeGuide = useRef<{
+    selectedId: string;
+    form: ModelForm;
+    catalog: string[];
+    contextWindows: Record<string, number>;
+    advanced: boolean;
+    showKey: boolean;
+  } | null>(null);
   const creating = selectedId === "new";
   const preset = presetById(form.preset);
   const needsKey = preset?.needsKey !== false;
@@ -201,6 +217,32 @@ export function ModelsPage({
     }
     choose("new");
   };
+  const startGuide = () => {
+    if (guideOpen || busy || listing) return;
+    beforeGuide.current = {
+      selectedId,
+      form,
+      catalog,
+      contextWindows,
+      advanced,
+      showKey,
+    };
+    resetEditor("new", {
+      ...emptyForm("tutorial-example"),
+      preset: "custom",
+      name: t.aiSetup.exampleName,
+      protocol: "openai-chat",
+      baseUrl: "https://api.example.com/v1",
+      apiKey: "sk-tutorial-example",
+      model: "example-model",
+    });
+    setCatalog(["example-model"]);
+    setGuideOpen(true);
+    onGuideStart?.();
+  };
+  useEffect(() => {
+    if (guideRequested) startGuide();
+  }, [guideRequested]);
   const updateForm = (next: (draft: ModelForm) => ModelForm) =>
     setForm((current) => {
       const updated = next(current);
@@ -237,8 +279,10 @@ export function ModelsPage({
         : {}),
     }));
   const fetchModels = async () => {
+    if (guideOpen) return;
     setListing(true);
     setError("");
+    setNotice("");
     try {
       const matched =
         preset != null &&
@@ -281,7 +325,8 @@ export function ModelsPage({
       setListing(false);
     }
   };
-  const save = async () => {
+  const save = async (): Promise<boolean> => {
+    if (guideOpen) return false;
     if (
       !form.name.trim() ||
       !form.protocol ||
@@ -289,10 +334,11 @@ export function ModelsPage({
       !form.model.trim()
     ) {
       setError(t.models.required);
-      return;
+      return false;
     }
     setBusy(true);
     setError("");
+    setNotice("");
     try {
       const { contextWindowManual: _manual, ...modelInput } = form;
       await api.saveModel(modelInput);
@@ -303,8 +349,23 @@ export function ModelsPage({
       drafts.current.set(form.id, saved);
       setForm(saved);
       setNotice(t.models.saved);
+      return true;
     } catch (reason) {
       setError(readError(reason));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const completeTutorial = async (): Promise<boolean> => {
+    setBusy(true);
+    try {
+      await api.completeAiSetup();
+      await reload();
+      return true;
+    } catch (reason) {
+      setError(readError(reason));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -312,17 +373,69 @@ export function ModelsPage({
   const modelOptions = Array.from(
     new Set([form.model, ...catalog].filter(Boolean)),
   ).map((id) => ({ value: id, label: id }));
-
+  const guideSteps: GuideStep[] = [
+    {
+      id: "provider",
+      element: '[data-ai-guide="provider"]',
+      title: t.aiSetup.providerTitle,
+      description: t.aiSetup.providerText,
+      side: "left",
+    },
+    {
+      id: "endpoint",
+      element: '[data-ai-guide="endpoint"]',
+      title: t.aiSetup.endpointTitle,
+      description: t.aiSetup.endpointText,
+      side: "left",
+    },
+    {
+      id: "key",
+      element: '[data-ai-guide="key"]',
+      title: t.aiSetup.keyTitle,
+      description: t.aiSetup.keyText,
+      side: "left",
+    },
+    {
+      id: "model",
+      element: '[data-ai-guide="model"]',
+      title: t.aiSetup.modelTitle,
+      description: t.aiSetup.modelText,
+      side: "left",
+    },
+    {
+      id: "save",
+      element: '[data-ai-guide="save"]',
+      title: t.aiSetup.saveTitle,
+      description: t.aiSetup.saveText,
+      side: "top",
+      align: "end",
+    },
+  ];
   return (
     <div className="model-settings">
-      <header className="model-page-head">
+      <header className="model-page-head" inert={guideOpen}>
         <h2>{t.settings.models}</h2>
-        <Button variant="secondary" type="button" onClick={add}>
-          <PlusIcon className="button-icon" />
-          {t.models.addModel}
-        </Button>
+        <div className="model-page-actions">
+          <Button
+            variant="subtle"
+            type="button"
+            disabled={busy || listing || guideOpen}
+            onClick={startGuide}
+          >
+            {t.aiSetup.guide}
+          </Button>
+          <Button
+            variant="secondary"
+            type="button"
+            onClick={add}
+            disabled={busy}
+          >
+            <PlusIcon className="button-icon" />
+            {t.models.addModel}
+          </Button>
+        </div>
       </header>
-      <div className="model-workspace">
+      <div className="model-workspace" inert={guideOpen}>
         <nav className="model-list" aria-label={t.models.configured}>
           {creating && (
             <button
@@ -366,19 +479,23 @@ export function ModelsPage({
         >
           <form
             className="model-form"
+            inert={guideOpen}
+            noValidate={guideOpen}
             onSubmit={(event) => {
               event.preventDefault();
-              void save();
+              if (!guideOpen) void save();
             }}
           >
             <div className="model-form-scroll" data-select-boundary="true">
               <header className="model-form-head">
                 <h3>
-                  {creating
-                    ? t.models.addModel
-                    : (selected?.name ?? t.settings.models)}
+                  {guideOpen
+                    ? t.aiSetup.exampleName
+                    : creating
+                      ? t.models.addModel
+                      : (selected?.name ?? t.settings.models)}
                 </h3>
-                {dirty && <Badge>{t.models.unsaved}</Badge>}
+                {dirty && !guideOpen && <Badge>{t.models.unsaved}</Badge>}
                 {selected?.active && (
                   <Badge active>{t.models.defaultModel}</Badge>
                 )}
@@ -390,67 +507,73 @@ export function ModelsPage({
                 <Toast message={notice} onDismiss={() => setNotice("")} />
               )}
               <section className="form-section">
-                <FormField label={<>{t.models.provider}</>}>
-                  <Select
-                    label={t.models.provider}
-                    placeholder={t.models.pickProvider}
-                    value={form.preset}
-                    options={presetOptions(locale)}
-                    onChange={applyPreset}
-                  />
-                </FormField>
-                {(preset?.platformUrl || preset?.keyUrl) && (
-                  <div className="model-provider-links">
-                    {preset?.platformUrl && (
-                      <a
-                        className="model-provider-link"
-                        href={preset.platformUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        {t.models.developerPlatform}
-                      </a>
-                    )}
-                    {preset?.keyUrl && (
-                      <a
-                        className="model-provider-link"
-                        href={preset.keyUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        {t.models.getKey}
-                      </a>
-                    )}
-                  </div>
-                )}
-                <FormField label={<>{t.models.nameLabel}</>}>
-                  <input
-                    required
-                    value={form.name}
-                    placeholder={t.models.providerExample}
-                    onChange={(event) => change("name", event.target.value)}
-                  />
-                </FormField>
-                <FormField label={<>{t.models.protocol}</>}>
-                  <Select
-                    label={t.models.protocol}
-                    placeholder={t.models.pickProtocol}
-                    value={form.protocol}
-                    options={protocols(t)}
-                    onChange={(value) => change("protocol", value)}
-                  />
-                </FormField>
-                <FormField label={<>{t.models.apiAddr}</>}>
-                  <input
-                    type="url"
-                    required
-                    placeholder="https://api.example.com/v1"
-                    value={form.baseUrl}
-                    onChange={(event) => change("baseUrl", event.target.value)}
-                  />
-                </FormField>
+                <div className="model-guide-fields" data-ai-guide="provider">
+                  <FormField label={<>{t.models.provider}</>}>
+                    <Select
+                      label={t.models.provider}
+                      placeholder={t.models.pickProvider}
+                      value={form.preset}
+                      options={presetOptions(locale)}
+                      onChange={applyPreset}
+                    />
+                  </FormField>
+                  {(preset?.platformUrl || preset?.keyUrl) && (
+                    <div className="model-provider-links">
+                      {preset?.platformUrl && (
+                        <a
+                          className="model-provider-link"
+                          href={preset.platformUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {t.models.developerPlatform}
+                        </a>
+                      )}
+                      {preset?.keyUrl && (
+                        <a
+                          className="model-provider-link"
+                          href={preset.keyUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {t.models.getKey}
+                        </a>
+                      )}
+                    </div>
+                  )}
+                  <FormField label={<>{t.models.nameLabel}</>}>
+                    <input
+                      required
+                      value={form.name}
+                      placeholder={t.models.providerExample}
+                      onChange={(event) => change("name", event.target.value)}
+                    />
+                  </FormField>
+                </div>
+                <div className="model-guide-fields" data-ai-guide="endpoint">
+                  <FormField label={<>{t.models.protocol}</>}>
+                    <Select
+                      label={t.models.protocol}
+                      placeholder={t.models.pickProtocol}
+                      value={form.protocol}
+                      options={protocols(t)}
+                      onChange={(value) => change("protocol", value)}
+                    />
+                  </FormField>
+                  <FormField label={<>{t.models.apiAddr}</>}>
+                    <input
+                      type="url"
+                      required
+                      placeholder="https://api.example.com/v1"
+                      value={form.baseUrl}
+                      onChange={(event) =>
+                        change("baseUrl", event.target.value)
+                      }
+                    />
+                  </FormField>
+                </div>
                 {needsKey && (
-                  <FormField label={<>API Key</>}>
+                  <FormField label={<>API Key</>} data-ai-guide="key">
                     <div className="key-field">
                       <input
                         type={showKey ? "text" : "password"}
@@ -509,7 +632,7 @@ export function ModelsPage({
                     </div>
                   </FormField>
                 )}
-                <div className="model-field">
+                <div className="model-field" data-ai-guide="model">
                   <span>{t.models.modelLabel}</span>
                   <div className="model-pick">
                     {catalog.length ? (
@@ -632,7 +755,7 @@ export function ModelsPage({
                 </div>
               </section>
             </div>
-            <footer className="detail-actions">
+            <footer className="detail-actions" data-ai-guide="save">
               {selected && !selected.active && (
                 <Button
                   type="button"
@@ -702,6 +825,33 @@ export function ModelsPage({
             : t.models.deleteLastNote}
         </p>
       </ConfirmDialog>
+      <Guide
+        dismissible={false}
+        open={guideOpen}
+        steps={guideSteps}
+        nextDisabled={busy}
+        onNext={(_step, index) =>
+          index === guideSteps.length - 1 ? completeTutorial() : true
+        }
+        labels={{
+          previous: t.aiSetup.previous,
+          next: t.aiSetup.next,
+          done: t.aiSetup.done,
+        }}
+        onClose={(reason) => {
+          setGuideOpen(false);
+          const previous = beforeGuide.current;
+          if (previous) {
+            resetEditor(previous.selectedId, previous.form);
+            setCatalog(previous.catalog);
+            setContextWindows(previous.contextWindows);
+            setAdvanced(previous.advanced);
+            setShowKey(previous.showKey);
+            beforeGuide.current = null;
+          }
+          onGuideClose?.(reason);
+        }}
+      />
     </div>
   );
 }

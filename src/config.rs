@@ -258,6 +258,13 @@ impl Default for TrayConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OnboardingConfig {
+    #[serde(default)]
+    pub ai_setup_completed: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppConfig {
@@ -275,6 +282,8 @@ pub struct AppConfig {
     pub hooks: Vec<crate::runtime::host::hooks::HttpHookConfig>,
     #[serde(default)]
     pub tray: TrayConfig,
+    #[serde(default)]
+    pub onboarding: OnboardingConfig,
 }
 
 impl AppConfig {
@@ -618,6 +627,14 @@ impl AppConfig {
             if resolved_token == value["bridge"]["token"] {
                 value["bridge"]["token"] = raw_token;
             }
+            Ok(())
+        })
+    }
+
+    /// 教程完成只写入已读状态，不保存示例配置或改变运行时。
+    pub fn complete_ai_setup(path: &Path) -> Result<()> {
+        update_raw(path, |value| {
+            value["onboarding"]["aiSetupCompleted"] = serde_json::json!(true);
             Ok(())
         })
     }
