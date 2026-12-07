@@ -34,7 +34,7 @@ impl PermissionMode {
             (
                 PermissionMode::FullAccess,
                 "完全控制",
-                "一律直接执行，不再询问。删除和大范围覆盖也直接做",
+                "一律直接执行，不再询问。",
             ),
         ]
     }

@@ -456,7 +456,7 @@ export const PREVIEW_PERMISSION: PermissionState = {
     {
       value: "fullAccess",
       label: "完全控制",
-      description: "一律直接执行，不再询问。删除和大范围覆盖也直接做",
+      description: "一律直接执行，不再询问。",
     },
   ],
 };
