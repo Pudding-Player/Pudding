@@ -39,7 +39,6 @@ export function TitleBar({
   const barRef = useRef<HTMLDivElement>(null);
   const navigationRef = useRef<HTMLDivElement>(null);
   const controlsRef = useRef<HTMLElement>(null);
-  const newChatRef = useRef<HTMLDivElement>(null);
   const hasSidebar = Boolean(sidebar);
   const hasNavigation = Boolean(navigation);
 
@@ -74,9 +73,8 @@ export function TitleBar({
     const navigationControls = navigationRef.current;
     const controls = controlsRef.current;
     if (!bar || !controls) return;
-    const newChat = newChatRef.current;
     const reportGeometry = () => {
-      const rightWidth = controls.offsetWidth + (newChat?.offsetWidth ?? 0);
+      const rightWidth = controls.offsetWidth;
       bar.style.right = `${rightWidth}px`;
       const leftBounds = navigationControls?.getBoundingClientRect();
       window.ipc?.postMessage(
@@ -97,7 +95,6 @@ export function TitleBar({
     const resize = new ResizeObserver(reportGeometry);
     if (navigationControls) resize.observe(navigationControls);
     resize.observe(controls);
-    if (newChat) resize.observe(newChat);
     return () => resize.disconnect();
   }, [canMaximize, hasSidebar, hasNavigation]);
 
@@ -163,12 +160,9 @@ export function TitleBar({
               </IconButton>
             </>
           )}
-        </div>
-      </div>
-      {sidebar && (
-        <div ref={newChatRef} className="title-bar-new-chat">
-          {sidebar.onNewChat && (
+          {sidebar?.onNewChat && (
             <IconButton
+              className="title-bar-new-chat"
               title={t.nav.newChat}
               aria-label={t.nav.newChat}
               onClick={sidebar.onNewChat}
@@ -177,7 +171,7 @@ export function TitleBar({
             </IconButton>
           )}
         </div>
-      )}
+      </div>
       <nav
         ref={controlsRef}
         className="title-bar-controls"

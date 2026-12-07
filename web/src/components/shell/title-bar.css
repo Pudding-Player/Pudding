@@ -47,23 +47,11 @@
   rotate: 180deg;
 }
 
-.title-bar-new-chat {
-  position: fixed;
-  inset: 0 var(--title-bar-controls-width) auto auto;
-  z-index: 330;
-  height: var(--title-bar-height);
-  display: flex;
-  align-items: center;
-  pointer-events: auto;
-  app-region: no-drag;
+.title-bar-navigation .title-bar-new-chat {
+  margin-inline-start: 4px;
 }
 
-.title-bar-new-chat .icon-button {
-  margin-inline-end: 6px;
-}
-
-.title-bar-navigation .icon-button,
-.title-bar-new-chat .icon-button {
+.title-bar-navigation .icon-button {
   width: 32px;
   height: 28px;
   min-width: 32px;
