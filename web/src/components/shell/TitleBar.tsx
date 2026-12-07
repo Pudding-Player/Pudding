@@ -7,7 +7,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { IconButton } from "@pudding/ui";
-import { BrandIcon, PlusIcon, SidebarIcon, Wordmark } from "@pudding/ui/icons";
+import { PlusIcon, SidebarIcon, Wordmark } from "@pudding/ui/icons";
 import { api } from "../../ipc/api";
 import { useT } from "../../i18n";
 import "./title-bar.css";
@@ -31,7 +31,8 @@ export function TitleBar({
   const t = useT();
   const barRef = useRef<HTMLDivElement>(null);
   const controlsRef = useRef<HTMLElement>(null);
-  const sidebarActionsRef = useRef<HTMLDivElement>(null);
+  const sidebarToggleRef = useRef<HTMLDivElement>(null);
+  const newChatRef = useRef<HTMLDivElement>(null);
   const hasSidebar = Boolean(sidebar);
 
   useLayoutEffect(() => {
@@ -64,22 +65,31 @@ export function TitleBar({
     const bar = barRef.current;
     const controls = controlsRef.current;
     if (!bar || !controls) return;
-    const sidebarActions = sidebarActionsRef.current;
+    const sidebarToggle = sidebarToggleRef.current;
+    const newChat = newChatRef.current;
     const reportGeometry = () => {
-      const width = controls.offsetWidth + (sidebarActions?.offsetWidth ?? 0);
-      bar.style.right = `${width}px`;
+      const leftWidth = sidebarToggle?.offsetWidth ?? 0;
+      const rightWidth = controls.offsetWidth + (newChat?.offsetWidth ?? 0);
+      bar.style.left = `${leftWidth}px`;
+      bar.style.right = `${rightWidth}px`;
       window.ipc?.postMessage(
         JSON.stringify({
           id: crypto.randomUUID(),
           method: "window.setDragStrip",
-          params: { height: bar.offsetHeight, controls: width, maximize: canMaximize },
+          params: {
+            height: bar.offsetHeight,
+            leftControls: leftWidth,
+            controls: rightWidth,
+            maximize: canMaximize,
+          },
         }),
       );
     };
     reportGeometry();
     const resize = new ResizeObserver(reportGeometry);
     resize.observe(controls);
-    if (sidebarActions) resize.observe(sidebarActions);
+    if (sidebarToggle) resize.observe(sidebarToggle);
+    if (newChat) resize.observe(newChat);
     return () => resize.disconnect();
   }, [canMaximize, hasSidebar]);
 
@@ -96,26 +106,8 @@ export function TitleBar({
 
   return createPortal(
     <div className="title-bar-host" data-can-maximize={canMaximize}>
-      <div
-        ref={barRef}
-        className="title-bar"
-        onPointerDown={onDragPointerDown}
-        onDoubleClick={onDragDoubleClick}
-      >
-        <BrandIcon className="title-bar-icon" />
-        <Wordmark className="title-bar-wordmark" />
-      </div>
       {sidebar && (
-        <div ref={sidebarActionsRef} className="title-bar-sidebar-actions">
-          {sidebar.onNewChat && (
-            <IconButton
-              title={t.nav.newChat}
-              aria-label={t.nav.newChat}
-              onClick={sidebar.onNewChat}
-            >
-              <PlusIcon className="button-icon" />
-            </IconButton>
-          )}
+        <div ref={sidebarToggleRef} className="title-bar-sidebar-toggle">
           <IconButton
             title={sidebar.label}
             aria-label={sidebar.label}
@@ -125,6 +117,27 @@ export function TitleBar({
           >
             <SidebarIcon className="button-icon" />
           </IconButton>
+        </div>
+      )}
+      <div
+        ref={barRef}
+        className="title-bar"
+        onPointerDown={onDragPointerDown}
+        onDoubleClick={onDragDoubleClick}
+      >
+        <Wordmark className="title-bar-wordmark" />
+      </div>
+      {sidebar && (
+        <div ref={newChatRef} className="title-bar-new-chat">
+          {sidebar.onNewChat && (
+            <IconButton
+              title={t.nav.newChat}
+              aria-label={t.nav.newChat}
+              onClick={sidebar.onNewChat}
+            >
+              <PlusIcon className="button-icon" />
+            </IconButton>
+          )}
         </div>
       )}
       <nav

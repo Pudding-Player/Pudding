@@ -243,6 +243,7 @@ fn production_caption_and_mascot() {
                 "window.drag" => window_chrome::begin_system_drag(hwnd),
                 "window.setDragStrip" => window_chrome::set_drag_strip(
                     value["params"]["height"].as_f64().unwrap(),
+                    value["params"]["leftControls"].as_f64().unwrap_or(0.0),
                     value["params"]["controls"].as_f64().unwrap(),
                     true,
                 ),

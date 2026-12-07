@@ -22,21 +22,12 @@
   height: var(--title-bar-height);
   display: flex;
   align-items: center;
-  gap: 4px;
   padding-inline: 12px;
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
   app-region: drag;
   pointer-events: auto;
-}
-
-.title-bar .title-bar-icon {
-  display: block;
-  width: 24px;
-  height: 24px;
-  flex: none;
-  pointer-events: none;
 }
 
 .title-bar-wordmark {
@@ -48,20 +39,32 @@
   pointer-events: none;
 }
 
-.title-bar-sidebar-actions {
+.title-bar-sidebar-toggle,
+.title-bar-new-chat {
   position: fixed;
-  inset: 0 var(--title-bar-controls-width) auto auto;
   z-index: 330;
   height: var(--title-bar-height);
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding-inline-end: 6px;
   pointer-events: auto;
   app-region: no-drag;
 }
 
-.title-bar-sidebar-actions .icon-button {
+.title-bar-sidebar-toggle {
+  inset: 0 auto auto 0;
+  padding-inline-start: 12px;
+}
+
+.title-bar-new-chat {
+  inset: 0 var(--title-bar-controls-width) auto auto;
+}
+
+.title-bar-new-chat .icon-button {
+  margin-inline-end: 6px;
+}
+
+.title-bar-sidebar-toggle .icon-button,
+.title-bar-new-chat .icon-button {
   width: 32px;
   height: 28px;
   min-width: 32px;
