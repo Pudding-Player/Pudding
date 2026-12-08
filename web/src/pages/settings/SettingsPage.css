@@ -238,3 +238,55 @@
 .lan-settings-details .setting-row {
   border-bottom: 0;
 }
+
+.lan-settings-details .setting-row-copy {
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.lan-settings-details .setting-row-hint {
+  flex: 1 1 16rem;
+  overflow: visible;
+  white-space: normal;
+}
+
+.lan-settings-address {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lan-settings-address .icon-button {
+  flex-shrink: 0;
+  border-radius: var(--radius);
+}
+
+.lan-settings-address-value,
+.lan-settings-address-input {
+  min-width: 0;
+  animation: lan-address-enter var(--motion-fast) var(--ease-enter) both;
+}
+
+.lan-settings-address-value {
+  overflow-wrap: anywhere;
+}
+
+.lan-settings-address-input {
+  width: 17rem;
+  height: var(--control-height);
+  padding: 0 10px;
+  border: var(--border-width, 1px) solid var(--border);
+  border-radius: var(--radius);
+}
+
+@keyframes lan-address-enter {
+  from {
+    opacity: 0.78;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

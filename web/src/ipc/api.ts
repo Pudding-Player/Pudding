@@ -216,6 +216,7 @@ function sendWindow(method: string) {
 export const api = {
   lanState: () => invoke<LanControlState>("lan.status"),
   setLanEnabled: (enabled: boolean) => invoke<LanControlState>("lan.setEnabled", { enabled }),
+  setLanAddress: (address: string) => invoke<LanControlState>("lan.setAddress", { address }),
   memoryState: () =>
     invoke<{ enabled: boolean; revision?: string; reviewing?: boolean }>(
       "memory.state",

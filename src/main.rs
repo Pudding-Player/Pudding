@@ -1661,6 +1661,10 @@ fn dispatch_ipc(
                     .as_bool()
                     .ok_or_else(|| pudding::Error::Config("enabled is required".into()))
                     .and_then(|enabled| lan.set_enabled(enabled)),
+                "lan.setAddress" => request.params["address"]
+                    .as_str()
+                    .ok_or_else(|| pudding::Error::Config("局域网页面地址无效".into()))
+                    .and_then(|address| lan.set_address(address)),
                 _ => controller.handle(&request.method, request.params, emit),
             };
             let response = match result {

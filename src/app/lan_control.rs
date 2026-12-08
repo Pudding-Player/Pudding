@@ -38,6 +38,7 @@ struct Preferences {
     enabled: bool,
     address: Option<Ipv4Addr>,
     port: u16,
+    requested_endpoint: Option<SocketAddrV4>,
     access_key: Option<Uuid>,
 }
 
@@ -47,6 +48,7 @@ impl Default for Preferences {
             enabled: false,
             address: None,
             port: DEFAULT_PORT,
+            requested_endpoint: None,
             access_key: None,
         }
     }
@@ -140,6 +142,26 @@ impl LanControl {
         Ok(snapshot(&state))
     }
 
+    pub fn set_address(&self, address: &str) -> Result<Value> {
+        let mut state = self.state.lock().unwrap();
+        if state.closed {
+            return Err(Error::Conflict("Pudding 正在退出".into()));
+        }
+        if !state.preferences.enabled {
+            return Err(Error::Conflict("请先开启局域网控制".into()));
+        }
+        let mut next = state.preferences.clone();
+        let current_endpoint = state.running.as_ref().map(|running| running.endpoint);
+        let port = current_endpoint
+            .or(next.requested_endpoint)
+            .map_or(next.port, |endpoint| endpoint.port());
+        next.requested_endpoint = parse_address(address, port)?;
+        let networks = network::available()?;
+        self.start(&mut state, next, &networks)?;
+        self.changed.notify_one();
+        Ok(snapshot(&state))
+    }
+
     pub fn shutdown(&self) {
         let mut state = self.state.lock().unwrap();
         state.closed = true;
@@ -186,17 +208,51 @@ impl LanControl {
     }
 
     fn start(&self, state: &mut State, mut next: Preferences, networks: &[Network]) -> Result<()> {
-        let network = networks
-            .iter()
-            .find(|network| Some(network.address) == next.address)
-            .or_else(|| networks.first())
-            .copied()
-            .ok_or_else(|| {
-                Error::Config("未找到可用的局域网 IPv4 地址，请检查电脑的网络连接".into())
-            })?;
-        let (listener, port) = bind(network.address, next.port)?;
-        next.address = Some(network.address);
-        next.port = port;
+        let requested = next.requested_endpoint;
+        let network = if let Some(endpoint) = requested {
+            networks
+                .iter()
+                .find(|network| network.address == *endpoint.ip())
+                .ok_or_else(|| Error::Config("请输入本机当前可用的局域网 IPv4 地址".into()))?
+        } else {
+            networks
+                .iter()
+                .find(|network| Some(network.address) == next.address)
+                .or_else(|| networks.first())
+                .ok_or_else(|| {
+                    Error::Config("未找到可用的局域网 IPv4 地址，请检查电脑的网络连接".into())
+                })?
+        };
+        let preferred = SocketAddrV4::new(
+            network.address,
+            requested.map_or(next.port, |endpoint| endpoint.port()),
+        );
+        if state.running.as_ref().is_some_and(|running| {
+            running.endpoint == preferred
+                && running.host.network == *network
+                && running.available(networks)
+        }) {
+            if requested.is_none() {
+                next.address = Some(network.address);
+            }
+            if next != state.preferences {
+                self.save(&next)?;
+                state.preferences = next;
+            }
+            state.problem = None;
+            return Ok(());
+        }
+        // 先绑定新地址，再替换旧监听。地址不可用或写入失败时，当前访问链接仍有效。
+        let (listener, port) = if requested.is_some() {
+            let listener = TcpListener::bind(preferred)
+                .map_err(|error| Error::Config(format!("无法监听 {preferred}：{error}")))?;
+            (listener, preferred.port())
+        } else {
+            let (listener, port) = bind(network.address, next.port)?;
+            next.address = Some(network.address);
+            next.port = port;
+            (listener, port)
+        };
         let key = next
             .access_key
             .get_or_insert_with(Uuid::new_v4)
@@ -210,10 +266,11 @@ impl LanControl {
         if next != state.preferences {
             self.save(&next)?;
         }
+        let authority = authority(endpoint);
         let handler = Arc::new(WebHost {
-            network,
-            authority: endpoint.to_string(),
-            origin: format!("http://{endpoint}"),
+            network: *network,
+            origin: format!("http://{authority}"),
+            authority,
             session: format!("{:x}", Sha256::digest(format!("{endpoint}/{key}"))),
             key,
             app: self.app.clone(),
@@ -221,10 +278,42 @@ impl LanControl {
             bridge_changed: self.bridge_changed.clone(),
             accepting: AtomicBool::new(true),
         });
-        state.running = Some(Running::start(server, handler));
+        state.running = Some(Running::start(server, handler, endpoint));
         state.preferences = next;
         state.problem = None;
         Ok(())
+    }
+}
+
+fn parse_address(value: &str, port: u16) -> Result<Option<SocketAddrV4>> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let (endpoint, port) = match value.split_once("://") {
+        Some((scheme, endpoint)) if scheme.eq_ignore_ascii_case("http") => (endpoint, 80),
+        _ => (value, port),
+    };
+    let endpoint = endpoint.strip_suffix('/').unwrap_or(endpoint);
+    let parsed = endpoint.parse::<SocketAddrV4>().or_else(|_| {
+        endpoint
+            .parse::<Ipv4Addr>()
+            .map(|ip| SocketAddrV4::new(ip, port))
+    });
+    match parsed {
+        Ok(endpoint) if endpoint.port() != 0 => Ok(Some(endpoint)),
+        _ => Err(Error::Config(
+            "请输入本机局域网 IPv4 地址和有效端口，例如 192.168.1.20:47180".into(),
+        )),
+    }
+}
+
+fn authority(endpoint: SocketAddrV4) -> String {
+    // 浏览器会省略 HTTP 的默认端口，Host 和 Origin 均按实际发送的格式校验。
+    if endpoint.port() == 80 {
+        endpoint.ip().to_string()
+    } else {
+        endpoint.to_string()
     }
 }
 
@@ -232,7 +321,13 @@ fn snapshot(state: &State) -> Value {
     let address = state
         .running
         .as_ref()
-        .map(|running| format!("{}/", running.host.origin));
+        .map(|running| format!("{}/", running.host.origin))
+        .or_else(|| {
+            state
+                .preferences
+                .requested_endpoint
+                .map(|endpoint| format!("http://{}/", authority(endpoint)))
+        });
     let access_url = state
         .running
         .as_ref()
@@ -259,11 +354,12 @@ fn bind(address: Ipv4Addr, preferred: u16) -> Result<(TcpListener, u16)> {
 struct Running {
     server: Arc<Server>,
     host: Arc<WebHost>,
+    endpoint: SocketAddrV4,
     receiver: Option<JoinHandle<()>>,
 }
 
 impl Running {
-    fn start(server: Arc<Server>, host: Arc<WebHost>) -> Self {
+    fn start(server: Arc<Server>, host: Arc<WebHost>, endpoint: SocketAddrV4) -> Self {
         let receiver_server = server.clone();
         let receiver_host = host.clone();
         let receiver = thread::spawn(move || {
@@ -291,6 +387,7 @@ impl Running {
         Self {
             server,
             host,
+            endpoint,
             receiver: Some(receiver),
         }
     }

@@ -1,4 +1,5 @@
-import { Button, SettingRow, Switch, useMessage } from "@pudding/ui";
+import { Button, IconButton, SettingRow, Switch, useMessage } from "@pudding/ui";
+import { CheckIcon, EditIcon } from "@pudding/ui/icons";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../ipc/api";
 import type { LanControlState } from "../../ipc/lan";
@@ -10,6 +11,7 @@ export function LanControlSettings() {
   const t = useT();
   const message = useMessage();
   const [status, setStatus] = useState<LanControlState | null>(null);
+  const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
   const revision = useRef(0);
@@ -41,13 +43,14 @@ export function LanControlSettings() {
     };
   }, [enabled, message]);
 
-  const change = async (value: boolean) => {
+  const update = async (request: () => Promise<LanControlState>) => {
     if (pending.current) return;
     pending.current = true;
     revision.current++;
     setSaving(true);
     try {
-      setStatus(await api.setLanEnabled(value));
+      setStatus(await request());
+      setDraft(null);
     } catch (reason) {
       message.error(readError(reason));
     } finally {
@@ -55,6 +58,9 @@ export function LanControlSettings() {
       setSaving(false);
     }
   };
+
+  const change = (value: boolean) => update(() => api.setLanEnabled(value));
+  const saveAddress = (address: string) => update(() => api.setLanAddress(address));
 
   const copy = async (address: string) => {
     try {
@@ -67,6 +73,7 @@ export function LanControlSettings() {
 
   const details = lastExpanded.current;
   const accessUrl = details?.accessUrl;
+  const editLabel = draft === null ? t.lan.editAddress : t.lan.saveAddress;
   return (
     <section className="settings-group lan-settings" data-enabled={enabled}>
       <SettingRow label={t.lan.title} hint={t.lan.description}>
@@ -75,9 +82,55 @@ export function LanControlSettings() {
       <div className="lan-settings-details" data-open={enabled} aria-hidden={!enabled} inert={!enabled}>
         <div>
           {details && (
-            <SettingRow label={t.lan.address} hint={details.address ?? details.error ?? t.lan.preparing}>
+            <SettingRow
+              label={t.lan.address}
+              hint={
+                <span className="lan-settings-address">
+                  {draft === null ? (
+                    <span className="lan-settings-address-value" title={details.error ?? undefined}>
+                      {details.address ?? details.error ?? t.lan.preparing}
+                    </span>
+                  ) : (
+                    <input
+                      className="lan-settings-address-input"
+                      aria-label={t.lan.address}
+                      placeholder={t.lan.autoAddress}
+                      autoFocus
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={draft}
+                      readOnly={saving}
+                      onChange={(event) => setDraft(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing) return;
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void saveAddress(draft);
+                        } else if (event.key === "Escape" && !saving) {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setDraft(null);
+                        }
+                      }}
+                    />
+                  )}
+                  <IconButton
+                    type="button"
+                    aria-label={editLabel}
+                    title={editLabel}
+                    disabled={saving}
+                    onClick={() => {
+                      if (draft === null) setDraft(details.address ?? "");
+                      else void saveAddress(draft);
+                    }}
+                  >
+                    {draft === null ? <EditIcon className="button-icon" /> : <CheckIcon className="button-icon" />}
+                  </IconButton>
+                </span>
+              }
+            >
               {accessUrl ? (
-                <Button variant="secondary" onClick={() => void copy(accessUrl)}>
+                <Button variant="secondary" disabled={saving} onClick={() => void copy(accessUrl)}>
                   {t.lan.copy}
                 </Button>
               ) : (
