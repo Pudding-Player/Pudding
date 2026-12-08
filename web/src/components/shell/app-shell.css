@@ -891,14 +891,14 @@ body {
   /* 局部过渡会自动建立布局包含；常驻同一定位参照，避免固定层在开始和结束时换坐标系。 */
   contain: layout;
 }
-body[data-theme-reveal="true"] .app-conversations li,
-body[data-theme-reveal="true"] .app-group {
+:is(html, body)[data-theme-reveal="true"] .app-conversations li,
+:is(html, body)[data-theme-reveal="true"] .app-group {
   view-transition-name: none !important;
 }
-body[data-theme-reveal="true"]::view-transition-group(root) {
+:is(html, body)[data-theme-reveal="true"]::view-transition-group(root) {
   animation: theme-scope-hold 560ms linear;
 }
-body[data-theme-reveal="true"]::view-transition {
+:is(html, body)[data-theme-reveal="true"]::view-transition {
   pointer-events: none;
 }
 @keyframes theme-scope-hold {
@@ -909,22 +909,22 @@ body[data-theme-reveal="true"]::view-transition {
     opacity: 1;
   }
 }
-body[data-theme-reveal="true"]::view-transition-old(root) {
+:is(html, body)[data-theme-reveal="true"]::view-transition-old(root) {
   animation: none;
   mix-blend-mode: normal;
   z-index: 1;
 }
-body[data-theme-reveal="true"]::view-transition-new(root) {
+:is(html, body)[data-theme-reveal="true"]::view-transition-new(root) {
   animation: none;
   mix-blend-mode: normal;
   z-index: 2;
   clip-path: var(--theme-reveal-start, none);
 }
-body[data-theme-reveal-layer="old"]::view-transition-old(root) {
+:is(html, body)[data-theme-reveal-layer="old"]::view-transition-old(root) {
   z-index: 2;
   clip-path: var(--theme-reveal-start, none);
 }
-body[data-theme-reveal-layer="old"]::view-transition-new(root) {
+:is(html, body)[data-theme-reveal-layer="old"]::view-transition-new(root) {
   z-index: 1;
   clip-path: none;
 }

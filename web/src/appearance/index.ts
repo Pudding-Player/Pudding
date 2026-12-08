@@ -55,15 +55,14 @@ let wave: Wave | undefined;
 let generation = 0;
 const promoted = new Map<HTMLElement, () => void>();
 
+function visibleThemeControls() {
+  return Array.from(document.querySelectorAll<HTMLButtonElement>(".app-theme-switch")).filter(
+    (button) => button.getClientRects().length && !button.closest("[inert],[aria-hidden=true]"),
+  );
+}
+
 function promoteControls() {
-  for (const button of document.querySelectorAll<HTMLElement>(
-    ".app-theme-switch",
-  )) {
-    if (
-      !button.getClientRects().length ||
-      button.closest("[inert],[aria-hidden=true]")
-    )
-      continue;
+  for (const button of visibleThemeControls()) {
     const node =
       button.closest<HTMLElement>("[data-theme-control-group]") ?? button;
     if (promoted.has(node) || node.matches(":popover-open")) continue;
@@ -162,17 +161,39 @@ function promoteControls() {
     });
   }
 }
-function releaseControls() {
+
+function routeThemeSnapshotClick(event: MouseEvent) {
+  // 整页快照将触点交给 html；开关仍在原位置，允许点击同一个控件反转动画。
+  if (event.target !== document.documentElement || event.button !== 0 || event.detail === 0) return;
+  const button = visibleThemeControls().find((control) => {
+    const box = control.getBoundingClientRect();
+    return event.clientX >= box.left && event.clientX < box.right &&
+      event.clientY >= box.top && event.clientY < box.bottom;
+  });
+  if (!button) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.type === "click") button.click();
+}
+
+function releaseControls(scope: HTMLElement) {
+  window.removeEventListener("mousedown", routeThemeSnapshotClick, true);
+  window.removeEventListener("click", routeThemeSnapshotClick, true);
   for (const restore of promoted.values()) restore();
   promoted.clear();
-  delete document.body.dataset.themeReveal;
-  delete document.body.dataset.themeRevealLayer;
-  document.body.style.removeProperty("--theme-reveal-start");
+  delete scope.dataset.themeReveal;
+  delete scope.dataset.themeRevealLayer;
+  scope.style.removeProperty("--theme-reveal-start");
 }
 
 export function writeTheme(next: ThemeId, origin?: ThemeOrigin): Promise<void> {
-  // 捕获范围限定在 body，不回退到 document/html，避免根层截获控件连点。
-  const scope = document.body as Scope;
+  const root = document.documentElement;
+  const touch = root.dataset.touchViewport === "true";
+  // 手机 Chrome 的局部快照会叠入浏览器栏高度。整页快照使用浏览器自己的视口坐标。
+  const scope = (touch ? root : document.body) as Scope;
+  const startTransition = touch
+    ? document.startViewTransition?.bind(document)
+    : scope.startViewTransition?.bind(scope);
   if (wave?.to === next)
     return wave.transition.finished.catch(() => undefined);
   const token = ++generation;
@@ -197,7 +218,7 @@ export function writeTheme(next: ThemeId, origin?: ThemeOrigin): Promise<void> {
   previous?.animation?.cancel();
   wave = undefined;
   if (
-    !scope.startViewTransition ||
+    !startTransition ||
     motionDisabled() ||
     document.documentElement.dataset.theme === next
   ) {
@@ -206,12 +227,11 @@ export function writeTheme(next: ThemeId, origin?: ThemeOrigin): Promise<void> {
       previous?.transition.finished.catch(() => undefined) ?? Promise.resolve()
     ).then(() => {
       if (generation !== token) return;
-      releaseControls();
+      releaseControls(scope);
       syncThemeChrome(next);
     });
   }
-  // 触屏上的控件随页面一起合成，避免提升到顶层后脱离浏览器安全区。
-  if (document.documentElement.dataset.touchViewport !== "true") promoteControls();
+  if (!touch) promoteControls();
   const bounds = scope.getBoundingClientRect();
   const x = point.x - bounds.left,
     y = point.y - bounds.top;
@@ -228,17 +248,21 @@ export function writeTheme(next: ThemeId, origin?: ThemeOrigin): Promise<void> {
   scope.style.setProperty("--theme-reveal-start", startClip);
   let transition: ViewTransition;
   try {
-    transition = scope.startViewTransition(() => {
+    transition = startTransition(() => {
       if (generation === token) theme.write(next);
     });
   } catch {
     theme.write(next);
-    releaseControls();
+    releaseControls(scope);
     syncThemeChrome(next);
     return Promise.resolve();
   }
   const current: Wave = { transition, from, to: next, point, layer };
   wave = current;
+  if (touch) {
+    window.addEventListener("mousedown", routeThemeSnapshotClick, true);
+    window.addEventListener("click", routeThemeSnapshotClick, true);
+  }
   void transition.ready
     .then(() => {
       if (generation !== token) return;
@@ -268,7 +292,7 @@ export function writeTheme(next: ThemeId, origin?: ThemeOrigin): Promise<void> {
     .then(() => {
       if (generation === token) {
         wave = undefined;
-        releaseControls();
+        releaseControls(scope);
         syncThemeChrome(next);
       }
     });
