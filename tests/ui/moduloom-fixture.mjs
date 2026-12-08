@@ -7,9 +7,6 @@ export function installPuddingFixture({
   localStorage.setItem("pudding-version", version);
   localStorage.setItem("pudding-locale", "zh");
   localStorage.setItem("pudding-sidebar-collapsed", "false");
-  if (state !== "onboarding") {
-    localStorage.setItem("pudding-usage-guide:fixture/config.json", "true");
-  }
   if (frameless) window.__PUDDING_FRAMELESS__ = true;
   window.__TRAY_STATE__ = { dark: theme === "dark", active: true, bridge: true };
   const empty = state === "empty";
@@ -72,7 +69,11 @@ export function installPuddingFixture({
       Array.from({ length: 12 }, (_, index) => `第 ${index + 1} 项，重新读取任务配置与最近运行结果，核对名称、参数和启用状态，再保存回读结果。`)),
   ];
   const bootstrap = {
-    configPath: "fixture/config.json", onboarding: { aiSetupCompleted: state !== "onboarding" },
+    configPath: "fixture/config.json",
+    onboarding: {
+      aiSetupCompleted: state !== "onboarding",
+      usageGuideCompleted: state !== "onboarding",
+    },
     models: empty ? [] : [{ id: "model", model: "demo-model", name: "本地演示模型", protocol: "openai-chat", active: true, baseUrl: "https://model.invalid/v1" }],
     conversations: empty ? [] : [
       conversation("route", "采集路线配置"),
@@ -142,6 +143,9 @@ export function installPuddingFixture({
           bootstrap.onboarding.aiSetupCompleted = true;
           document.documentElement.dataset.qaModelTutorialCompleted = "true";
           document.documentElement.dataset.qaModelWrites = String(modelWrites);
+          result = { completed: true };
+        } else if (request.method === "onboarding.completeUsageGuide") {
+          bootstrap.onboarding.usageGuideCompleted = true;
           result = { completed: true };
         } else if (request.method === "conversation.get") {
           result = {

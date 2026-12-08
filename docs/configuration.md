@@ -94,6 +94,8 @@ PUDDING_CONFIG="$PWD/pudding.dev.config.json" cargo run --release
 
 完成状态由宿主保存在用户配置的 `onboarding.aiSetupCompleted` 中；缺省为 `false`。最后一步调用不带模型参数的 `onboarding.completeAiSetup`，宿主仅原子写入教程完成标记，不要求存在模型，不改变模型、默认模型或运行时。写入失败时保留未完成状态；关闭软件再打开仍需完成教程，清除浏览器缓存不会重置已完成状态。完成教程不代表已经配置好 AI，实际配置和保存由用户在教程外操作。
 
+软件使用引导的完成状态保存在同一份配置的 `onboarding.usageGuideCompleted` 中。桌面窗口和局域网页面启动时都读取宿主返回的状态。完成使用引导后，其他设备重新打开页面会读到同一记录。旧版桌面窗口中已完成的使用引导会在升级后迁入配置。
+
 ```json
 {
   "activeModel": "primary",

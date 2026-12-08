@@ -1,5 +1,8 @@
 import { Guide, type GuideStep } from "@pudding/ui/overlay/Guide";
+import { useMessage } from "@pudding/ui/overlay/Message";
 import { useT } from "../i18n";
+import { api } from "../ipc/api";
+import { readError } from "../session";
 
 export function usageGuideKey(configPath: string) {
   return `pudding-usage-guide:${configPath}`;
@@ -17,6 +20,7 @@ export function UsageGuide({
   onClose(reason: "complete" | "dismiss"): void;
 }) {
   const t = useT();
+  const message = useMessage();
   const steps: GuideStep[] = [
     {
       id: "sidebar",
@@ -61,6 +65,14 @@ export function UsageGuide({
       steps={steps}
       onNext={async (step) => {
         if (step.id === "sidebar") await revealSidebar();
+        if (step.id === "settings") {
+          try {
+            await api.completeUsageGuide();
+          } catch (reason) {
+            message.error(readError(reason));
+            return false;
+          }
+        }
         return true;
       }}
       labels={{

@@ -40,7 +40,8 @@
     "trustGrants": []
   },
   "onboarding": {
-    "aiSetupCompleted": false
+    "aiSetupCompleted": false,
+    "usageGuideCompleted": false
   },
   "tray": {
     "enabled": true

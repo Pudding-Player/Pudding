@@ -266,6 +266,8 @@ impl Default for TrayConfig {
 pub struct OnboardingConfig {
     #[serde(default)]
     pub ai_setup_completed: bool,
+    #[serde(default)]
+    pub usage_guide_completed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -638,6 +640,13 @@ impl AppConfig {
     pub fn complete_ai_setup(path: &Path) -> Result<()> {
         update_raw(path, |value| {
             value["onboarding"]["aiSetupCompleted"] = serde_json::json!(true);
+            Ok(())
+        })
+    }
+
+    pub fn complete_usage_guide(path: &Path) -> Result<()> {
+        update_raw(path, |value| {
+            value["onboarding"]["usageGuideCompleted"] = serde_json::json!(true);
             Ok(())
         })
     }

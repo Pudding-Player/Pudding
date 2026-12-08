@@ -53,7 +53,7 @@ const requests = [],
   errors = [];
 const bootstrap = {
   configPath: "fixture/config.json",
-  onboarding: { aiSetupCompleted: true },
+  onboarding: { aiSetupCompleted: true, usageGuideCompleted: true },
   models: [
     {
       id: "fixture",
@@ -100,7 +100,6 @@ try {
     localStorage.setItem("pudding-version", version);
     localStorage.setItem("pudding-theme", "dark");
     localStorage.setItem("pudding-locale", "zh");
-    localStorage.setItem("pudding-usage-guide:fixture/config.json", "true");
   }, version);
   await page.route("**/ipc", async (route) => {
     const q = route.request().postDataJSON();

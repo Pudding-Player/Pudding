@@ -704,6 +704,7 @@ fn remote_method(method: &str) -> bool {
             | "model.save"
             | "model.delete"
             | "onboarding.completeAiSetup"
+            | "onboarding.completeUsageGuide"
             | "bridge.status"
             | "bridge.state"
             | "bridge.catalog"

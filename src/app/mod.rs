@@ -233,6 +233,7 @@ impl AppController {
                 | "bridge.restore"
                 | "model.save"
                 | "onboarding.completeAiSetup"
+                | "onboarding.completeUsageGuide"
                 | "model.delete"
                 | "skill.setEnabled"
                 | "skill.install"
@@ -1000,6 +1001,14 @@ impl AppController {
             "onboarding.completeAiSetup" => {
                 AppConfig::complete_ai_setup(&self.config_path)?;
                 self.config.lock().unwrap().onboarding.ai_setup_completed = true;
+                Ok(json!({"completed":true}))
+            }
+            "onboarding.completeUsageGuide" => {
+                let mut config = self.config.lock().unwrap();
+                if !config.onboarding.usage_guide_completed {
+                    AppConfig::complete_usage_guide(&self.config_path)?;
+                    config.onboarding.usage_guide_completed = true;
+                }
                 Ok(json!({"completed":true}))
             }
             "model.delete" => self.delete_model(required(&params, "id")?),

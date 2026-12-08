@@ -313,6 +313,8 @@ export const api = {
     invoke<{ saved: boolean }>("model.save", { model }),
   completeAiSetup: (): Promise<{ completed: boolean }> =>
     invoke("onboarding.completeAiSetup"),
+  completeUsageGuide: (): Promise<{ completed: boolean }> =>
+    invoke("onboarding.completeUsageGuide"),
   listModels: (probe: {
     id?: string;
     protocol: string;

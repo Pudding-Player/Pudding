@@ -112,7 +112,7 @@ const task = {
 };
 const bootstrap = {
   configPath: "E:\\Pudding\\user\\config.json",
-  onboarding: { aiSetupCompleted: true },
+  onboarding: { aiSetupCompleted: true, usageGuideCompleted: true },
   models: [
     {
       id: "demo",

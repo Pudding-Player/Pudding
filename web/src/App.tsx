@@ -85,7 +85,7 @@ export default function App() {
     if (guideScope.current === key) return;
     guideScope.current = key;
     const modelCompleted = Boolean(bootstrap.onboarding?.aiSetupCompleted);
-    if (localStorage.getItem(usageGuideKey(key)) !== "true") {
+    if (!bootstrap.onboarding?.usageGuideCompleted) {
       setGuide(modelCompleted ? "usage" : "firstUsage");
       setReleaseNotesOpen(false);
     } else if (!modelCompleted) {
@@ -170,6 +170,18 @@ export default function App() {
     const generation = ++bootstrapGeneration.current;
     try {
       const value = await api.bootstrap();
+      if (generation !== bootstrapGeneration.current) return;
+      if (window.__PUDDING_DESKTOP__) {
+        const legacyKey = usageGuideKey(value.configPath);
+        if (localStorage.getItem(legacyKey) === "true") {
+          if (!value.onboarding.usageGuideCompleted) {
+            // 从旧桌面窗口迁移已完成的使用引导，等宿主确认后再清理旧记录。
+            const migrated = await api.completeUsageGuide().catch(() => undefined);
+            if (migrated?.completed) value.onboarding.usageGuideCompleted = true;
+          }
+          if (value.onboarding.usageGuideCompleted) localStorage.removeItem(legacyKey);
+        }
+      }
       if (generation !== bootstrapGeneration.current) return;
       bootstrapGeneration.current += 1;
       setBootstrap(value);
@@ -379,8 +391,18 @@ export default function App() {
       usageGuideOpen={guide === "usage" || guide === "firstUsage"}
       onUsageGuideClose={(reason) => {
         if (reason === "complete") {
-          localStorage.setItem(usageGuideKey(bootstrap.configPath), "true");
-          setGuide(guide === "firstUsage" ? "modelIntro" : "idle");
+          bootstrapGeneration.current += 1;
+          setBootstrap((previous) =>
+            previous && {
+              ...previous,
+              onboarding: { ...previous.onboarding, usageGuideCompleted: true },
+            },
+          );
+          setGuide(
+            guide === "firstUsage" && !bootstrap.onboarding?.aiSetupCompleted
+              ? "modelIntro"
+              : "idle",
+          );
         } else setGuide("idle");
       }}
     >
@@ -468,7 +490,7 @@ export default function App() {
         onStartUsageGuide={() => {
           setReleaseNotesOpen(false);
           const firstUsage =
-            localStorage.getItem(usageGuideKey(bootstrap.configPath)) !== "true" &&
+            !bootstrap.onboarding?.usageGuideCompleted &&
             !bootstrap.onboarding?.aiSetupCompleted;
           setGuide(firstUsage ? "firstUsage" : "usage");
         }}

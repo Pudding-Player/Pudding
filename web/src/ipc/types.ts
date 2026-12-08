@@ -469,7 +469,7 @@ export function withPermission(bootstrap: Bootstrap): Bootstrap {
 }
 
 export interface Bootstrap {
-  onboarding: { aiSetupCompleted: boolean };
+  onboarding: { aiSetupCompleted: boolean; usageGuideCompleted: boolean };
   /** 配置文件的绝对路径。 */
   configPath: string;
   models: ModelInfo[];
