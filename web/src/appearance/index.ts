@@ -3,23 +3,38 @@ import { motionDisabled } from "@pudding/ui/motion";
 
 export type ThemeId = "light" | "dark";
 export type ThemeOrigin = { x: number; y: number };
-const theme = preference<ThemeId>(
-  "pudding-theme",
-  (stored) => (stored === "dark" ? "dark" : "light"),
-  (value) => {
-    document.documentElement.dataset.theme = value;
-    window.ipc?.postMessage(
+let chromeTheme: ThemeId | undefined;
+
+function syncThemeChrome(value: ThemeId) {
+  if (chromeTheme === value) return;
+  chromeTheme = value;
+  if (window.ipc) {
+    window.ipc.postMessage(
       JSON.stringify({
         id: crypto.randomUUID(),
         method: "window.setTheme",
         params: { theme: value },
       }),
     );
+  } else {
+    const color = getComputedStyle(document.documentElement).getPropertyValue("--surface").trim();
+    if (color) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", color);
+  }
+}
+
+const theme = preference<ThemeId>(
+  "pudding-theme",
+  (stored) => (stored === "dark" ? "dark" : "light"),
+  (value) => {
+    document.documentElement.dataset.theme = value;
   },
 );
 export const readTheme = theme.read;
 export const subscribeTheme = theme.subscribe;
-export const restoreTheme = theme.restore;
+export function restoreTheme() {
+  theme.restore();
+  syncThemeChrome(theme.read());
+}
 export function useTheme(): ThemeId {
   return theme.use();
 }
@@ -152,12 +167,13 @@ function releaseControls() {
   promoted.clear();
   delete document.body.dataset.themeReveal;
   delete document.body.dataset.themeRevealLayer;
+  document.body.style.removeProperty("--theme-reveal-start");
 }
 
 export function writeTheme(next: ThemeId, origin?: ThemeOrigin): Promise<void> {
   // 捕获范围限定在 body，不回退到 document/html，避免根层截获控件连点。
   const scope = document.body as Scope;
-  if (wave?.to === next && readTheme() === next)
+  if (wave?.to === next)
     return wave.transition.finished.catch(() => undefined);
   const token = ++generation;
   let point = origin ?? { x: innerWidth / 2, y: innerHeight / 2 };
@@ -189,10 +205,13 @@ export function writeTheme(next: ThemeId, origin?: ThemeOrigin): Promise<void> {
     return (
       previous?.transition.finished.catch(() => undefined) ?? Promise.resolve()
     ).then(() => {
-      if (generation === token) releaseControls();
+      if (generation !== token) return;
+      releaseControls();
+      syncThemeChrome(next);
     });
   }
-  promoteControls();
+  // 触屏上的控件随页面一起合成，避免提升到顶层后脱离浏览器安全区。
+  if (document.documentElement.dataset.touchViewport !== "true") promoteControls();
   const bounds = scope.getBoundingClientRect();
   const x = point.x - bounds.left,
     y = point.y - bounds.top;
@@ -201,9 +220,12 @@ export function writeTheme(next: ThemeId, origin?: ThemeOrigin): Promise<void> {
     Math.max(y, bounds.height - y),
   );
   const layer = carry && carry.inside !== next ? "old" : "new";
+  const beginning = Math.min(carry?.radius ?? 0, radius);
+  const startClip = `circle(${beginning}px at ${x}px ${y}px)`;
   const from = readTheme();
   scope.dataset.themeReveal = "true";
   scope.dataset.themeRevealLayer = layer;
+  scope.style.setProperty("--theme-reveal-start", startClip);
   let transition: ViewTransition;
   try {
     transition = scope.startViewTransition(() => {
@@ -212,6 +234,7 @@ export function writeTheme(next: ThemeId, origin?: ThemeOrigin): Promise<void> {
   } catch {
     theme.write(next);
     releaseControls();
+    syncThemeChrome(next);
     return Promise.resolve();
   }
   const current: Wave = { transition, from, to: next, point, layer };
@@ -219,18 +242,15 @@ export function writeTheme(next: ThemeId, origin?: ThemeOrigin): Promise<void> {
   void transition.ready
     .then(() => {
       if (generation !== token) return;
-      const beginning = Math.min(carry?.radius ?? 0, radius),
-        end = layer === "new" ? radius : 0;
+      const end = layer === "new" ? radius : 0;
       current.animation = scope.animate(
         {
-          clipPath: [
-            `circle(${beginning}px at ${x}px ${y}px)`,
-            `circle(${end}px at ${x}px ${y}px)`,
-          ],
+          clipPath: [startClip, `circle(${end}px at ${x}px ${y}px)`],
         },
         {
-          duration: Math.max(100, (560 * Math.abs(end - beginning)) / radius),
+          duration: Math.max(100, (560 * Math.abs(end - beginning)) / Math.max(1, radius)),
           easing: "cubic-bezier(0.22,0.08,0.16,1)",
+          fill: "forwards",
           pseudoElement: `::view-transition-${layer}(root)`,
         },
       );
@@ -249,6 +269,7 @@ export function writeTheme(next: ThemeId, origin?: ThemeOrigin): Promise<void> {
       if (generation === token) {
         wave = undefined;
         releaseControls();
+        syncThemeChrome(next);
       }
     });
 }

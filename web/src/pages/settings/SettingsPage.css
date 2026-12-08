@@ -158,15 +158,18 @@
   border-radius: var(--radius);
 }
 
-@media (max-width: 700px) {
+@media (max-width: 700px), (pointer: coarse) and (max-width: 920px) {
   .settings-layout {
     --settings-gutter-pair: 32px;
-    padding: 8px 0 0;
+    padding: 6px 0 0;
   }
   .settings-nav {
     overflow-x: auto;
-    scrollbar-width: thin;
-    padding-block: 8px 10px;
+    scrollbar-width: none;
+    padding-block: 6px 8px;
+  }
+  .settings-nav::-webkit-scrollbar {
+    display: none;
   }
   .settings-nav .sd-tabs {
     width: max-content;
@@ -174,38 +177,67 @@
     max-width: none;
   }
   .settings-nav .sd-tabs button {
-    padding-inline: 9px;
+    padding-inline: 10px;
   }
   .settings-nav .sd-tabs-icon {
     display: none;
   }
 
   .settings-content {
-    padding: 22px 0 36px;
+    padding: 16px 0 max(28px, calc(20px + env(safe-area-inset-bottom)));
+  }
+
+  .settings-general {
+    gap: 20px;
   }
 
   .settings-general .setting-row {
-    align-items: flex-start;
+    align-items: center;
     flex-wrap: wrap;
-    gap: 12px;
+    gap: 10px 12px;
   }
 
-  .settings-general .setting-row-control,
-  .settings-general .setting-row-control > [data-ui="select-root"],
-  .settings-general .setting-row-control > .app-theme-switch {
-    width: 100%;
-    max-width: none;
-    flex: 1 1 100%;
+  .settings-general .setting-row-copy {
+    flex: 1 1 auto;
+    min-width: 72px;
   }
-  .settings-general .lan-settings > .setting-row {
-    flex-wrap: nowrap;
-    align-items: center;
-  }
-  .settings-general .lan-settings > .setting-row .setting-row-control {
-    flex: 0 0 auto;
+
+  .settings-general .setting-row-control {
+    flex: 0 1 auto;
     width: auto;
+    max-width: 100%;
+  }
+
+  .settings-general .setting-row-control > .app-theme-switch {
+    width: min(148px, 46vw);
+  }
+
+  .settings-general .setting-row-control > [data-ui="select-root"] {
+    width: min(172px, 52vw);
+    max-width: 100%;
+  }
+
+  .lan-settings-address-input {
+    width: min(17rem, 100%);
   }
 }
+
+@media (pointer: coarse) and (max-height: 540px) {
+  .settings-scroll-area.is-models .settings-content {
+    display: block;
+    overflow: auto;
+    padding-bottom: max(24px, calc(16px + env(safe-area-inset-bottom)));
+  }
+  .settings-scroll-area.is-models .settings-panel,
+  .settings-scroll-area.is-models .model-settings {
+    height: auto;
+  }
+}
+
+.app-shell[data-touch-compact="true"] .settings-general > h2 {
+  display: none;
+}
+
 .lan-settings-details {
   display: grid;
   grid-template-rows: 0fr;

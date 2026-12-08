@@ -11,52 +11,56 @@ export function usageGuideKey(configPath: string) {
 export function UsageGuide({
   open,
   interactiveSidebar,
+  swipeSidebar = false,
   revealSidebar,
   onClose,
 }: {
   open: boolean;
   interactiveSidebar: boolean;
+  swipeSidebar?: boolean;
   revealSidebar(): Promise<void>;
   onClose(reason: "complete" | "dismiss"): void;
 }) {
   const t = useT();
   const message = useMessage();
+  const side = swipeSidebar ? ("bottom" as const) : ("right" as const);
   const steps: GuideStep[] = [
     {
       id: "sidebar",
       element: '[data-usage-guide="sidebar"]',
       title: t.usageGuide.sidebar,
-      description: t.usageGuide.sidebarText,
+      description: swipeSidebar ? t.usageGuide.sidebarSwipeText : t.usageGuide.sidebarText,
       interactive: interactiveSidebar,
+      side,
     },
     {
       id: "tasks",
       element: '[data-usage-guide="tasks"]',
       title: t.nav.tasks,
       description: t.usageGuide.tasksText,
-      side: "right",
+      side,
     },
     {
       id: "schedules",
       element: '[data-usage-guide="schedules"]',
       title: t.nav.schedules,
       description: t.usageGuide.schedulesText,
-      side: "right",
+      side,
     },
     {
       id: "extensions",
       element: '[data-usage-guide="extensions"]',
       title: t.usageGuide.extensions,
       description: t.usageGuide.extensionsText,
-      side: "right",
+      side,
     },
     {
       id: "settings",
       element: '[data-usage-guide="settings"]',
       title: t.account.settings,
       description: t.usageGuide.settingsText,
-      side: "right",
-      align: "end",
+      side: swipeSidebar ? "top" : "right",
+      align: swipeSidebar ? "start" : "end",
     },
   ];
   return (

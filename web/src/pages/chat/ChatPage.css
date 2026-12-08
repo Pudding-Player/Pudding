@@ -308,21 +308,41 @@
 }
 
 @media (max-height: 520px) {
+  .chat-workspace.is-welcome .chat-scroll {
+    padding: 10px 16px;
+  }
+
   .chat-welcome {
-    margin: 0 auto;
+    margin: auto;
+    gap: 4px;
   }
 
   .welcome-mascot.app-brand-icon {
-    width: clamp(88px, 25vh, 132px);
-    height: clamp(88px, 25vh, 132px);
+    width: clamp(64px, 18vh, 108px);
+    height: clamp(64px, 18vh, 108px);
   }
 
   .chat-welcome h2 {
-    font-size: 23px;
+    font-size: 21px;
   }
 
   .composer-dock {
-    padding-bottom: 18px;
+    padding-bottom: 12px;
+  }
+}
+
+@media (pointer: coarse) and (max-height: 540px) {
+  .app-shell[data-compact-web="true"] .composer-dock {
+    padding: 6px 12px 8px;
+  }
+
+  .app-shell[data-compact-web="true"] .sd-composer-deck {
+    padding: 9px 12px;
+    gap: 6px;
+  }
+
+  .app-shell[data-compact-web="true"] .chat-scroll {
+    padding: 12px 14px 16px;
   }
 }
 
@@ -392,7 +412,7 @@
 }
 
 .app-shell[data-compact-web="true"] .composer-dock {
-  padding: 8px 12px 12px;
+  padding: 8px 12px max(12px, env(safe-area-inset-bottom));
 }
 
 .app-shell[data-compact-web="true"] :is(.pending-request-dock, .composer-waiting) {
@@ -425,4 +445,41 @@
 
 .app-shell[data-compact-web="true"] .composer-model {
   max-width: min(168px, 100%);
+}
+
+.app-shell[data-touch-compact="true"] .chat-scroll {
+  padding: 16px var(--page-padding) 24px;
+  scrollbar-gutter: auto;
+}
+
+.app-shell[data-touch-compact="true"] .chat-workspace.is-welcome .chat-scroll {
+  padding: 12px var(--page-padding);
+}
+
+.app-shell[data-touch-compact="true"] .conversation-flow {
+  gap: 20px;
+}
+
+.app-shell[data-touch-compact="true"] .welcome-mascot.app-brand-icon {
+  width: clamp(104px, 27dvh, 206px);
+  height: auto;
+  aspect-ratio: 1;
+}
+
+.app-shell[data-touch-compact="true"] .chat-welcome h2 {
+  font-size: var(--font-page);
+}
+
+.app-shell[data-touch-compact="true"] .composer-dock {
+  padding: 6px var(--page-padding) 10px;
+}
+
+.app-shell[data-touch-compact="true"] .sd-composer-deck {
+  gap: 6px;
+}
+
+@media (max-height: 540px) {
+  .app-shell[data-touch-compact="true"] .welcome-mascot.app-brand-icon {
+    width: clamp(52px, 18dvh, 104px);
+  }
 }

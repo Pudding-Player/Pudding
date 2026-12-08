@@ -272,4 +272,13 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }
+  .memory-detail-dialog .sd-dialog-head {
+    padding: 16px;
+  }
+  .memory-detail-dialog .sd-dialog-body {
+    padding: 16px;
+  }
+  .memory-detail-dialog .sd-dialog-foot {
+    padding: 12px 16px;
+  }
 }

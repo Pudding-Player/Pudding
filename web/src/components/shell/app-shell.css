@@ -144,8 +144,15 @@
 :root[data-frameless="true"] .app-sidebar .app-new {
   margin-top: 0;
 }
-.app-new:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .app-new:hover {
+    background: var(--hover);
+  }
+}
+@media (hover: none) {
+  .app-new:active {
+    background: var(--hover);
+  }
 }
 .app-nav {
   display: grid;
@@ -183,9 +190,17 @@
   margin-inline-start: auto;
 }
 
-.app-nav-item:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .app-nav-item:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+}
+@media (hover: none) {
+  .app-nav-item:active {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 .app-nav-item::before {
   content: "";
@@ -278,8 +293,15 @@
   cursor: grab;
   transition: background-color var(--motion-fast) var(--ease-standard);
 }
-.app-group-head:hover {
-  --row-bg: var(--hover);
+@media (hover: hover) {
+  .app-group-head:hover {
+    --row-bg: var(--hover);
+  }
+}
+@media (hover: none) {
+  .app-group-head:active {
+    --row-bg: var(--hover);
+  }
 }
 .app-group.is-drop > .app-group-head {
   --row-bg: var(--selected);
@@ -308,11 +330,15 @@
   color: var(--secondary);
   cursor: inherit;
 }
-.app-group-head:hover .app-group-toggle,
-.app-group-head:hover .app-group-disclose,
 .app-group.is-drop .app-group-toggle,
 .app-group.is-drop .app-group-disclose {
   color: var(--text);
+}
+@media (hover: hover) {
+  .app-group-head:hover .app-group-toggle,
+  .app-group-head:hover .app-group-disclose {
+    color: var(--text);
+  }
 }
 .app-group-chevron {
   width: 14px;
@@ -325,8 +351,10 @@
   font-size: var(--font-label);
   transition: opacity var(--motion-fast) var(--ease-standard);
 }
-.app-group-head:hover .app-group-toggle small {
-  opacity: 0;
+@media (hover: hover) {
+  .app-group-head:hover .app-group-toggle small {
+    opacity: 0;
+  }
 }
 .app-group-chats {
   display: grid;
@@ -403,8 +431,10 @@
   color: var(--secondary);
   overflow: hidden;
 }
-.app-conversations li:hover > button {
-  color: var(--text);
+@media (hover: hover) {
+  .app-conversations li:hover > button {
+    color: var(--text);
+  }
 }
 .app-conversations li.is-current > button {
   color: var(--text);
@@ -464,9 +494,18 @@
   color: var(--text);
   text-align: left;
 }
-.app-account:hover,
 .app-account[aria-expanded="true"] {
   background: var(--hover);
+}
+@media (hover: hover) {
+  .app-account:hover {
+    background: var(--hover);
+  }
+}
+@media (hover: none) {
+  .app-account:active {
+    background: var(--hover);
+  }
 }
 .app-account-avatar {
   display: grid;
@@ -556,9 +595,17 @@
   height: 16px;
   color: var(--secondary);
 }
-.app-account-more:hover {
-  background: var(--hover);
-  color: var(--text);
+@media (hover: hover) {
+  .app-account-more:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+}
+@media (hover: none) {
+  .app-account-more:active {
+    background: var(--hover);
+    color: var(--text);
+  }
 }
 .app-connection {
   display: flex;
@@ -573,8 +620,15 @@
   font-size: var(--font-body);
   color: var(--secondary);
 }
-.app-connection:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .app-connection:hover {
+    background: var(--hover);
+  }
+}
+@media (hover: none) {
+  .app-connection:active {
+    background: var(--hover);
+  }
 }
 .app-connection small {
   margin-left: auto;
@@ -710,8 +764,27 @@
   width: auto;
   background: transparent;
 }
-.app-conversations li:hover {
-  --row-bg: var(--hover);
+@media (hover: hover) {
+  .app-conversations li:hover {
+    --row-bg: var(--hover);
+  }
+  .app-conversations li:hover > button {
+    color: var(--text);
+  }
+  .app-conversations li:hover > .app-conversation-actions,
+  .app-group-head:hover > .app-conversation-actions {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+}
+.app-conversations li > button:active {
+  background: var(--hover);
+}
+.app-conversations li:focus-within > .app-conversation-actions {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 .app-conversations li.is-current,
 .app-conversations li.is-current:hover {
@@ -737,9 +810,7 @@
     opacity var(--motion-fast) var(--ease-standard),
     visibility var(--motion-fast) var(--ease-standard);
 }
-.app-conversations li:hover > .app-conversation-actions,
-.app-conversations li:focus-within > .app-conversation-actions,
-.app-group-head:hover > .app-conversation-actions {
+.app-conversations li:focus-within > .app-conversation-actions {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
@@ -820,15 +891,15 @@ body {
   /* 局部过渡会自动建立布局包含；常驻同一定位参照，避免固定层在开始和结束时换坐标系。 */
   contain: layout;
 }
-body[data-theme-reveal="true"] {
-  background: var(--surface);
-}
 body[data-theme-reveal="true"] .app-conversations li,
 body[data-theme-reveal="true"] .app-group {
   view-transition-name: none !important;
 }
 body[data-theme-reveal="true"]::view-transition-group(root) {
   animation: theme-scope-hold 560ms linear;
+}
+body[data-theme-reveal="true"]::view-transition {
+  pointer-events: none;
 }
 @keyframes theme-scope-hold {
   from {
@@ -847,12 +918,15 @@ body[data-theme-reveal="true"]::view-transition-new(root) {
   animation: none;
   mix-blend-mode: normal;
   z-index: 2;
+  clip-path: var(--theme-reveal-start, none);
 }
 body[data-theme-reveal-layer="old"]::view-transition-old(root) {
   z-index: 2;
+  clip-path: var(--theme-reveal-start, none);
 }
 body[data-theme-reveal-layer="old"]::view-transition-new(root) {
   z-index: 1;
+  clip-path: none;
 }
 @media (max-width: 1000px) {
   .app-header {
@@ -909,16 +983,45 @@ body[data-theme-reveal-layer="old"]::view-transition-new(root) {
     0 2px 6px #0003;
 }
 .app-shell[data-compact-web="true"] {
-  --layout-gap: 8px;
+  --layout-gap: 10px;
   --page-padding: 16px;
   --details-width: 100%;
   --header-height: 52px;
+  --sidebar-drawer-width: min(336px, 80vw);
+}
+
+.app-shell[data-touch-compact="true"] {
+  --sidebar-drawer-width: 80vw;
+  background: var(--surface);
+}
+
+.app-shell[data-sidebar-swiping="true"] .app-sidebar {
+  z-index: 320;
+  box-shadow: 0 12px 40px #0003;
+  transition: none !important;
+  transform: translateX(var(--sidebar-drag-x, -100%));
+  pointer-events: auto;
+}
+
+.app-shell[data-sidebar-swiping="true"] .app-scrim {
+  animation: none !important;
+  transition: none !important;
+  opacity: 1 !important;
+}
+
+.app-shell[data-sidebar-swiping="true"] .app-scrim::before {
+  transition: none !important;
+  opacity: var(--sidebar-scrim-opacity, 0);
+}
+
+.app-shell[data-compact-web="true"] .app-scrim::before {
+  background: #0006;
 }
 
 .app-shell[data-compact-web="true"] .app-main {
   padding-inline-start: max(var(--layout-gap), env(safe-area-inset-left));
   padding-inline-end: max(var(--layout-gap), env(safe-area-inset-right));
-  padding-block-start: max(8px, env(safe-area-inset-top));
+  padding-block-start: max(var(--layout-gap), env(safe-area-inset-top));
   padding-block-end: max(var(--layout-gap), env(safe-area-inset-bottom));
 }
 
@@ -937,9 +1040,38 @@ body[data-theme-reveal-layer="old"]::view-transition-new(root) {
 }
 
 .app-shell[data-compact-web="true"] .app-sidebar {
-  padding-block: max(8px, env(safe-area-inset-top)) env(safe-area-inset-bottom);
-  padding-inline-start: env(safe-area-inset-left);
-  overflow-y: auto;
+  padding-block: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-bottom));
+  padding-inline: max(6px, env(safe-area-inset-left)) 6px;
+  border-start-end-radius: var(--layout-radius);
+  border-end-end-radius: var(--layout-radius);
+  border-inline-end: 1px solid var(--border);
+  overscroll-behavior: contain;
+}
+
+.app-shell[data-touch-compact="true"] .app-sidebar {
+  --control-height: 44px;
+  visibility: hidden;
+  transition:
+    transform var(--sidebar-motion),
+    visibility 0s linear var(--motion-slow);
+}
+
+.app-shell[data-touch-compact="true"]:is([data-drawer="true"], [data-sidebar-swiping="true"]) .app-sidebar {
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+.app-shell[data-touch-compact="true"] .app-conversations li > button {
+  font-size: var(--font-item);
+}
+
+:root[data-theme="dark"] .app-shell[data-compact-web="true"][data-drawer="true"] .app-sidebar,
+:root[data-theme="dark"] .app-shell[data-compact-web="true"][data-sidebar-swiping="true"] .app-sidebar {
+  box-shadow: 0 12px 44px #0007;
+}
+
+.app-shell[data-compact-web="true"] .app-account-menu {
+  max-width: min(320px, 100%);
 }
 
 .app-shell[data-compact-web="true"] .app-sidebar-resize {
@@ -950,11 +1082,49 @@ body[data-theme-reveal-layer="old"]::view-transition-new(root) {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
+  gap: 0;
+  margin-inline-end: 2px;
 }
 
 :root[data-touch-viewport="true"] .app-shell[data-compact-web="true"] .app-conversation-actions .icon-button {
-  width: 36px;
-  height: 36px;
+  width: 30px;
+  height: 32px;
+}
+
+/* 短高度横屏下压缩侧栏纵向间距，并允许会话列表随整体滚动而不是被挤成 0 高。 */
+@media (max-height: 560px) {
+  .app-shell[data-compact-web="true"] .app-sidebar {
+    overflow-y: auto;
+  }
+  .app-shell[data-compact-web="true"] .app-brand {
+    height: 42px;
+    padding-top: 2px;
+  }
+  .app-shell[data-compact-web="true"] .app-brand .app-wordmark {
+    height: 26px;
+  }
+  .app-shell[data-compact-web="true"] .app-new {
+    margin-block: 2px 4px;
+    min-height: 32px;
+  }
+  .app-shell[data-compact-web="true"] .app-nav-item {
+    min-height: 32px;
+  }
+  .app-shell[data-compact-web="true"] .app-sidebar-tools {
+    padding-block: 6px;
+    gap: 4px;
+  }
+  .app-shell[data-compact-web="true"] .app-conversations {
+    flex: 1 0 auto;
+    min-height: 96px;
+    overflow: visible;
+  }
+  .app-shell[data-compact-web="true"] .app-sidebar-status {
+    padding-block: 2px 4px;
+  }
+  .app-shell[data-compact-web="true"] .app-sidebar-foot {
+    padding-block: 6px;
+  }
 }
 
 /* 手持设备让详情使用完整的内容列，切换时对话与输入区保持原来的宽度。 */
@@ -972,4 +1142,56 @@ body[data-theme-reveal-layer="old"]::view-transition-new(root) {
   z-index: 3;
   width: 100%;
   height: 100%;
+}
+
+.app-shell[data-touch-compact="true"] .app-main {
+  padding: var(--sd-safe-top) var(--sd-safe-right) var(--sd-safe-bottom) var(--sd-safe-left);
+  background: var(--surface);
+}
+
+.app-shell[data-touch-compact="true"] :is(.app-body, .app-view) {
+  border: 0;
+  border-radius: 0;
+}
+
+.app-shell[data-touch-compact="true"] .app-header-slot[data-open="true"] {
+  height: var(--header-height);
+}
+
+.app-shell[data-touch-compact="true"] .app-header-mobile {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  padding-inline: 10px;
+  border: 0;
+  border-block-end: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.app-header-mobile h1 {
+  font-size: var(--font-item);
+  font-weight: 600;
+}
+
+.app-header-mobile .app-wordmark {
+  width: auto;
+  height: 25px;
+}
+
+.app-shell[data-touch-compact="true"] .app-header .icon-button {
+  width: 44px;
+  height: 44px;
+}
+
+.app-header-mobile .app-header-actions {
+  gap: 2px;
+}
+
+/* 自绘窗口栏与客户区用同一张主题快照，子控件不叠加颜色过渡。 */
+body[data-theme-reveal="true"] :is(.title-bar, .title-bar-controls),
+body[data-theme-reveal="true"] :is(.title-bar, .title-bar-controls) *,
+body[data-theme-reveal="true"] :is(.title-bar, .title-bar-controls) *::before,
+body[data-theme-reveal="true"] :is(.title-bar, .title-bar-controls) *::after {
+  transition: none !important;
+  animation: none !important;
 }

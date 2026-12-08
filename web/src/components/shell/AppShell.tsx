@@ -26,6 +26,7 @@ import { hostPluginEnabled } from "../../ipc/providers";
 import {
   HistoryIcon,
   BridgeIcon,
+  ChevronIcon,
   ClockIcon,
   EditIcon,
   FolderIcon,
@@ -85,6 +86,39 @@ const NAV = [
 ] as const;
 
 const DRAG_THRESHOLD = 6;
+const SWIPE_START_SLOP = 5;
+const SWIPE_DIRECTION_RATIO = 1.1;
+const SWIPE_OPEN_THRESHOLD = 0.3;
+const SWIPE_CLOSE_THRESHOLD = 0.7;
+const SWIPE_FLICK_VELOCITY = 0.3;
+
+function hasBlockingSwipeOverlay(target: Element) {
+  return Boolean(
+    target.closest(
+      '.sd-dialog-layer[data-visible="true"], dialog[open], .driver-popover, .app-context-menu, [data-ui="select-list"], .task-menu, .app-account-menu',
+    ) ||
+      document.querySelector(
+        '.sd-dialog-layer[data-visible="true"], dialog[open], .driver-active',
+      ),
+  );
+}
+
+const VERTICAL_SCROLL_VIEWPORTS =
+  '.app-main, .app-body, .app-view, .page-sheet, .sd-scroll-area, .sd-scroll-viewport, .list-page, .list-page-viewport, .settings-layout, .settings-column, .settings-panel, .chat-workspace, .chat-scroll, .schedule-list-region, .model-form-scroll';
+
+function hasHorizontallyScrollableAncestor(target: Element, boundary: Element) {
+  let cursor: Element | null = target;
+  while (cursor && cursor !== boundary) {
+    if (!cursor.matches(VERTICAL_SCROLL_VIEWPORTS)) {
+      if (cursor.scrollWidth > cursor.clientWidth + 4) {
+        const overflowX = getComputedStyle(cursor).overflowX;
+        if (overflowX === "auto" || overflowX === "scroll") return true;
+      }
+    }
+    cursor = cursor.parentElement;
+  }
+  return false;
+}
 
 type DragItem = { kind: "group" | "conversation"; id: string; label: string };
 
@@ -140,10 +174,6 @@ function slotFromPoint(
   return null;
 }
 
-function vtName(id: string) {
-  return `sd-${id.replace(/[^a-zA-Z0-9_-]/g, "")}`;
-}
-
 interface Props {
   bootstrap: Bootstrap;
   page: Page;
@@ -188,7 +218,10 @@ export function AppShell({
   const t = useT();
   const frameless = framelessWindow();
   const [viewport, setViewport] = useState(() => window.innerWidth);
-  const compact = !frameless && (viewport <= 700 || (touchViewport() && viewport <= 920));
+  const touch = touchViewport();
+  const compact = !frameless && (viewport <= 700 || (touch && viewport <= 920));
+  const touchCompact = compact && touch;
+  const [swiping, setSwiping] = useState(false);
   const [collapsed, setCollapsed] = useState(() => {
     const stored = localStorage.getItem("pudding-sidebar-collapsed");
     return stored === null ? compact : stored === "true";
@@ -502,7 +535,7 @@ export function AppShell({
   }, [ghost]);
 
   const armDrag = (event: PointerEvent<HTMLElement>, item: DragItem) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || event.pointerType === "touch") return;
     if (
       event.target instanceof Element &&
       event.target.closest(
@@ -716,7 +749,7 @@ export function AppShell({
   const sidebarVisible = docked || overlayOpen;
   const collapseLabel = wide ? t.nav.collapseSidebar : t.nav.closeSidebar;
   const scrim = useRef<HTMLButtonElement>(null);
-  const scrimOpen = !wide && !collapsed;
+  const scrimOpen = !wide && (!collapsed || swiping);
   const scrimPresent = usePresence(scrimOpen, scrim, { y: 0, scale: 1, duration: 180 });
   const showPeek = () => {
     window.clearTimeout(peekTimer.current);
@@ -860,7 +893,206 @@ export function AppShell({
     window.addEventListener("blur", stop);
     handle.addEventListener("lostpointercapture", stop);
   };
-  const showHeader = page === "chat" || (!frameless && (collapsed || compact));
+  const mobileSettings =
+    touchCompact && page !== "chat" && !NAV.some((item) => item.page === page);
+  const showHeader =
+    touchCompact || page === "chat" || (!frameless && (collapsed || compact));
+  const swipeStateRef = useRef({ collapsed, detailsPane, dragging: false });
+  swipeStateRef.current = {
+    collapsed,
+    detailsPane,
+    dragging: draggingRef.current || resizingRef.current,
+  };
+  useEffect(() => {
+    const container = shell.current;
+    if (!container || !touchCompact) return;
+    let activeId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let lastX = 0;
+    let lastTime = 0;
+    let velocityX = 0;
+    let opening = false;
+    let drawerWidth = 276;
+    let lock: "horizontal" | "vertical" | null = null;
+    let frame = 0;
+    let pendingProgress = 0;
+
+    const findTouch = (list: TouchList, id: number) => {
+      for (let i = 0; i < list.length; i++) {
+        if (list[i]!.identifier === id) return list[i]!;
+      }
+      return null;
+    };
+
+    const paint = () => {
+      frame = 0;
+      const offset = -drawerWidth * (1 - pendingProgress);
+      container.style.setProperty("--sidebar-drag-x", `${offset}px`);
+      container.style.setProperty("--sidebar-scrim-opacity", `${pendingProgress}`);
+    };
+
+    const resetSwipeDom = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      delete container.dataset.sidebarSwiping;
+      container.style.removeProperty("--sidebar-drag-x");
+      container.style.removeProperty("--sidebar-scrim-opacity");
+    };
+
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length !== 1 || activeId !== null) {
+        finishSwipe(true);
+        return;
+      }
+      const { collapsed: isClosed, detailsPane: detailsOpenNow, dragging } =
+        swipeStateRef.current;
+      if (dragging) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (hasBlockingSwipeOverlay(target)) return;
+      if (isClosed) {
+        if (detailsOpenNow) return;
+        if (
+          target.closest(
+            'input, textarea, select, [contenteditable="true"], [role="slider"]',
+          )
+        ) {
+          return;
+        }
+        if (hasHorizontallyScrollableAncestor(target, container)) return;
+      } else {
+        if (
+          !target.closest(".app-sidebar") &&
+          !target.closest(".app-scrim")
+        ) {
+          return;
+        }
+        if (
+          target.closest(
+            'input, textarea, select, [contenteditable="true"], [role="slider"], .app-sidebar-resize',
+          )
+        ) {
+          return;
+        }
+      }
+      const touch = event.touches[0]!;
+      const asideNode = container.querySelector<HTMLElement>(".app-sidebar");
+      drawerWidth = Math.max(180, asideNode?.getBoundingClientRect().width ?? 276);
+      activeId = touch.identifier;
+      startX = touch.clientX;
+      startY = touch.clientY;
+      lastX = touch.clientX;
+      lastTime = performance.now();
+      velocityX = 0;
+      opening = isClosed;
+      lock = null;
+      pendingProgress = opening ? 0 : 1;
+    };
+
+    const onTouchMove = (event: TouchEvent) => {
+      if (activeId === null) return;
+      const touch = findTouch(event.touches, activeId);
+      if (!touch) return;
+      if (swipeStateRef.current.dragging) {
+        activeId = null;
+        if (lock === "horizontal") {
+          resetSwipeDom();
+          setSwiping(false);
+        }
+        return;
+      }
+      const dx = touch.clientX - startX;
+      const dy = touch.clientY - startY;
+      if (lock === null) {
+        if (Math.hypot(dx, dy) < SWIPE_START_SLOP) return;
+        const validDirection = opening ? dx > 0 : dx < 0;
+        if (
+          validDirection &&
+          Math.abs(dx) > Math.abs(dy) * SWIPE_DIRECTION_RATIO
+        ) {
+          if (!event.cancelable) {
+            activeId = null;
+            return;
+          }
+          lock = "horizontal";
+          const progress = opening ? dx / drawerWidth : 1 + dx / drawerWidth;
+          pendingProgress = Math.max(0, Math.min(1, progress));
+          paint();
+          container.dataset.sidebarSwiping = "true";
+          flushSync(() => setSwiping(true));
+        } else {
+          lock = "vertical";
+          activeId = null;
+          return;
+        }
+      }
+      if (lock !== "horizontal") return;
+      event.preventDefault();
+      const now = performance.now();
+      const dt = now - lastTime;
+      if (dt > 0) {
+        velocityX = (touch.clientX - lastX) / dt;
+        lastX = touch.clientX;
+        lastTime = now;
+      }
+      const raw = opening ? dx / drawerWidth : 1 + dx / drawerWidth;
+      pendingProgress = Math.max(0, Math.min(1, raw));
+      if (!frame) frame = requestAnimationFrame(paint);
+    };
+
+    const finishSwipe = (cancelled: boolean) => {
+      if (activeId === null && lock !== "horizontal") return;
+      const wasHorizontal = lock === "horizontal";
+      activeId = null;
+      lock = null;
+      if (!wasHorizontal) return;
+      resetSwipeDom();
+      const releaseVelocity = performance.now() - lastTime < 100 ? velocityX : 0;
+      const shouldOpen = cancelled
+        ? !opening
+        : opening
+          ? pendingProgress > SWIPE_OPEN_THRESHOLD ||
+            releaseVelocity > SWIPE_FLICK_VELOCITY
+          : pendingProgress > SWIPE_CLOSE_THRESHOLD &&
+            releaseVelocity > -SWIPE_FLICK_VELOCITY;
+      flushSync(() => {
+        setSwiping(false);
+        if (shouldOpen) pinSidebar();
+        else foldSidebar();
+      });
+      const suppressClick = (click: MouseEvent) => {
+        click.preventDefault();
+        click.stopPropagation();
+      };
+      window.addEventListener("click", suppressClick, {
+        capture: true,
+        once: true,
+      });
+      window.setTimeout(() => {
+        window.removeEventListener("click", suppressClick, { capture: true });
+      }, 100);
+    };
+
+    const onTouchEnd = (event: TouchEvent) => {
+      if (activeId === null) return;
+      if (findTouch(event.changedTouches, activeId)) finishSwipe(false);
+    };
+    const onTouchCancel = () => finishSwipe(true);
+
+    container.addEventListener("touchstart", onTouchStart, { passive: true });
+    container.addEventListener("touchmove", onTouchMove, { passive: false });
+    container.addEventListener("touchend", onTouchEnd, { passive: true });
+    container.addEventListener("touchcancel", onTouchCancel, { passive: true });
+    return () => {
+      resetSwipeDom();
+      if (lock === "horizontal") setSwiping(false);
+      container.removeEventListener("touchstart", onTouchStart);
+      container.removeEventListener("touchmove", onTouchMove);
+      container.removeEventListener("touchend", onTouchEnd);
+      container.removeEventListener("touchcancel", onTouchCancel);
+    };
+  }, [touchCompact]);
   const chatTitle = detailsToggle
     ? (conversation?.title ?? t.nav.newConversation)
     : null;
@@ -869,6 +1101,17 @@ export function AppShell({
     if (showHeader) previousHeaderTitle.current = chatTitle;
   }, [showHeader, chatTitle]);
   const headerTitle = showHeader ? chatTitle : previousHeaderTitle.current;
+  const detailsTrigger = (
+    <IconButton
+      aria-pressed={detailsOpen}
+      data-details-trigger=""
+      aria-label={detailsOpen ? t.nav.hideDetails : t.nav.showDetails}
+      title={detailsOpen ? t.nav.hideDetails : t.nav.showDetails}
+      onClick={onToggleDetails}
+    >
+      <PanelIcon className="button-icon" />
+    </IconButton>
+  );
   const conversationAct = async (action: () => Promise<unknown>) => {
     message.dismiss();
     try {
@@ -886,14 +1129,14 @@ export function AppShell({
       aria-label={t.nav.sidebar}
       aria-hidden={!sidebarVisible}
       inert={!sidebarVisible}
-      onPointerEnter={!docked ? showPeek : undefined}
-      onPointerLeave={!docked ? hidePeek : undefined}
+      onPointerEnter={!docked && !touchCompact ? showPeek : undefined}
+      onPointerLeave={!docked && !touchCompact ? hidePeek : undefined}
     >
       {!frameless && (
         <div
           className="app-brand"
           onPointerDown={(event) => {
-            if (event.button !== 0) return;
+            if (!window.ipc || event.button !== 0) return;
             if (event.target instanceof Element && event.target.closest("button"))
               return;
             void api.windowDrag();
@@ -1074,6 +1317,8 @@ export function AppShell({
         data-resizing={resizing}
         data-details={detailsPane}
         data-compact-web={compact}
+        data-touch-compact={touchCompact}
+        data-header-open={showHeader}
         style={
           {
             "--sidebar-user-width": `${resizingRef.current ? widthRef.current : sidebarWidth}px`,
@@ -1099,55 +1344,81 @@ export function AppShell({
             onClick={foldSidebar}
           />
         )}
-        <main className="app-main" inert={scrimOpen}>
+        <main className="app-main" inert={!wide && !collapsed}>
           <div
             className="app-header-slot"
             data-open={showHeader}
             inert={!showHeader}
           >
-            <header className="app-header">
-              <div className="app-header-title">
-                {!frameless && (
-                  <div
-                    className="app-header-fold"
-                    data-collapsed={collapsed || compact}
-                    inert={!collapsed || overlayOpen}
+            {touchCompact ? (
+              <header className="app-header app-header-mobile">
+                {mobileSettings ? (
+                  <IconButton
+                    aria-label={t.titlebar.back}
+                    onClick={navigation.canGoBack ? navigation.onBack : () => onPage("chat")}
                   >
-                    <IconButton
-                      title={t.nav.expandSidebar}
-                      aria-label={t.nav.expandSidebar}
-                      data-usage-guide={sidebarVisible ? undefined : "sidebar"}
-                      onClick={pinSidebar}
-                    >
-                      <SidebarIcon className="button-icon" />
-                    </IconButton>
-                    <IconButton
-                      title={t.nav.newChat}
-                      aria-label={t.nav.newChat}
-                      onClick={() => startNew(null)}
-                    >
+                    <ChevronIcon className="button-icon" />
+                  </IconButton>
+                ) : (
+                  <IconButton
+                    aria-label={t.nav.expandSidebar}
+                    aria-controls="pudding-sidebar"
+                    aria-expanded={sidebarVisible}
+                    data-usage-guide={sidebarVisible ? undefined : "sidebar"}
+                    onClick={pinSidebar}
+                  >
+                    <SidebarIcon className="button-icon" />
+                  </IconButton>
+                )}
+                {mobileSettings ? (
+                  <h1>{t.account.settings}</h1>
+                ) : chatTitle !== null ? (
+                  <h1>{chatTitle}</h1>
+                ) : (
+                  <Wordmark />
+                )}
+                <div className="app-header-actions">
+                  {!mobileSettings && (
+                    <IconButton aria-label={t.nav.newChat} onClick={() => startNew(null)}>
                       <PlusIcon className="button-icon" />
                     </IconButton>
-                  </div>
-                )}
-                {headerTitle !== null && <h1>{headerTitle}</h1>}
-              </div>
-              {headerTitle !== null && (
-                <div className="app-header-actions">
-                  <IconButton
-                    aria-pressed={detailsOpen}
-                    data-details-trigger=""
-                    aria-label={
-                      detailsOpen ? t.nav.hideDetails : t.nav.showDetails
-                    }
-                    title={detailsOpen ? t.nav.hideDetails : t.nav.showDetails}
-                    onClick={onToggleDetails}
-                  >
-                    <PanelIcon className="button-icon" />
-                  </IconButton>
+                  )}
+                  {detailsToggle && detailsTrigger}
                 </div>
-              )}
-            </header>
+              </header>
+            ) : (
+              <header className="app-header">
+                <div className="app-header-title">
+                  {!frameless && (
+                    <div
+                      className="app-header-fold"
+                      data-collapsed={collapsed || compact}
+                      inert={!collapsed || overlayOpen}
+                    >
+                      <IconButton
+                        title={t.nav.expandSidebar}
+                        aria-label={t.nav.expandSidebar}
+                        data-usage-guide={sidebarVisible ? undefined : "sidebar"}
+                        onClick={pinSidebar}
+                      >
+                        <SidebarIcon className="button-icon" />
+                      </IconButton>
+                      <IconButton
+                        title={t.nav.newChat}
+                        aria-label={t.nav.newChat}
+                        onClick={() => startNew(null)}
+                      >
+                        <PlusIcon className="button-icon" />
+                      </IconButton>
+                    </div>
+                  )}
+                  {headerTitle !== null && <h1>{headerTitle}</h1>}
+                </div>
+                {headerTitle !== null && (
+                  <div className="app-header-actions">{detailsTrigger}</div>
+                )}
+              </header>
+            )}
           </div>
 
           <div className="app-body" ref={body}>
@@ -1184,7 +1455,8 @@ export function AppShell({
       </div>
       <UsageGuide
         open={usageGuideOpen}
-        interactiveSidebar={frameless}
+        interactiveSidebar={frameless || touchCompact}
+        swipeSidebar={touchCompact}
         revealSidebar={revealSidebarForGuide}
         onClose={onUsageGuideClose}
       />
@@ -1349,7 +1621,6 @@ function GroupRow({
       className={`app-group${draggingId === group.id ? " is-source" : ""}`}
       data-sd-slot="group"
       data-sd-id={group.id}
-      style={{ viewTransitionName: vtName(group.id) } as CSSProperties}
     >
       {editing ? (
         <InlineRename
@@ -1488,10 +1759,7 @@ function ConversationRow({
   useEffect(() => setTitle(entry.title), [entry.title]);
   if (editing) {
     return (
-      <li
-        className={current ? "is-current" : undefined}
-        style={{ viewTransitionName: vtName(entry.id) } as CSSProperties}
-      >
+      <li className={current ? "is-current" : undefined}>
         <InlineRename
           label={t.app.conversationName}
           value={title}
@@ -1514,7 +1782,6 @@ function ConversationRow({
         data-sd-slot="conversation"
         data-sd-id={entry.id}
         data-sd-group={groupId ?? ""}
-        style={{ viewTransitionName: vtName(entry.id) } as CSSProperties}
         onPointerDown={(event) =>
           onDragArm(event, {
             kind: "conversation",

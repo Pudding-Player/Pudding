@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
-    <meta name="theme-color" content="#211b29" />
+    <meta name="theme-color" content="#fff" />
     <title>Pudding</title>
     <link rel="icon" type="image/svg+xml" href="../assets/brand/avatar.svg" />
     <script>
@@ -11,6 +11,9 @@
       // 那一瞬间开关显示的主题也和页面不一致。
       document.documentElement.dataset.theme =
         localStorage.getItem("pudding-theme") === "dark" ? "dark" : "light";
+      if (document.documentElement.dataset.theme === "dark") {
+        document.querySelector('meta[name="theme-color"]').setAttribute("content", "#1b1b1b");
+      }
     </script>
     <style>
       /* 样式表到位之前的窗口底色，取 --surface 的同一个值。 */

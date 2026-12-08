@@ -86,7 +86,7 @@
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  padding: 16px 12px 20px 16px;
+  padding: 16px 12px max(20px, env(safe-area-inset-bottom)) 16px;
 }
 .details-content {
   display: flex;

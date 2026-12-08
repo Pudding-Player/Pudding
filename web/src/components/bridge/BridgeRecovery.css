@@ -201,5 +201,16 @@
   }
   .bridge-recovery .list-toolbar {
     flex-wrap: wrap;
+    gap: 12px;
+  }
+  .bridge-recovery .list-toolbar > .search-field {
+    flex: 1 1 100%;
+    max-width: none;
+    min-width: 0;
+  }
+  .recovery-row {
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 14px;
   }
 }

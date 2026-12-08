@@ -43,10 +43,22 @@
   display: flex;
   flex-direction: column;
   min-block-size: 100%;
-  padding-block: calc(var(--page-gap) - var(--list-page-scroll-gap)) var(--page-padding);
+  padding-block: calc(var(--page-gap) - var(--list-page-scroll-gap)) max(var(--page-padding), calc(16px + env(safe-area-inset-bottom)));
   overflow: visible;
 }
 
 .list-page-body > .empty-state {
   flex: 1;
+}
+
+@media (pointer: coarse) and (max-height: 540px) {
+  .app-view .list-page {
+    padding-block-start: 12px;
+  }
+  .list-page > .page-list-toolbar {
+    margin-block-start: 12px;
+  }
+  .list-page-viewport > .list-page-body {
+    padding-block: 10px 16px;
+  }
 }

@@ -17,8 +17,38 @@
     max(12px, env(safe-area-inset-top)) - max(12px, env(safe-area-inset-bottom)));
 }
 
+:root[data-touch-viewport="true"] .sd-dialog.schedule-dialog {
+  height: min(740px, 100%);
+  max-height: 100%;
+}
+
 :root[data-touch-viewport="true"] .sd-dialog-foot {
   flex-wrap: wrap;
+}
+
+:root[data-touch-viewport="true"] .toast {
+  top: max(14px, env(safe-area-inset-top));
+  max-width: min(
+    560px,
+    calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px))
+  );
+}
+
+:root[data-touch-viewport="true"]:has(.app-shell[data-header-open="true"]) .toast {
+  top: calc(max(10px, env(safe-area-inset-top)) + var(--header-height, 46px) + 10px);
+}
+
+:root[data-touch-viewport="true"] .driver-popover.sd-guide {
+  max-width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+}
+
+@media (pointer: coarse) and (max-height: 540px) {
+  :root[data-touch-viewport="true"] .driver-popover.sd-guide {
+    padding: 16px;
+  }
+  :root[data-touch-viewport="true"] .sd-guide-description {
+    max-height: min(32vh, 170px);
+  }
 }
 
 :root[data-touch-viewport="true"] .message-actions {

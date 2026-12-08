@@ -159,11 +159,17 @@
     flex-wrap: wrap;
     gap: 10px;
   }
-  .bridge-preferences .setting-row-control {
+  .bridge-preferences .setting-row-control,
+  .bridge-preferences .setting-row-control > [data-ui="select-root"] {
     width: 100%;
     max-width: none;
   }
+  .bridge-endpoint {
+    flex-wrap: wrap;
+    gap: 6px 16px;
+  }
   .bridge-endpoint code {
     min-width: 0;
+    text-align: left;
   }
 }

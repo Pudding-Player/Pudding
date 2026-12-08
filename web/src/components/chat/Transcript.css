@@ -42,6 +42,7 @@
   width: 100%;
   contain: inline-size;
   justify-content: flex-end;
+  padding-inline-end: 4px;
 }
 
 .message-actions.is-user .copy-action {
@@ -412,12 +413,20 @@
 }
 
 .user-message {
+  max-width: 100%;
   padding: 10px 15px;
   background: var(--hover);
   color: var(--text);
   border-radius: var(--layout-radius);
   font-size: 15px;
   line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+  .message-turn.user {
+    max-width: min(88%, 680px);
+  }
 }
 
 .user-message a {

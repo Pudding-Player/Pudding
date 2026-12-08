@@ -750,13 +750,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(popup) = tray_popup.as_mut() {
                     popup.update(tray_state.clone());
                 }
-                window.set_background_color(Some(desktop_startup::background(dark)));
-                window.set_theme(Some(if dark {
-                    tao::window::Theme::Dark
-                } else {
-                    tao::window::Theme::Light
-                }));
-                let _ = webview.set_background_color(desktop_startup::background(dark));
+                // 自绘标题栏跟随网页配色。Tao 的主题切换会触发非客户区重绘。
+                let background = desktop_startup::background(dark);
+                window.set_background_color(Some(background));
+                let _ = webview.set_background_color(background);
                 let _ = std::fs::write(
                     user_directory.join("tray-theme.txt"),
                     if dark { "dark" } else { "light" },
