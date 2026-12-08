@@ -11,7 +11,8 @@ const EVENTS = new Set([
   "update_failed",
 ]);
 const UUID = /^[a-f0-9-]{36}$/i;
-const SITE = "https://sleepy-doll.restless-nh3.com";
+const SITE = "https://pudding.restless-nh3.com";
+const LEGACY_SITE = "https://sleepy-doll.restless-nh3.com";
 const MAX_DOWNLOAD = 256 * 1024 * 1024;
 
 function releaseKey(path) {
@@ -119,7 +120,7 @@ export function validateEvent(body) {
           engagement_time_msec: 1,
           ...(body.targetVersion ? { target_version: body.targetVersion } : {}),
           ...(body.platform === "web"
-            ? { page_location: SITE + ( /^\/docs(?:\/(?:guide|faq|changelog|developer))?$/.test(body.pagePath ?? "") ? "/#" + body.pagePath : "/" ), page_title: "Pudding" }
+            ? { page_location: SITE + (/^\/docs(?:\/(?:guide|faq|changelog|developer))?$/.test(body.pagePath ?? "") ? body.pagePath : "/"), page_title: "Pudding" }
             : {}),
           ...(body.channel === "test" ? { debug_mode: true } : {}),
         },
@@ -144,7 +145,7 @@ export default {
     if (url.pathname === "/api/events") {
       if (request.method !== "POST") return json({ error: "method" }, 405);
       const origin = request.headers.get("Origin");
-      if (origin && origin !== SITE) return json({ error: "origin" }, 403);
+      if (origin && origin !== SITE && origin !== LEGACY_SITE) return json({ error: "origin" }, 403);
       if (
         !request.headers.get("Content-Type")?.startsWith("application/json") ||
         Number(request.headers.get("Content-Length") ?? 0) > 4096

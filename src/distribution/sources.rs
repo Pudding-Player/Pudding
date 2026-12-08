@@ -54,7 +54,7 @@ pub(super) fn client(seconds: u64) -> Result<reqwest::blocking::Client> {
                     || host.ends_with(".cnb.cool")
                     || host.ends_with(".myqcloud.com")
                     || host == "sleepy-doll-download.restless-nh3.com"
-                    || host == "sleepy-doll.restless-nh3.com")
+                    || host == "pudding.restless-nh3.com")
             {
                 attempt.stop()
             } else {

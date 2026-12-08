@@ -16,7 +16,7 @@ use std::{
 mod sources;
 pub use sources::Route as UpdateRoute;
 
-const SERVICE: &str = "https://sleepy-doll.restless-nh3.com";
+const SERVICE: &str = "https://pudding.restless-nh3.com";
 const DOWNLOAD_HOST: &str = "sleepy-doll-download.restless-nh3.com";
 const MAX_INSTALLER: u64 = 256 * 1024 * 1024;
 /// 统计出口注册前允许积压的事件数上限；超出丢最旧的。

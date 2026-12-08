@@ -21,7 +21,7 @@ test("事件白名单只转发基础字段", () => {
 });
 test("统计拒绝其他来源与无效事件", async () => {
   const response = await worker.fetch(
-    new Request("https://sleepy-doll.restless-nh3.com/api/events", {
+    new Request("https://pudding.restless-nh3.com/api/events", {
       method: "POST",
       headers: {
         Origin: "https://other.example",
@@ -35,7 +35,7 @@ test("统计拒绝其他来源与无效事件", async () => {
 });
 test("没有版本时返回 404", async () => {
   const response = await worker.fetch(
-    new Request("https://sleepy-doll.restless-nh3.com/api/releases/stable"),
+    new Request("https://pudding.restless-nh3.com/api/releases/stable"),
     { RELEASES: { get: async () => null } },
   );
   assert.equal(response.status, 404);
@@ -43,8 +43,8 @@ test("没有版本时返回 404", async () => {
 
 test("官网仅记录允许的文档路由，不转发查询参数", () => {
   const web = { ...event, platform: "web", event: "page_view" };
-  assert.equal(validateEvent({ ...web, pagePath: "/docs/guide" }).events[0].params.page_location, "https://sleepy-doll.restless-nh3.com/#/docs/guide");
-  assert.equal(validateEvent({ ...web, pagePath: "/docs/guide?secret=private" }).events[0].params.page_location, "https://sleepy-doll.restless-nh3.com/");
+  assert.equal(validateEvent({ ...web, pagePath: "/docs/guide" }).events[0].params.page_location, "https://pudding.restless-nh3.com/docs/guide");
+  assert.equal(validateEvent({ ...web, pagePath: "/docs/guide?secret=private" }).events[0].params.page_location, "https://pudding.restless-nh3.com/");
 });
 
 const downloadUrl = "https://sleepy-doll-download.restless-nh3.com/releases/0.0.1/Sleepy-Doll-0.0.1-setup.exe";

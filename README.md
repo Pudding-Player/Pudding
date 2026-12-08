@@ -8,16 +8,16 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPL%20v3-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6.svg) ![Language](https://img.shields.io/badge/Rust%20%2B%20TypeScript-orange.svg)
 
-[官网](https://sleepy-doll.restless-nh3.com) · [快速开始](#快速开始) · [文档](docs/README.md) · [贡献指南](CONTRIBUTING.md)
+[官网](https://pudding.restless-nh3.com) · [快速开始](#快速开始) · [文档](docs/README.md) · [贡献指南](CONTRIBUTING.md)
 
 </div>
 
 ## 快速开始
 
-1. 从[官网](https://sleepy-doll.restless-nh3.com)下载安装包并安装；缺少 WebView2 时安装器会自动补装。
+1. 从[官网](https://pudding.restless-nh3.com)下载安装包并安装；缺少 WebView2 时安装器会自动补装。
 2. 启动 Pudding，在设置中添加模型。
 3. 在 BetterGI 页面连接本机的 BetterGI。
-4. 使用说明见[官网指南](https://sleepy-doll.restless-nh3.com/docs/guide)。
+4. 使用说明见[官网指南](https://pudding.restless-nh3.com/docs/guide)。
 
 ## 它能做什么
 

@@ -2,7 +2,7 @@
 
 正式源码为当前 Git 仓库。普通提交触发检查。Windows 安装包发布、R2 上传、GitHub Release 和更新通道切换仅由 GitHub Actions 的 release 工作流手动触发。
 
-当前发布主仓为 [Pudding-Player/Pudding](https://github.com/Pudding-Player/Pudding)。Cloudflare、R2 与 GA 的发布配置在此仓库的 Actions Secrets 中维护；现有 Worker、R2 桶和兼容域名沿用。分发服务源码及部署入口变更合入 main 时自动运行 `deploy-service`，也可手动触发；服务部署不切换软件更新通道。
+当前发布主仓为 [Pudding-Player/Pudding](https://github.com/Pudding-Player/Pudding)。Cloudflare、R2 与 GA 的发布配置在此仓库的 Actions Secrets 中维护。分发服务由维护者手动触发 `deploy-service`，软件更新通道由独立的发布流程维护。
 
 ## 地址与资源
 
@@ -19,8 +19,8 @@ GitHub 软件发布仍由维护者手动触发。`mirror-updates` 仅续接成�
 
 “设置 → 关于 → 软件更新”可切换自动 / GitHub / CNB 线路、关闭后台下载或手动检查。安装沿用 `--apply-update`：等待旧进程退出、更新原安装目录、保留用户配置与数据库，再启动新版本。未登记的开发目录不能通过此入口覆盖正式安装。
 
-- 官网（Vercel）：`https://sleepy-doll.restless-nh3.com`，源码见 [官网仓库](https://github.com/A-Little-AnQi/pudding-website)。
-- 更新与统计 API（Cloudflare Worker）：`https://sleepy-doll-api.restless-nh3.com`。官网通过 Vercel `/api/*` 外部重写保留旧 API 地址，兼容已发布的 0.0.1。
+- 官网（Vercel）使用 `https://pudding.restless-nh3.com`。 [官网仓库](https://github.com/zaodonganqi/sleepy-doll-website)
+- 更新与统计 API 由 Cloudflare Worker `https://sleepy-doll-api.restless-nh3.com` 提供。新官网的 `/api/*` 由 Vercel 转发，旧域名的 `/api/*` 直接交给同一 Worker，供旧版客户端读取更新清单。旧域名的网页请求由 Cloudflare 永久跳转到新官网，保留原路径和查询参数。
 - 安装包：`https://sleepy-doll-download.restless-nh3.com/releases/<版本>/Pudding-<版本>-setup.exe`；历史 `Sleepy-Doll` 文件名继续兼容。
 - R2 桶：`sleepy-doll-releases`，Standard 存储。
 - Worker：`sleepy-doll-distribution`。

@@ -126,7 +126,7 @@ jobs:
         shell: pwsh
         run: |
           $channel = $env:RELEASE_CHANNEL
-          $manifest = Invoke-RestMethod "https://sleepy-doll.restless-nh3.com/api/releases/$channel"
+          $manifest = Invoke-RestMethod "https://pudding.restless-nh3.com/api/releases/$channel"
           if ($manifest.version -ne $env:VERSION) { throw "线上更新清单版本错误" }
           if ($manifest.channel -ne $channel) { throw "线上更新清单通道错误" }
           "已验证 $channel 通道：$($manifest.version)" >> $env:GITHUB_STEP_SUMMARY
