@@ -14,6 +14,7 @@ import { SlidingTabs } from "@pudding/ui/controls/SlidingTabs";
 import { providerOfTool } from "../../ipc/providers";
 import { useT } from "../../i18n";
 import { skillLabel } from "../../components/chat/SkillMenu";
+import { PageListBody } from "../../components/shell/PageListBody";
 import {
   isSoftware,
   software,
@@ -163,7 +164,7 @@ export function ExtensionsPage({
   }, [reload]);
   useErrorMessage(open && !install ? current?.error : undefined, current?.id);
   return (
-    <div className="page-sheet extensions-page">
+    <div className="list-page extensions-page">
       <div className="page-title">
         <h2>{t.extensions.installed}</h2>
         <Button
@@ -215,66 +216,72 @@ export function ExtensionsPage({
           onChange={(event) => setQuery(event.target.value)}
         />
       </div>
-      <MotionSwitch viewKey={currentTab} kind="panel">
-        {filtered.length ? (
-          <ExtensionList>
-            {filtered.map((item) => (
-              <ExtensionRow
-                key={item.id}
-                name={item.name}
-                meta={item.meta}
-                description={item.description}
-                icon={
-                  currentTab === "plugins" && isSoftware(item.id) ? (
-                    <img
-                      className="software-icon"
-                      src={software[item.id].icon}
-                      alt=""
-                    />
-                  ) : (
-                    <PluginIcon />
-                  )
-                }
-                error={item.error}
-                flag={
-                  item.enabled && !item.available && item.unavailableReason
-                    ? "当前未生效"
-                    : ""
-                }
-                enabled={
-                  toggling.get(`${currentTab}:${item.id}`) ?? item.enabled
-                }
-                disabled={toggling.has(`${currentTab}:${item.id}`)}
-                onOpen={() => {
-                  if (currentTab === "plugins" && isSoftware(item.id)) {
-                    setSoftwareApp(item.id);
-                    setSoftwareOpen(true);
-                    return;
+      <PageListBody key={currentTab} label={t.extensions.kind}>
+        <MotionSwitch
+          viewKey={currentTab}
+          kind="panel"
+          className="extensions-list-content"
+        >
+          {filtered.length ? (
+            <ExtensionList>
+              {filtered.map((item) => (
+                <ExtensionRow
+                  key={item.id}
+                  name={item.name}
+                  meta={item.meta}
+                  description={item.description}
+                  icon={
+                    currentTab === "plugins" && isSoftware(item.id) ? (
+                      <img
+                        className="software-icon"
+                        src={software[item.id].icon}
+                        alt=""
+                      />
+                    ) : (
+                      <PluginIcon />
+                    )
                   }
-                  setSelected(item.id);
-                  setInstall(false);
-                  message.dismiss();
-                  setOpen(true);
-                }}
-                onChange={(enabled) => void toggle(item.id, enabled)}
-              />
-            ))}
-          </ExtensionList>
-        ) : (
-          <EmptyState
-            icon={<PluginIcon />}
-            title={
-              <>
-                {query
-                  ? t.extensions.noMatch
-                  : currentTab === "skills"
-                    ? t.extensions.noSkills
-                    : t.extensions.noPlugins}
-              </>
-            }
-          ></EmptyState>
-        )}
-      </MotionSwitch>
+                  error={item.error}
+                  flag={
+                    item.enabled && !item.available && item.unavailableReason
+                      ? "当前未生效"
+                      : ""
+                  }
+                  enabled={
+                    toggling.get(`${currentTab}:${item.id}`) ?? item.enabled
+                  }
+                  disabled={toggling.has(`${currentTab}:${item.id}`)}
+                  onOpen={() => {
+                    if (currentTab === "plugins" && isSoftware(item.id)) {
+                      setSoftwareApp(item.id);
+                      setSoftwareOpen(true);
+                      return;
+                    }
+                    setSelected(item.id);
+                    setInstall(false);
+                    message.dismiss();
+                    setOpen(true);
+                  }}
+                  onChange={(enabled) => void toggle(item.id, enabled)}
+                />
+              ))}
+            </ExtensionList>
+          ) : (
+            <EmptyState
+              icon={<PluginIcon />}
+              title={
+                <>
+                  {query
+                    ? t.extensions.noMatch
+                    : currentTab === "skills"
+                      ? t.extensions.noSkills
+                      : t.extensions.noPlugins}
+                </>
+              }
+            ></EmptyState>
+          )}
+        </MotionSwitch>
+      </PageListBody>
       {softwareApp && (
         <SoftwareSupportDialog
           key={softwareApp}

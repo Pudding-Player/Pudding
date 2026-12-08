@@ -142,7 +142,7 @@
   font-size: var(--font-body);
 }
 :root[data-frameless="true"] .app-sidebar .app-new {
-  margin-top: 8px;
+  margin-top: 0;
 }
 .app-new:hover {
   background: var(--hover);
@@ -154,6 +154,8 @@
   flex-shrink: 0;
 }
 .app-nav-item {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -167,6 +169,16 @@
   text-align: left;
   font-size: var(--font-body);
 }
+
+/* 让菜单文字的可见笔画与图标对齐。 */
+.app-nav-label {
+  position: relative;
+  inset-block-start: -1px;
+}
+.app-nav-label:lang(en) {
+  inset-block-start: -2px;
+}
+
 .app-nav-item > .app-nav-badge {
   margin-inline-start: auto;
 }
@@ -175,8 +187,21 @@
   background: var(--hover);
   color: var(--text);
 }
-.app-nav-item.is-active {
+.app-nav-item::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
   background: var(--selected);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-fast) var(--ease-standard);
+}
+.app-nav-item.is-active::before {
+  opacity: 1;
+}
+.app-nav-item.is-active {
   color: var(--text);
   font-weight: 600;
 }
@@ -562,10 +587,25 @@
   margin-left: var(--sidebar-width);
   display: flex;
   flex-direction: column;
-  gap: 8px;
   padding: 8px var(--layout-gap) var(--layout-gap);
   overflow: hidden;
   transition: margin-left var(--sidebar-motion);
+}
+:root[data-frameless="true"] .app-main {
+  padding-block-start: 0;
+}
+.app-header-slot {
+  flex: 0 0 auto;
+  height: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition:
+    height var(--motion-base) var(--ease-enter),
+    opacity var(--motion-fast) var(--ease-standard);
+}
+.app-header-slot[data-open="true"] {
+  height: calc(var(--header-height) + 8px);
+  opacity: 1;
 }
 .app-header {
   height: var(--header-height);
@@ -867,4 +907,69 @@ body[data-theme-reveal-layer="old"]::view-transition-new(root) {
   box-shadow:
     0 12px 36px #0006,
     0 2px 6px #0003;
+}
+.app-shell[data-compact-web="true"] {
+  --layout-gap: 8px;
+  --page-padding: 16px;
+  --details-width: 100%;
+  --header-height: 52px;
+}
+
+.app-shell[data-compact-web="true"] .app-main {
+  padding-inline-start: max(var(--layout-gap), env(safe-area-inset-left));
+  padding-inline-end: max(var(--layout-gap), env(safe-area-inset-right));
+  padding-block-start: max(8px, env(safe-area-inset-top));
+  padding-block-end: max(var(--layout-gap), env(safe-area-inset-bottom));
+}
+
+.app-shell[data-compact-web="true"] .app-header {
+  padding-inline: 10px;
+  gap: 6px;
+}
+
+.app-shell[data-compact-web="true"] .app-header-fold[data-collapsed="true"] {
+  max-width: 88px;
+}
+
+.app-shell[data-compact-web="true"] .app-header .icon-button {
+  min-width: 40px;
+  min-height: 40px;
+}
+
+.app-shell[data-compact-web="true"] .app-sidebar {
+  padding-block: max(8px, env(safe-area-inset-top)) env(safe-area-inset-bottom);
+  padding-inline-start: env(safe-area-inset-left);
+  overflow-y: auto;
+}
+
+.app-shell[data-compact-web="true"] .app-sidebar-resize {
+  display: none;
+}
+
+:root[data-touch-viewport="true"] .app-shell[data-compact-web="true"] .app-conversation-actions {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+:root[data-touch-viewport="true"] .app-shell[data-compact-web="true"] .app-conversation-actions .icon-button {
+  width: 36px;
+  height: 36px;
+}
+
+/* 手持设备让详情使用完整的内容列，切换时对话与输入区保持原来的宽度。 */
+.app-shell[data-compact-web="true"] .app-body {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr);
+  column-gap: 0;
+  overflow: clip;
+  border-radius: var(--layout-radius);
+}
+
+.app-shell[data-compact-web="true"] .details-slot {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  width: 100%;
+  height: 100%;
 }

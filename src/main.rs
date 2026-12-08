@@ -17,7 +17,11 @@ use std::{
     time::Duration,
 };
 
-use pudding::{app::AppController, logging, runtime::types::Event as AgentEvent};
+use pudding::{
+    app::{AppController, lan_control::LanControl},
+    logging,
+    runtime::types::Event as AgentEvent,
+};
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -433,6 +437,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     #[cfg(target_os = "windows")]
+    let lan_proxy = proxy.clone();
+    let lan = LanControl::load(
+        &user_directory,
+        controller.clone(),
+        |path| UiAssets::get(path).map(|asset| asset.data),
+        move |enabled| {
+            #[cfg(target_os = "windows")]
+            let _ = lan_proxy.send_event(UserEvent::BridgeState(enabled));
+            #[cfg(not(target_os = "windows"))]
+            let _ = enabled;
+        },
+    );
+    #[cfg(target_os = "windows")]
     install_panic_hotkey(proxy.clone());
     {
         // 统计事件不再发官网：把白名单负载转交给界面，由其中的 Google tag 直连发送。
@@ -518,6 +535,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let ipc_controller = controller.clone();
     let ipc_proxy = proxy.clone();
     let ipc_config_path = config_path.clone();
+    let ipc_lan = lan.clone();
     let ipc_hwnd = window_chrome::hwnd_id(&window);
     let builder = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_background_color(desktop_startup::background(startup_dark))
@@ -533,6 +551,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ipc_controller.clone(),
                 ipc_proxy.clone(),
                 ipc_config_path.clone(),
+                ipc_lan.clone(),
                 ipc_hwnd,
             )
         })
@@ -609,6 +628,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         match event {
             Event::LoopDestroyed => {
+                lan.shutdown();
                 window.set_visible(false);
                 #[cfg(target_os = "windows")]
                 if let Some(popup) = tray_popup.as_mut() {
@@ -769,6 +789,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         tray.as_ref(),
                         window,
                         &controller,
+                        &lan,
                         &proxy,
                         &mut shutting_down,
                     );
@@ -776,6 +797,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 #[cfg(not(target_os = "windows"))]
                 {
                     window.set_visible(false);
+                    lan.shutdown();
                     controller.shutdown();
                     *control_flow = ControlFlow::Exit;
                 }
@@ -838,6 +860,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         tray.as_ref(),
                         window,
                         &controller,
+                        &lan,
                         &proxy,
                         &mut shutting_down,
                     );
@@ -1010,7 +1033,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(popup) = tray_popup.as_mut() {
                     popup.hide();
                 }
-                begin_shutdown(window, &controller, &proxy, &mut shutting_down);
+                begin_shutdown(window, &controller, &lan, &proxy, &mut shutting_down);
             }
             #[cfg(target_os = "windows")]
             Event::UserEvent(UserEvent::ShutdownFinished) => {
@@ -1097,6 +1120,7 @@ fn close_window(
     tray: Option<&TrayHandles>,
     window: &Window,
     controller: &Arc<AppController>,
+    lan: &Arc<LanControl>,
     proxy: &EventLoopProxy<UserEvent>,
     shutting_down: &mut bool,
 ) {
@@ -1104,7 +1128,7 @@ fn close_window(
         fold_into_tray(window);
         return;
     }
-    begin_shutdown(window, controller, proxy, shutting_down);
+    begin_shutdown(window, controller, lan, proxy, shutting_down);
 }
 
 /// 先从屏幕移除窗口，再停止后台任务，最后由事件循环释放 WebView 与窗口。
@@ -1112,6 +1136,7 @@ fn close_window(
 fn begin_shutdown(
     window: &Window,
     controller: &Arc<AppController>,
+    lan: &Arc<LanControl>,
     proxy: &EventLoopProxy<UserEvent>,
     shutting_down: &mut bool,
 ) {
@@ -1121,8 +1146,10 @@ fn begin_shutdown(
     *shutting_down = true;
     window.set_visible(false);
     let controller = controller.clone();
+    let lan = lan.clone();
     let proxy = proxy.clone();
     thread::spawn(move || {
+        lan.shutdown();
         controller.shutdown();
         if let Err(error) = apply_automatic_update(&controller.distribution, None, false) {
             log::warn!("退出后自动更新未完成：{error}");
@@ -1477,6 +1504,7 @@ fn dispatch_ipc(
     controller: Arc<AppController>,
     proxy: EventLoopProxy<UserEvent>,
     config_path: PathBuf,
+    lan: Arc<LanControl>,
     hwnd: isize,
 ) {
     if !is_application_url(&request.uri().to_string()) {
@@ -1627,7 +1655,15 @@ fn dispatch_ipc(
                         json!({"kind":"event","taskId":task_id,"event":event}),
                     ));
                 });
-            let response = match controller.handle(&request.method, request.params, emit) {
+            let result = match request.method.as_str() {
+                "lan.status" => Ok(lan.status()),
+                "lan.setEnabled" => request.params["enabled"]
+                    .as_bool()
+                    .ok_or_else(|| pudding::Error::Config("enabled is required".into()))
+                    .and_then(|enabled| lan.set_enabled(enabled)),
+                _ => controller.handle(&request.method, request.params, emit),
+            };
+            let response = match result {
                 Ok(result) => {
                     #[cfg(target_os = "windows")]
                     if request.method == "softwareSupport.connect" && controller.bridge_enabled() {

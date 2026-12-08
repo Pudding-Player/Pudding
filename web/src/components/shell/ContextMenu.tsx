@@ -10,6 +10,8 @@ import { createPortal } from "react-dom";
 import { usePresence } from "@pudding/ui/motion";
 import { useMessage } from "@pudding/ui/overlay/Message";
 import { useT } from "../../i18n";
+import { copyText } from "../../clipboard";
+import { touchViewport } from "../../appearance/touch-viewport";
 import "./context-menu.css";
 
 /** 距视口边缘的最小距离。 */
@@ -99,6 +101,7 @@ export function ContextMenu() {
         setTarget(null);
         return;
       }
+      if (touchViewport()) return;
       // 无论最终是否弹菜单，原生菜单都不能出现。
       event.preventDefault();
       const editable = editableElement(event.target);
@@ -219,9 +222,7 @@ export function ContextMenu() {
               );
             }
             if (item.id === "copy" && text) {
-              if (navigator.clipboard) void navigator.clipboard.writeText(text)
-                .catch(() => message.error(t.contextMenu.clipboardFailed));
-              else message.error(t.contextMenu.clipboardFailed);
+              void copyText(text).catch(() => message.error(t.contextMenu.clipboardFailed));
             } else {
               message.error(t.contextMenu.clipboardFailed);
             }
@@ -241,9 +242,7 @@ export function ContextMenu() {
           }).catch(() => message.error(t.contextMenu.clipboardFailed));
           break;
         case "copyLink":
-          if (navigator.clipboard) void navigator.clipboard.writeText(target.linkHref ?? "")
-            .catch(() => message.error(t.contextMenu.clipboardFailed));
-          else message.error(t.contextMenu.clipboardFailed);
+          void copyText(target.linkHref ?? "").catch(() => message.error(t.contextMenu.clipboardFailed));
           break;
       }
     },

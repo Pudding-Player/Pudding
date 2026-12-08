@@ -19,6 +19,7 @@ const fixture = `
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import {ChatPage} from '/src/pages/chat/ChatPage.tsx';
+import {MessageProvider} from '@pudding/ui/overlay/Message';
 import {PREVIEW_PERMISSION} from '/src/ipc/types.ts';
 import '${uiStylesheetUrl}';
 import '${uiMotionStylesheetUrl}';
@@ -34,7 +35,8 @@ function Fixture(){
  return React.createElement('div',{style:{height:'100vh'}},
   React.createElement(ChatPage,{bootstrap,conversationId,onConversation:setConversation,reload:async()=>{}}));
 }
-ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(Fixture));
+ReactDOM.createRoot(document.getElementById('root')).render(
+  React.createElement(MessageProvider, null, React.createElement(Fixture)));
 `;
 let server;
 let browser;
@@ -56,7 +58,12 @@ try {
   const domUrl = entry.code.match(
     /from "([^"]*\/react-dom_client\.js\?[^"]*)"/,
   )[1];
-  browser = await chromium.launch({ headless: true });
+  const chatEntry = await server.transformRequest("/src/pages/chat/ChatPage.tsx");
+  const messageUrl = chatEntry.code.match(/useMessage\s*\}\s*from\s*"([^"]+)"/)[1];
+  browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
+  });
   const page = await browser.newPage({
     viewport: { width: 1100, height: 850 },
   });
@@ -65,6 +72,7 @@ try {
   const consoleErrors = [];
   const calls = [];
   let rejectNextSubmit = false;
+  let holdNextSubmit;
   let rejectNextInput = false;
   let busyState = "executing";
   let resumeQuestion = false;
@@ -167,6 +175,9 @@ try {
       };
     }
     if (request.method === "task.submit") {
+      const heldSubmit = holdNextSubmit;
+      holdNextSubmit = undefined;
+      if (heldSubmit) await heldSubmit;
       if (rejectNextSubmit) {
         rejectNextSubmit = false;
         await route.fulfill({
@@ -214,7 +225,8 @@ try {
       contentType: "text/javascript",
       body: fixture
         .replace("'react'", JSON.stringify(reactUrl))
-        .replace("'react-dom/client'", JSON.stringify(domUrl)),
+        .replace("'react-dom/client'", JSON.stringify(domUrl))
+        .replace("'@pudding/ui/overlay/Message'", JSON.stringify(messageUrl)),
     }),
   );
   const html = await server.transformIndexHtml(
@@ -311,14 +323,21 @@ try {
   rejectNextSubmit = true;
   await input.fill("重试消息");
   await input.press("Enter");
-  await page.getByText("Fixture retry", { exact: true }).waitFor();
+  await page.locator(".toast-message").filter({ hasText: "Fixture retry" }).waitFor();
   assert.equal(await input.inputValue(), "重试消息");
-  await input.press("Enter");
-  await page.waitForFunction(
-    () =>
-      document.querySelector("textarea").value === "" &&
-      !document.querySelector("textarea").disabled,
-  );
+  let releaseSubmit;
+  holdNextSubmit = new Promise((resolve) => { releaseSubmit = resolve; });
+  const pendingSend = page.locator('.composer-submit [data-pending="true"]');
+  try {
+    await input.press("Enter");
+    await pendingSend.waitFor();
+    assert.equal(await input.inputValue(), "重试消息");
+    await input.fill("等待送达确认时写的新草稿");
+  } finally {
+    releaseSubmit();
+  }
+  await pendingSend.waitFor({ state: "hidden" });
+  assert.equal(await input.inputValue(), "等待送达确认时写的新草稿");
   const retries = calls.filter(
     (call) =>
       call.method === "task.submit" && call.params.prompt === "重试消息",
@@ -453,7 +472,7 @@ try {
   }
   rejectNextInput = true;
   await replyButton.click();
-  await page.getByText("Fixture retry", { exact: true }).waitFor();
+  await page.locator(".toast-message").filter({ hasText: "Fixture retry" }).waitFor();
   assert.equal(await replyBox.inputValue(), "莉奈，队伍采矿，运行30分钟");
   assert.ok(await card.isVisible());
   await replyButton.click();
@@ -477,6 +496,23 @@ try {
     () => !document.querySelector("textarea").disabled,
   );
   assert.ok(await input.isEnabled(), "问答结束后主输入恢复可用");
+
+  await page.evaluate(() => window.showNew());
+  await input.fill("新对话发送内容");
+  holdNextSubmit = new Promise((resolve) => { releaseSubmit = resolve; });
+  try {
+    await input.press("Enter");
+    await pendingSend.waitFor();
+    await input.fill("确认送达前写入的新对话草稿");
+  } finally {
+    releaseSubmit();
+  }
+  await page.waitForFunction(() =>
+    localStorage.getItem("pudding-draft:new-fixture") === "确认送达前写入的新对话草稿" &&
+    localStorage.getItem("pudding-draft:new") === null,
+  );
+  assert.equal(await input.inputValue(), "确认送达前写入的新对话草稿");
+
   assert.deepEqual(errors, [], "无页面错误");
   assert.deepEqual(consoleErrors, [], "无控制台错误");
   report = {

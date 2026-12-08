@@ -7,12 +7,17 @@ import { DesktopReady } from "./components/shell/DesktopReady";
 import { WindowResizeHandles } from "./components/shell/TitleBar";
 import { framelessWindow } from "./ipc/api";
 import { initAnalytics } from "./app/analytics";
+import { LanAccess } from "./app/LanAccess";
+import { isLanPage } from "./ipc/lan";
+import { installTouchViewport } from "./appearance/touch-viewport";
 import { Button, EmptyState, MessageProvider, useErrorMessage } from "@pudding/ui";
 import { AlertIcon } from "@pudding/ui/icons";
 import "@pudding/ui/styles.css";
 import "@pudding/ui/motion.css";
+import "./appearance/touch-viewport.css";
 
-initAnalytics();
+installTouchViewport();
+if (!isLanPage()) initAnalytics();
 
 function RenderFailure({ error }: { error: Error }) {
   useErrorMessage(error.message);
@@ -53,7 +58,7 @@ createRoot(document.getElementById("root")!).render(
       <MessageProvider>
         {framelessWindow() && <WindowResizeHandles />}
         <ErrorBoundary>
-          <App />
+          {isLanPage() ? <LanAccess><App /></LanAccess> : <App />}
         </ErrorBoundary>
         <ContextMenu />
         <DesktopReady />

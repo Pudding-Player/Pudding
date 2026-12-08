@@ -14,7 +14,7 @@ export function SchedulesPage({
   onConsumed(): void;
 }) {
   return (
-    <div className="page-sheet schedules-page">
+    <div className="schedules-page">
       <SchedulesPanel
         bootstrap={bootstrap}
         reload={reload}

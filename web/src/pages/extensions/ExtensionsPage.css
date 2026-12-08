@@ -1,16 +1,12 @@
-.extensions-page {
-  align-content: start;
-  gap: var(--page-gap);
-  grid-template-rows: auto auto minmax(0, 1fr);
-}
-.extensions-page > .motion-switch {
+.extensions-list-content {
   display: flex;
   flex-direction: column;
+  flex: 1 0 auto;
 }
-.extensions-page > .motion-switch > .extension-list {
+.extensions-list-content > .extension-list {
   flex: 0 0 auto;
 }
-.extensions-page > .motion-switch > .empty-state {
+.extensions-list-content > .empty-state {
   flex: 1;
   min-height: 160px;
 }

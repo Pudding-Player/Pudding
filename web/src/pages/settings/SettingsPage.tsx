@@ -17,6 +17,8 @@ import { ModelsPage } from "./ModelsPage";
 import { MemorySettings } from "../memory/MemoryControls";
 import { AboutPage } from "./AboutPage";
 import { BridgePage } from "../bridge/BridgePage";
+import { LanControlSettings } from "./LanControlSettings";
+import { isLanPage } from "../../ipc/lan";
 /** 更新弹窗的指南链接要跳到的设置页（跨页面打开）。 */
 export type HelpOpen = "models" | "bridge" | "extensions" | "tasks" | "memory";
 import { SettingRow } from "@pudding/ui/controls/SettingRow";
@@ -53,6 +55,7 @@ export function SettingsPage({
   onModelGuideClose?(reason: "complete" | "dismiss"): void;
 }) {
   const t = useT();
+  const lan = isLanPage();
   const message = useMessage();
   const theme = useTheme();
   const locale = useLocale();
@@ -72,14 +75,14 @@ export function SettingsPage({
   const [configPath, setConfigPath] = useState(bootstrap.configPath);
   useEffect(() => setConfigPath(bootstrap.configPath), [bootstrap.configPath]);
   useEffect(() => {
-    if (bootstrap.configPath) return;
+    if (bootstrap.configPath || lan) return;
     void api
       .configRead()
       .then((result) => {
         if (result.path) setConfigPath(result.path);
       })
       .catch((reason: unknown) => message.error(reason instanceof Error ? reason.message : String(reason)));
-  }, [bootstrap.configPath, message]);
+  }, [bootstrap.configPath, lan, message]);
   return (
     <SettingsScope className="settings-layout">
       <div className="settings-column">
@@ -177,6 +180,7 @@ export function SettingsPage({
                 </SettingRow>
               </section>
               <MemorySettings onManage={() => onSection("memory")} />
+              {window.__PUDDING_DESKTOP__ && <LanControlSettings />}
               {trayEnabled !== null ? (
                 <section className="settings-group">
                   <h3>{t.settings.tray}</h3>
@@ -205,26 +209,28 @@ export function SettingsPage({
                   </SettingRow>
                 </section>
               ) : null}
-              <section className="settings-group">
-                <h3>{t.settings.configHeading}</h3>
-                <SettingRow label={t.settings.configFile} hint={configPath}>
-                  <Button variant="subtle" onClick={() => setEditing(true)}>
-                    {t.configEditor.editConfig}
-                  </Button>
-                </SettingRow>
-              </section>
+              {!lan && (
+                <section className="settings-group">
+                  <h3>{t.settings.configHeading}</h3>
+                  <SettingRow label={t.settings.configFile} hint={configPath}>
+                    <Button variant="subtle" onClick={() => setEditing(true)}>
+                      {t.configEditor.editConfig}
+                    </Button>
+                  </SettingRow>
+                </section>
+              )}
             </div>
           )}
           </MotionSwitch>
         </ScrollArea>
       </div>
-      <ConfigEditor
+      {!lan && <ConfigEditor
         path={configPath}
         open={editing}
         onClose={() => setEditing(false)}
         onSaved={reload}
         onPath={setConfigPath}
-      />
+      />}
     </SettingsScope>
   );
 }

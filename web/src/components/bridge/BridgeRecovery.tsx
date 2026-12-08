@@ -11,13 +11,9 @@ import { ChevronIcon } from "@pudding/ui/icons";
 import type { RecoveryRecord, RecoveryPreview } from "../../ipc/types";
 import { useT, type Text } from "../../i18n";
 import { useLocale, type LocaleId } from "../../appearance/locale";
+import { formatTimestamp, useTimestampFormatter } from "../../timestamps";
 import "./BridgeRecovery.css";
 
-// helper 不用 hook：文案与日期 locale 由调用方显式传入。
-const when = (value: string | undefined, t: Text, locale: LocaleId) =>
-  value
-    ? new Date(value).toLocaleString(locale === "en" ? "en-US" : "zh-CN")
-    : t.bridgeRecovery.whenUnknown;
 const fields = (record: RecoveryRecord) =>
   record.fields ?? record.paths.map((path) => ({ path, label: path }));
 const title = (record: RecoveryRecord, t: Text, locale: LocaleId) =>
@@ -54,6 +50,9 @@ function valueText(value: unknown, t: Text) {
 export function BridgeRecovery({ onBack }: { onBack(): void }) {
   const t = useT();
   const locale = useLocale();
+  const formatTime = useTimestampFormatter();
+  const when = (value: string | undefined) =>
+    formatTime(value) || t.bridgeRecovery.whenUnknown;
   const [records, setRecords] = useState<RecoveryRecord[]>([]);
   const [runningTargets, setRunningTargets] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -216,15 +215,26 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
       seen.add(key);
       return true;
     });
+  const search = query.trim().toLowerCase();
   const visible = (
     tab === "changes"
       ? records.filter((record) => record.paths.length)
       : backups
-  ).filter((record) =>
-    (title(record, t, locale) + when(record.createdAt, t, locale))
-      .toLowerCase()
-      .includes(query.trim().toLowerCase()),
-  );
+  ).filter((record) => {
+    if (!search) return true;
+    const date = record.createdAt;
+    // 日期被缩短后，仍可用完整日期及旧界面显示的本地日期格式搜索。
+    const legacyDate = date
+      ? new Date(date).toLocaleString(locale === "en" ? "en-US" : "zh-CN")
+      : "";
+    const terms = [
+      title(record, t, locale),
+      when(date),
+      formatTimestamp(date, null),
+      legacyDate,
+    ];
+    return terms.join(" ").toLowerCase().includes(search);
+  });
   return (
     <div className="bridge-recovery">
       <div className="block-head">
@@ -283,7 +293,7 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
               <div>
                 <strong>{title(record, t, locale)}</strong>
                 <small>
-                  {when(record.createdAt, t, locale)} ·{" "}
+                  {when(record.createdAt)} ·{" "}
                   {record.operation === "setting-restore"
                     ? t.bridgeRecovery.preRestoreSetting
                     : record.paths.length
@@ -331,7 +341,7 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
         }
         subtitle={
           selected
-            ? `${when(selected.createdAt, t, locale)} · ${title(selected, t, locale)}`
+            ? `${when(selected.createdAt)} · ${title(selected, t, locale)}`
             : ""
         }
         className="recovery-preview-dialog"

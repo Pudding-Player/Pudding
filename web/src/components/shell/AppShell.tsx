@@ -51,6 +51,7 @@ import {
   clampPreferredSidebarWidth,
   clampSidebarWidth,
 } from "./sidebar-layout";
+import { touchViewport } from "../../appearance/touch-viewport";
 import {
   createGroup,
   deleteGroup,
@@ -186,20 +187,23 @@ export function AppShell({
 }: Props) {
   const t = useT();
   const frameless = framelessWindow();
-  const [collapsed, setCollapsed] = useState(
-    () => localStorage.getItem("pudding-sidebar-collapsed") === "true",
-  );
+  const [viewport, setViewport] = useState(() => window.innerWidth);
+  const compact = !frameless && (viewport <= 700 || (touchViewport() && viewport <= 920));
+  const [collapsed, setCollapsed] = useState(() => {
+    const stored = localStorage.getItem("pudding-sidebar-collapsed");
+    return stored === null ? compact : stored === "true";
+  });
   const [preferredWidth, setPreferredWidth] = useState(() =>
     clampPreferredSidebarWidth(
       Number(localStorage.getItem(SIDEBAR_WIDTH_KEY)) || SIDEBAR_DEFAULT_WIDTH,
     ),
   );
-  const [viewport, setViewport] = useState(() => window.innerWidth);
   const sidebarWidth = clampSidebarWidth(preferredWidth, viewport);
   const [peek, setPeek] = useState(false);
   const [resizing, setResizing] = useState(false);
   const shell = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
+  const detailsSlot = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const ghostNode = useRef<HTMLDivElement>(null);
   const dragCleanup = useRef<(() => void) | null>(null);
@@ -704,7 +708,7 @@ export function AppShell({
 
   const detailsToggle = page === "chat";
   const detailsPane = detailsOpen && (page === "chat" || page === "tasks");
-  const detailsPresent = useCssPresence(detailsPane, body);
+  const detailsPresent = useCssPresence(detailsPane, compact ? detailsSlot : body);
   const detailsVisible = detailsPane || detailsPresent;
   // 宽窗口未折叠时侧栏占布局列，其余情况靠左缘悬停唤出悬浮抽屉。
   const docked = wide && !collapsed;
@@ -856,7 +860,15 @@ export function AppShell({
     window.addEventListener("blur", stop);
     handle.addEventListener("lostpointercapture", stop);
   };
-  const showHeader = page === "chat" || (!frameless && collapsed);
+  const showHeader = page === "chat" || (!frameless && (collapsed || compact));
+  const chatTitle = detailsToggle
+    ? (conversation?.title ?? t.nav.newConversation)
+    : null;
+  const previousHeaderTitle = useRef(chatTitle);
+  useLayoutEffect(() => {
+    if (showHeader) previousHeaderTitle.current = chatTitle;
+  }, [showHeader, chatTitle]);
+  const headerTitle = showHeader ? chatTitle : previousHeaderTitle.current;
   const conversationAct = async (action: () => Promise<unknown>) => {
     message.dismiss();
     try {
@@ -912,7 +924,7 @@ export function AppShell({
             onClick={() => openSidebarPage(target)}
           >
             <Icon className="app-nav-icon" />
-            <span>{t.nav[labelKey]}</span>
+            <span className="app-nav-label">{t.nav[labelKey]}</span>
             {target === "tasks" && bootstrap.tasks.some(isTaskRunActive) && (
               <RunningCountBadge title={t.nav.runningBadge}>
                 {bootstrap.tasks.filter(isTaskRunActive).length}
@@ -1061,6 +1073,7 @@ export function AppShell({
         data-drawer={overlayOpen}
         data-resizing={resizing}
         data-details={detailsPane}
+        data-compact-web={compact}
         style={
           {
             "--sidebar-user-width": `${resizingRef.current ? widthRef.current : sidebarWidth}px`,
@@ -1068,7 +1081,7 @@ export function AppShell({
           } as CSSProperties
         }
       >
-        {!docked && (
+        {!docked && !compact && (
           <div
             className="app-sidebar-peek"
             onPointerEnter={showPeek}
@@ -1087,13 +1100,17 @@ export function AppShell({
           />
         )}
         <main className="app-main" inert={scrimOpen}>
-          {showHeader ? (
+          <div
+            className="app-header-slot"
+            data-open={showHeader}
+            inert={!showHeader}
+          >
             <header className="app-header">
               <div className="app-header-title">
                 {!frameless && (
                   <div
                     className="app-header-fold"
-                    data-collapsed={collapsed}
+                    data-collapsed={collapsed || compact}
                     inert={!collapsed || overlayOpen}
                   >
                     <IconButton
@@ -1113,11 +1130,9 @@ export function AppShell({
                     </IconButton>
                   </div>
                 )}
-                {page === "chat" ? (
-                  <h1>{conversation?.title ?? t.nav.newConversation}</h1>
-                ) : null}
+                {headerTitle !== null && <h1>{headerTitle}</h1>}
               </div>
-              {detailsToggle ? (
+              {headerTitle !== null && (
                 <div className="app-header-actions">
                   <IconButton
                     aria-pressed={detailsOpen}
@@ -1131,13 +1146,14 @@ export function AppShell({
                     <PanelIcon className="button-icon" />
                   </IconButton>
                 </div>
-              ) : null}
+              )}
             </header>
-          ) : null}
+          </div>
 
           <div className="app-body" ref={body}>
-            <div className="app-view">{children}</div>
+            <div className="app-view" inert={compact && detailsPane}>{children}</div>
             <div
+              ref={detailsSlot}
               className="details-slot"
               data-open={detailsPane}
               aria-hidden={!detailsPane}

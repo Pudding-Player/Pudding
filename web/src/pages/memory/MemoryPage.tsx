@@ -14,6 +14,7 @@ import { readError } from "../../session";
 import { ChevronIcon, HistoryIcon } from "@pudding/ui/icons";
 import { MemoryToggle, useMemoryState } from "./MemoryControls";
 import { MarkdownText } from "../../components/chat/Transcript";
+import { PageListBody } from "../../components/shell/PageListBody";
 import { providerOfTool } from "../../ipc/providers";
 import "./MemoryPage.css";
 
@@ -187,14 +188,14 @@ export function MemoryPage({
       )
     : [];
   return (
-    <SettingsScope className="memory-page">
+    <SettingsScope className="list-page memory-page">
       <header className="page-title memory-page-header">
         <div>
           <h1>{t.settings.memoryHeading}</h1>
         </div>
         <MemoryToggle compact />
       </header>
-      <div className="memory-content">
+      <PageListBody label={t.settings.memoryHeading} className="memory-content">
         {loading ? (
           <p className="memory-loading" role="status">
             {t.common.loading}
@@ -228,7 +229,6 @@ export function MemoryPage({
                 <button
                   type="button"
                   className="memory-entry-trigger list-item-trigger"
-                  aria-label={title}
                   aria-haspopup="dialog"
                   onClick={() => {
                     message.dismiss();
@@ -248,7 +248,7 @@ export function MemoryPage({
             );
           })}
         </div>
-      </div>
+      </PageListBody>
       <Dialog
         open={detailOpen && current !== null}
         compact

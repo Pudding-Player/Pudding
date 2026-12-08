@@ -1,7 +1,3 @@
-/* 标题、列表工具栏、内容区共用页面布局；空状态占满剩余内容行。 */
-.page-sheet.tasks-page {
-  grid-template-rows: auto auto minmax(0, 1fr);
-}
 .tasks-page .task-grid {
   display: grid;
   gap: 16px;

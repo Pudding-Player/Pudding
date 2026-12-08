@@ -53,6 +53,7 @@ const requests = [],
   errors = [];
 const bootstrap = {
   configPath: "fixture/config.json",
+  onboarding: { aiSetupCompleted: true },
   models: [
     {
       id: "fixture",
@@ -99,6 +100,7 @@ try {
     localStorage.setItem("pudding-version", version);
     localStorage.setItem("pudding-theme", "dark");
     localStorage.setItem("pudding-locale", "zh");
+    localStorage.setItem("pudding-usage-guide:fixture/config.json", "true");
   }, version);
   await page.route("**/ipc", async (route) => {
     const q = route.request().postDataJSON();
@@ -288,7 +290,7 @@ try {
   );
   failToggle = true;
   await toggle().click();
-  await memory.getByRole("alert").filter({ hasText: "保存开关失败" }).waitFor();
+  await page.getByRole("alert").filter({ hasText: "保存开关失败" }).waitFor();
   assert.equal(await toggle().getAttribute("aria-checked"), "true");
   failToggle = false;
   await toggle().click();
@@ -369,7 +371,7 @@ try {
     window.__puddingReceive({ kind: "event", id: "openSettings" }),
   );
   await page.getByRole("button", { name: "管理记忆", exact: true }).click();
-  await memory.getByRole("alert").filter({ hasText: "读取记忆失败" }).waitFor();
+  await page.getByRole("alert").filter({ hasText: "读取记忆失败" }).waitFor();
   assert.deepEqual(errors, []);
   assert.equal(requests.filter((q) => q.method === "task.submit").length, 0);
   console.log(

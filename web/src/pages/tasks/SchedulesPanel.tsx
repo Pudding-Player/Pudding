@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, EmptyState, SearchField } from "@pudding/ui";
+import { Button, EmptyState, SearchField, createId } from "@pudding/ui";
 import { ScheduleCard } from "@pudding/ui/scheduling/ScheduleCard";
+import { scheduleName, scheduleText } from "@pudding/ui/scheduling/types";
 import { Dialog } from "@pudding/ui/overlay/Dialog";
 import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
 import { ErrorDetailsButton, useMessage } from "@pudding/ui/overlay/Message";
 import { HistoryIcon, PlusIcon } from "@pudding/ui/icons";
 import { useFlipList } from "@pudding/ui/motion";
+import { PageListBody } from "../../components/shell/PageListBody";
 import { api } from "../../ipc/api";
 import {
   scheduler,
@@ -16,6 +18,7 @@ import {
 import type { Bootstrap, TaskSummary } from "../../ipc/types";
 import { readError } from "../../session";
 import { useT } from "../../i18n";
+import { useTimestampFormatter } from "../../timestamps";
 import { ScheduleEditor } from "./ScheduleEditor";
 import { ScheduleMenu } from "@pudding/ui/scheduling/ScheduleMenu";
 import "./SchedulesPanel.css";
@@ -49,6 +52,7 @@ export function SchedulesPanel({
   onConsumed(): void;
 }) {
   const t = useT();
+  const formatTime = useTimestampFormatter();
   const [items, setItems] = useState<Schedule[]>([]),
     [loading, setLoading] = useState(true);
   const [query, setQuery] = useState(""),
@@ -106,7 +110,7 @@ export function SchedulesPanel({
   };
   const openEditor = (schedule: Schedule | null = null, task?: TaskSummary) =>
     setEditor({
-      key: crypto.randomUUID(),
+      key: createId(),
       open: true,
       schedule,
       ...(task ? { task } : {}),
@@ -293,11 +297,13 @@ export function SchedulesPanel({
     };
   }, [history]);
   const needle = query.trim().toLowerCase();
-  const visible = items.filter((item) =>
-    `${item.name} ${item.entries.map((entry) => entry.title).join(" ")} ${scheduleTime(item.trigger)}`
+  const visible = items.filter((item) => {
+    const titles = [item.name, ...item.entries.map((entry) => entry.title)];
+    return [...titles, scheduleText(...titles), scheduleTime(item.trigger)]
+      .join(" ")
       .toLowerCase()
-      .includes(needle),
-  );
+      .includes(needle);
+  });
   const visibleIds = visible.map((item) => item.id).join(",");
   useFlipList(list, visibleIds);
   useEffect(() => {
@@ -305,7 +311,7 @@ export function SchedulesPanel({
   }, [menu, visibleIds, closeMenu]);
   return (
     <div
-      className="schedule-panel"
+      className="schedule-panel list-page"
       onKeyDownCapture={() => {
         blockedClick.current = false;
       }}
@@ -331,24 +337,20 @@ export function SchedulesPanel({
           onChange={(event) => setQuery(event.target.value)}
         />
       </div>
-      <div className="schedule-list-region">
+      <PageListBody label={t.nav.schedules} className="schedule-list-region">
         {loading ? (
-          <div className="schedule-loading">正在读取…</div>
+          <div className="schedule-loading">正在读取</div>
         ) : visible.length ? (
           <div ref={list} className="schedule-list">
             {visible.map((schedule) => {
-              const summary = schedule.entries
-                .map((entry) => entry.title)
-                .join(" → ");
+              const summary = scheduleText(
+                ...schedule.entries.map((entry) => entry.title),
+              );
               return (
                 <ScheduleCard
                   title={schedule.name}
                   description={
-                    summary !== schedule.name &&
-                    schedule.entries.map((entry) => entry.title).join("、") !==
-                      schedule.name
-                      ? summary
-                      : undefined
+                    summary !== scheduleText(schedule.name) ? summary : undefined
                   }
                   trigger={schedule.trigger}
                   enabled={schedule.enabled}
@@ -392,7 +394,7 @@ export function SchedulesPanel({
                   <ScheduleMenu
                     open={menu === schedule.id}
                     point={menuPoint}
-                    label={`${schedule.name} 的更多操作`}
+                    label={`${scheduleText(schedule.name) || "定时任务"} 的更多操作`}
                     onToggle={() => {
                       setMenuPoint(null);
                       setMenu(
@@ -430,7 +432,7 @@ export function SchedulesPanel({
                       onClick={() => {
                         setMenu("");
                         setRenaming(schedule);
-                        setName(schedule.name);
+                        setName(scheduleName(schedule.name));
                       }}
                     >
                       重命名
@@ -440,7 +442,7 @@ export function SchedulesPanel({
                       disabled={busy.has(schedule.id)}
                       onClick={() => {
                         setMenu("");
-                        const key = crypto.randomUUID();
+                        const key = createId();
                         void act(schedule.id, async () => {
                           await enable();
                           await scheduler.run(schedule, key);
@@ -486,7 +488,7 @@ export function SchedulesPanel({
             )}
           </EmptyState>
         )}
-      </div>
+      </PageListBody>
       {editor && (
         <ScheduleEditor
           key={editor.key}
@@ -517,7 +519,12 @@ export function SchedulesPanel({
             });
         }}
       >
-        <p>删除「{removing?.name}」的时间安排？原快捷任务会保留。</p>
+        <p>
+          {scheduleText(
+            `删除「${removing?.name ?? ""}」的时间安排`,
+            "原快捷任务会保留",
+          )}
+        </p>
       </ConfirmDialog>
       <ConfirmDialog
         open={renaming !== null}
@@ -526,11 +533,12 @@ export function SchedulesPanel({
         busy={renaming !== null && busy.has(renaming.id)}
         onClose={() => setRenaming(null)}
         onConfirm={() => {
-          if (renaming && name.trim())
+          const newName = scheduleName(name);
+          if (renaming && newName)
             void act(renaming.id, async () => {
               await enable();
               await scheduler.update(renaming, {
-                name: name.trim(),
+                name: newName,
                 trigger: renaming.trigger,
                 entries: renaming.entries.map((entry) => ({
                   entryId: entry.entryId,
@@ -553,17 +561,19 @@ export function SchedulesPanel({
       <Dialog
         compact
         open={history.open}
-        title={`${history.name} · 运行记录`}
+        title={scheduleText(history.name, "运行记录")}
         onClose={() => setHistory((current) => ({ ...current, open: false }))}
         className="schedule-history-dialog"
       >
         {history.loading ? (
-          <p className="schedule-history-loading">正在读取…</p>
+          <p className="schedule-history-loading">正在读取</p>
         ) : history.items.length ? (
           history.items.map((occurrence) => (
             <section className="schedule-occurrence" key={occurrence.id}>
               <header>
-                <time>{new Date(occurrence.createdAt).toLocaleString()}</time>
+                <time dateTime={occurrence.createdAt}>
+                  {formatTime(occurrence.createdAt)}
+                </time>
                 {!(
                   occurrence.results.length === 1 &&
                   occurrence.results[0]?.state === occurrence.state
@@ -585,9 +595,7 @@ export function SchedulesPanel({
               {occurrence.error && <ErrorDetailsButton error={occurrence.error} />}
               {occurrence.results.map((entry, index) => (
                 <div key={entry.entryId}>
-                  <span>
-                    {index + 1}. {entry.title}
-                  </span>
+                  <span>{scheduleText(String(index + 1), entry.title)}</span>
                   {entry.error ? (
                     <ErrorDetailsButton error={entry.error}>{stateLabel(entry.state)}</ErrorDetailsButton>
                   ) : <span>{stateLabel(entry.state)}</span>}

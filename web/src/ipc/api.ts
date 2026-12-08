@@ -1,3 +1,4 @@
+import { createId } from "@pudding/ui";
 import type {
   Bootstrap,
   ModelInput,
@@ -24,6 +25,7 @@ import type { GroupLayout } from "../session/conversation-groups";
 import { withPermission } from "./types";
 import { dictOf } from "../i18n";
 import { readLocale } from "../appearance/locale";
+import { isLanPage, lanIpcUrl, lanSessionEnded, type LanControlState } from "./lan";
 
 declare global {
   interface Window {
@@ -124,22 +126,31 @@ async function invokeHttp<T>(
   timeoutMs: number,
 ) {
   let response: Response;
+  let text: string;
+  const lan = isLanPage();
+  const abort = new AbortController();
+  const timer = window.setTimeout(() => abort.abort(), timeoutMs);
   try {
-    response = await fetch(devIpcUrl(), {
-      signal: AbortSignal.timeout(timeoutMs),
+    response = await fetch(lan ? lanIpcUrl : devIpcUrl(), {
+      signal: abort.signal,
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ id, method, params }),
     });
-  } catch (error) {
+    text = await response.text();
+  } catch {
     throw new Error(
-      error instanceof DOMException &&
-        ["TimeoutError", "AbortError"].includes(error.name)
+      abort.signal.aborted
         ? dictOf(readLocale()).ipc.timeout
         : dictOf(readLocale()).ipc.unreachable,
     );
+  } finally {
+    window.clearTimeout(timer);
   }
-  const text = await response.text();
+  if (lan && response.status === 401) {
+    window.dispatchEvent(new Event(lanSessionEnded));
+    throw new Error(dictOf(readLocale()).lan.expired);
+  }
   if (!text) {
     throw new Error(
       response.ok
@@ -160,7 +171,7 @@ export function invoke<T>(
   method: string,
   params: Record<string, unknown> = {},
 ): Promise<T> {
-  const id = crypto.randomUUID();
+  const id = createId();
   const timeoutMs =
     method === "release.download" ||
     method === "softwareSupport.installConnection"
@@ -198,11 +209,13 @@ export function invoke<T>(
 /** 窗口控制不等回执：拖动期间原生主线程在系统的移动循环里，回执要等循环结束才发得出来。 */
 function sendWindow(method: string) {
   window.ipc?.postMessage(
-    JSON.stringify({ id: crypto.randomUUID(), method, params: {} }),
+    JSON.stringify({ id: createId(), method, params: {} }),
   );
 }
 
 export const api = {
+  lanState: () => invoke<LanControlState>("lan.status"),
+  setLanEnabled: (enabled: boolean) => invoke<LanControlState>("lan.setEnabled", { enabled }),
   memoryState: () =>
     invoke<{ enabled: boolean; revision?: string; reviewing?: boolean }>(
       "memory.state",
@@ -237,7 +250,7 @@ export const api = {
   submitTask: (
     prompt: string,
     conversationId?: string,
-    clientKey: string = crypto.randomUUID(),
+    clientKey: string = createId(),
     modelId?: string | null,
     interruptActive?: boolean,
   ) =>
@@ -255,7 +268,7 @@ export const api = {
   supplement: (
     id: string,
     content: string,
-    clientKey: string = crypto.randomUUID(),
+    clientKey: string = createId(),
   ) => invoke("run.input", { id, content, clientKey }),
   approve: (id: string, approved: boolean) =>
     invoke("approval.respond", { id, approved }),
@@ -264,7 +277,7 @@ export const api = {
     id: string,
     requestId: string,
     answers: QuestionAnswers,
-    clientKey: string = crypto.randomUUID(),
+    clientKey: string = createId(),
   ) =>
     invoke<{ accepted: boolean; recorded: boolean }>("run.question.answer", {
       id,
@@ -275,7 +288,7 @@ export const api = {
   events: (conversationId: string, after: number) =>
     invoke<{ events: RunEvent[]; snapshotRequired?: boolean }>(
       "events.read",
-      eventsReadParams(conversationId, after, Boolean(window.ipc)),
+      eventsReadParams(conversationId, after, Boolean(window.ipc) || isLanPage()),
     ),
   cancelTask: (id: string) => invoke<TaskInfo>("task.cancel", { id }),
   resumeTask: (id: string) => invoke<TaskInfo>("task.resume", { id }),
@@ -388,7 +401,7 @@ export const api = {
   runStrategy: (id: string) =>
     invoke<TaskInfo>("strategy.run", {
       id,
-      clientKey: crypto.randomUUID(),
+      clientKey: createId(),
     }),
   executeOperation: (id: string) => invoke("operation.execute", { id }),
   rollbackOperation: (id: string) => invoke("operation.rollback", { id }),
@@ -455,7 +468,7 @@ export const api = {
   runWorkflow: (id: string, expectedPublishedRevision?: number) =>
     invoke<TaskInfo>("workflow.run", {
       id,
-      clientKey: crypto.randomUUID(),
+      clientKey: createId(),
       ...(expectedPublishedRevision ? { expectedPublishedRevision } : {}),
     }),
   renameWorkflow: (id: string, name: string) =>

@@ -3,9 +3,11 @@ import { Button, Badge } from "@pudding/ui";
 import { useMemo, useRef, useState } from "react";
 import { api } from "../../ipc/api";
 import { HistoryIcon } from "@pudding/ui/icons";
+import { PageListBody } from "../../components/shell/PageListBody";
 import { TaskCard, type TaskActions } from "../../components/tasks/TaskCard";
 import { taskRun, taskError } from "../../components/tasks/task-display";
 import { isRunning, readError, taskLabels } from "../../session";
+import { useTimestampFormatter } from "../../timestamps";
 import { ErrorDetailsButton, useMessage } from "@pudding/ui/overlay/Message";
 import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
 import { SlidingTabs } from "@pudding/ui/controls/SlidingTabs";
@@ -27,6 +29,7 @@ export function TasksPage({
   onConnectTools?: () => void;
   onSchedule(task: TaskSummary): void;
 }) {
+  const formatTime = useTimestampFormatter();
   const [tab, setTab] = useState<"tasks" | "runs">("tasks");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<Set<string>>(() => new Set());
@@ -102,7 +105,7 @@ export function TasksPage({
     open: (task) => onOpenTask?.(task),
   };
   return (
-    <div className="page-sheet tasks-page">
+    <div className="list-page tasks-page">
       <div className="page-title">
         <div>
           <h2>快捷任务</h2>
@@ -129,111 +132,116 @@ export function TasksPage({
         />
       </div>
 
-      {tab === "tasks" ? (
-        <>
-          {visible.length ? (
-            <div className="task-grid" ref={grid}>
-              {visible.map((task) => (
-                <TaskCard
-                  key={task.id}
-                  task={task}
-                  catalog={bootstrap}
-                  activeRun={taskRun(task, bootstrap.tasks)}
-                  busy={busy.has(task.id)}
-                  actions={actions}
-                />
-              ))}
-            </div>
-          ) : (
-            <EmptyState
-              icon={<HistoryIcon />}
-              title={<>{needle ? "没有匹配的任务" : "还没有快捷任务"}</>}
-              description={
-                <>
-                  {needle
-                    ? "换个名称或清除筛选。"
-                    : "在对话里输入「创建快捷任务」，描述要加入的已有项，也可以点输入框左下角的 + 选择它。"}
-                </>
-              }
-            >
-              {needle && (
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    setQuery("");
-                  }}
-                >
-                  清除筛选
-                </Button>
-              )}
-            </EmptyState>
-          )}
-          {legacy.length > 0 && !needle && (
-            <details className="tasks-legacy">
-              <summary>旧版流程 · {legacy.length} 项</summary>
-              <p>
-                原有内容已保留。在对话里说要转换哪一项，让 AI
-                把它改成可直接运行的入口。
-              </p>
-              {legacy.map((task) => (
-                <div key={task.id}>
-                  <span>{task.name}</span>
-                  <Button variant="subtle" onClick={() => setRemoving(task)}>
-                    删除
-                  </Button>
-                </div>
-              ))}
-            </details>
-          )}
-        </>
-      ) : runs.length ? (
-        <div className="record-list">
-          {runs.map((run) => {
-            const task = tasks.find(
-              (task) =>
-                (run.source?.kind === "savedWorkflow" ||
-                  run.source?.kind === "boundWorkflow") &&
-                task.id === run.source.workflowId,
-            );
-            return (
-              <div className="record" key={run.id}>
-                <div className="record-main">
-                  <span className="record-title">
-                    {task?.name ?? run.prompt}
-                  </span>
-                  <small>{new Date(run.createdAt).toLocaleString()}</small>
-                </div>
-                {run.error ? (
-                  <ErrorDetailsButton error={taskError(run.error)}>{taskLabels[run.state] ?? run.state}</ErrorDetailsButton>
-                ) : <Badge>{taskLabels[run.state] ?? run.state}</Badge>}
-                {isRunning(run) ? (
-                  <Button
-                    variant="subtle"
-                    disabled={busy.has(run.id) || run.state === "cancelling"}
-                    onClick={() =>
-                      void act(run.id, () => api.cancelTask(run.id))
-                    }
-                  >
-                    {run.state === "cancelling" ? "正在停止" : "停止"}
-                  </Button>
-                ) : (
-                  task?.shortcut && (
-                    <Button variant="subtle" onClick={() => onOpenTask?.(task)}>
-                      查看任务
-                    </Button>
-                  )
-                )}
+      <PageListBody
+        key={tab}
+        label={tab === "tasks" ? "已保存任务" : "运行记录"}
+      >
+        {tab === "tasks" ? (
+          <>
+            {visible.length ? (
+              <div className="task-grid" ref={grid}>
+                {visible.map((task) => (
+                  <TaskCard
+                    key={task.id}
+                    task={task}
+                    catalog={bootstrap}
+                    activeRun={taskRun(task, bootstrap.tasks)}
+                    busy={busy.has(task.id)}
+                    actions={actions}
+                  />
+                ))}
               </div>
-            );
-          })}
-        </div>
-      ) : (
-        <EmptyState
-          icon={<HistoryIcon />}
-          title={<>{needle ? "没有匹配的记录" : "还没有运行记录"}</>}
-          description={<>快捷任务的运行结果会显示在这里。</>}
-        ></EmptyState>
-      )}
+            ) : (
+              <EmptyState
+                icon={<HistoryIcon />}
+                title={<>{needle ? "没有匹配的任务" : "还没有快捷任务"}</>}
+                description={
+                  <>
+                    {needle
+                      ? "换个名称或清除筛选。"
+                      : "在对话里输入「创建快捷任务」，描述要加入的已有项，也可以点输入框左下角的 + 选择它。"}
+                  </>
+                }
+              >
+                {needle && (
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      setQuery("");
+                    }}
+                  >
+                    清除筛选
+                  </Button>
+                )}
+              </EmptyState>
+            )}
+            {legacy.length > 0 && !needle && (
+              <details className="tasks-legacy">
+                <summary>旧版流程 · {legacy.length} 项</summary>
+                <p>
+                  原有内容已保留。在对话里说要转换哪一项，让 AI
+                  把它改成可直接运行的入口。
+                </p>
+                {legacy.map((task) => (
+                  <div key={task.id}>
+                    <span>{task.name}</span>
+                    <Button variant="subtle" onClick={() => setRemoving(task)}>
+                      删除
+                    </Button>
+                  </div>
+                ))}
+              </details>
+            )}
+          </>
+        ) : runs.length ? (
+          <div className="record-list">
+            {runs.map((run) => {
+              const task = tasks.find(
+                (task) =>
+                  (run.source?.kind === "savedWorkflow" ||
+                    run.source?.kind === "boundWorkflow") &&
+                  task.id === run.source.workflowId,
+              );
+              return (
+                <div className="record" key={run.id}>
+                  <div className="record-main">
+                    <span className="record-title">
+                      {task?.name ?? run.prompt}
+                    </span>
+                    <small>{formatTime(run.createdAt)}</small>
+                  </div>
+                  {run.error ? (
+                    <ErrorDetailsButton error={taskError(run.error)}>{taskLabels[run.state] ?? run.state}</ErrorDetailsButton>
+                  ) : <Badge>{taskLabels[run.state] ?? run.state}</Badge>}
+                  {isRunning(run) ? (
+                    <Button
+                      variant="subtle"
+                      disabled={busy.has(run.id) || run.state === "cancelling"}
+                      onClick={() =>
+                        void act(run.id, () => api.cancelTask(run.id))
+                      }
+                    >
+                      {run.state === "cancelling" ? "正在停止" : "停止"}
+                    </Button>
+                  ) : (
+                    task?.shortcut && (
+                      <Button variant="subtle" onClick={() => onOpenTask?.(task)}>
+                        查看任务
+                      </Button>
+                    )
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <EmptyState
+            icon={<HistoryIcon />}
+            title={<>{needle ? "没有匹配的记录" : "还没有运行记录"}</>}
+            description={<>快捷任务的运行结果会显示在这里。</>}
+          ></EmptyState>
+        )}
+      </PageListBody>
       <ConfirmDialog
         open={removing != null}
         title="删除快捷任务"

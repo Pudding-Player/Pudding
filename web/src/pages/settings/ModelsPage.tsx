@@ -434,7 +434,7 @@ export function ModelsPage({
       </header>
       <div className="model-workspace" inert={guideOpen}>
         <nav className="model-list" aria-label={t.models.configured}>
-          {creating && (
+          {creating && !guideOpen && (
             <button
               type="button"
               className="model-item is-active"
@@ -465,7 +465,7 @@ export function ModelsPage({
               {model.active && <Badge active>{t.models.default}</Badge>}
             </button>
           ))}
-          {!bootstrap.models.length && !creating && (
+          {!bootstrap.models.length && (!creating || guideOpen) && (
             <p className="model-list-empty">{t.models.noModelsYet}</p>
           )}
         </nav>

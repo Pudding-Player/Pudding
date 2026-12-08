@@ -76,7 +76,10 @@ const windowControl = (index, method) => [
   attribute(by("html"), "data-qa-window-action", `window.${method}`),
 ];
 const historySwitch = "conversation-history-starts-at-rest";
+const failedSubmit = "failed-submit-retains-draft";
 const scheduleDateToDaily = "schedule-date-to-daily";
+const memoryDetailMotion = "memory-detail-text-stable";
+const memoryDetail = ".memory-detail-dialog";
 const shortConversation = '[data-sd-slot="conversation"][data-sd-id="route"] > button';
 const longConversation = '[data-sd-slot="conversation"][data-sd-id="other"] > button';
 const lastHistoryReply = '[data-turn-key="assistant:history-18:0"] [data-answer]';
@@ -85,14 +88,17 @@ const assertHistorySwitch = [
   click(by(longConversation)), visible(by(lastHistoryReply)),
   attribute(by("html"), "data-qa-history-stable", "true"),
 ];
-const modelGuideSteps = (settleMs) => [
-  click(by('[data-ai-guide="provider"] [role="combobox"]')), click({ role: "option", name: "DeepSeek" }),
-  click(nextGuide), guideStep(2, 5), wait(settleMs),
-  click(nextGuide), guideStep(3, 5), wait(settleMs),
-  { action: "fill", target: by('[data-ai-guide="key"] input'), value: "guide-fixture" },
-  click(nextGuide), guideStep(4, 5), wait(settleMs),
-  { action: "fill", target: by('[data-ai-guide="model"] input'), value: "deepseek-chat" },
-  click(nextGuide), guideStep(5, 5), wait(settleMs),
+const modelGuideSteps = [
+  attribute(by(".model-workspace"), "inert", ""),
+  ...["provider", "endpoint", "key", "model", "save"].flatMap((field, index) => [
+    ...(index ? [click(nextGuide), guideStep(index + 1, 5), wait(580)] : []),
+    visible(by(`[data-ai-guide="${field}"].driver-active-element`)),
+  ]),
+];
+const finishModelGuide = [
+  click(nextGuide), hidden(by(".sd-guide")),
+  attribute(by("html"), "data-qa-model-tutorial-completed", "true"),
+  attribute(by("html"), "data-qa-model-writes", "0"),
 ];
 
 const contracts = [
@@ -114,20 +120,22 @@ const contracts = [
       click(button("配置教程")), guideStep(1, 5), wait(580),
       ...windowControl(0, "minimize"),
       ...windowControl(1, "toggleMaximize"),
-      ...modelGuideSteps(160),
+      ...modelGuideSteps,
       ...windowControl(2, "close"), visible(by(".sd-guide")),
+      ...finishModelGuide,
     ],
   },
   {
     id: "guide-first-setup-placement", component: "pudding-desktop:onboarding", motion: true,
-    profiles: ["dark", "narrow-dark"], watch: [".sd-guide"],
+    profiles: ["dark", "narrow-dark"], watch: [".sd-guide", ".app-body", ".model-list"],
     steps: [
       guideStep(1, 5), wait(580),
       ...[2, 3, 4, 5].flatMap((index) => [
         click(nextGuide), guideStep(index, 5), wait(580),
       ]),
-      click(nextGuide), visible(button("开始教程")),
-      click(button("开始教程")), guideStep(1, 5), wait(580), ...modelGuideSteps(580),
+      click(nextGuide),
+      click(button("开始教程")), guideStep(1, 5), wait(580),
+      ...modelGuideSteps, ...finishModelGuide,
     ],
   },
   {
@@ -145,11 +153,12 @@ const contracts = [
     steps: [...assertHistorySwitch, ...assertHistorySwitch],
   },
   {
-    id: "failed-submit-retains-draft", component: "pudding-desktop:chat", motion: true,
+    id: failedSubmit, component: "pudding-desktop:chat", motion: true,
     profiles: ["desktop", "dark"], watch: [".composer-dock", ".toast"],
     steps: [
       { action: "fill", target: by(".composer-dock textarea"), value: "保留这段测试草稿" },
       press("Enter", by(".composer-dock textarea")),
+      { action: "value", target: by('.composer-dock:has(.send-action[data-pending="true"]) textarea'), value: "保留这段测试草稿" },
       { action: "text", target: by(".toast-message"), value: "模拟连接失败，草稿已保留。" },
       { action: "value", target: by(".composer-dock textarea"), value: "保留这段测试草稿" },
     ],
@@ -173,6 +182,17 @@ const contracts = [
     ],
   },
   {
+    id: "gallery-switches-are-independent", component: "pudding:component-gallery", motion: true,
+    profiles: ["desktop", "narrow"], watch: ['.component-gallery [role="switch"][aria-label="启用"]'],
+    steps: [
+      click({ role: "switch", name: "启用" }),
+      attribute({ role: "switch", name: "启用" }, "aria-checked", "false"),
+      attribute({ role: "switch", name: "路线助手" }, "aria-checked", "true"),
+      click({ role: "switch", name: "启用" }),
+      attribute({ role: "switch", name: "启用" }, "aria-checked", "true"),
+    ],
+  },
+  {
     id: "schedule-discard-keeps-list-unfocused", component: "pudding:schedule-editor", motion: true,
     profiles: ["desktop", "dark"], watch: [".schedule-queue", ".schedule-drag-ghost"],
     steps: [
@@ -189,6 +209,16 @@ const contracts = [
     profiles: ["desktop", "narrow-dark"], watch: [".schedule-wheel", ".schedule-dialog"],
     steps: [click(button("选择时刻 1")), visible(by(".schedule-wheel")), press("Escape"),
       hidden(by(".schedule-wheel")), visible(by(".schedule-dialog")), wait(240)],
+  },
+  {
+    id: memoryDetailMotion, component: "pudding-desktop:memory", motion: true,
+    profiles: ["desktop", "dark", "narrow", "narrow-dark"],
+    watch: [memoryDetail, `${memoryDetail} .sd-dialog-head h2`, `${memoryDetail} .memory-detail-section p`],
+    steps: [0, 1].flatMap((index) => [
+      click(by(".memory-entry-trigger", index)), visible(by(memoryDetail)),
+      attribute(by("html"), "data-qa-memory-text-stable", "true"),
+      press("Escape"), hidden(by(memoryDetail)),
+    ]),
   },
   {
     id: scheduleDateToDaily, component: "pudding-desktop:schedules", motion: true,
@@ -268,6 +298,62 @@ async function open(page, scenario, base) {
     if (settings !== "settings") await page.locator(".settings-nav").locator(`[data-tab-id="${settings}"]`).click();
   }
   await page.locator(selector).first().waitFor();
+  if (scenario.contractId === memoryDetailMotion) {
+    await page.evaluate(async (detail) => {
+      await document.fonts.ready;
+      let generation = 0;
+      document.addEventListener("click", (event) => {
+        if (!(event.target instanceof Element) || !event.target.closest(".memory-entry-trigger")) return;
+        const token = ++generation;
+        const data = document.documentElement.dataset;
+        delete data.qaMemoryTextStable;
+        delete data.qaMemoryTextMotion;
+        const deadline = performance.now() + 620;
+        const ranges = [
+          ".sd-dialog-head h2",
+          ".memory-detail-section h3",
+          ".memory-detail-section p",
+        ].map(() => ({ min: [Infinity, Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity, -Infinity] }));
+        let frames = 0;
+        let fading = false;
+        const sample = (now) => {
+          if (token !== generation) return;
+          const panel = document.querySelector(detail);
+          if (panel) {
+            const labels = [
+              panel.querySelector(".sd-dialog-head h2"),
+              panel.querySelector(".memory-detail-section h3"),
+              panel.querySelector(".memory-detail-section p"),
+            ];
+            const alpha = Number(getComputedStyle(panel).opacity) *
+              Number(getComputedStyle(panel.closest(".sd-dialog-layer")).opacity);
+            if (alpha > 0.025 && labels.every(Boolean)) {
+              frames++;
+              fading ||= alpha < 0.95;
+              labels.forEach((label, index) => {
+                const range = document.createRange();
+                range.selectNodeContents(label);
+                const r = range.getBoundingClientRect();
+                [r.x, r.y, r.width, r.height].forEach((value, axis) => {
+                  const bounds = ranges[index];
+                  bounds.min[axis] = Math.min(bounds.min[axis], value);
+                  bounds.max[axis] = Math.max(bounds.max[axis], value);
+                });
+              });
+            }
+          }
+          if (now < deadline) {
+            requestAnimationFrame(sample);
+            return;
+          }
+          const drift = frames ? Math.max(...ranges.flatMap(({ min, max }) => max.map((value, axis) => value - min[axis]))) : null;
+          data.qaMemoryTextMotion = JSON.stringify({ frames, fading, drift });
+          data.qaMemoryTextStable = String(frames >= 6 && fading && drift <= 0.5);
+        };
+        requestAnimationFrame(sample);
+      }, true);
+    }, memoryDetail);
+  }
   if (scenario.contractId === scheduleDateToDaily) {
     await page.evaluate(() => {
       document.addEventListener("click", (event) => {
@@ -352,6 +438,7 @@ export default {
         theme: scenario.profile.theme, state: scenario.state, version,
         frameless: ["guide-window-controls", "guide-first-setup-placement"].includes(scenario.contractId),
         longConversation: scenario.contractId === historySwitch,
+        delayFailedSubmit: scenario.contractId === failedSubmit,
       });
   },
 };

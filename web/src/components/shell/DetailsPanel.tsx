@@ -3,6 +3,7 @@ import { IconButton } from "@pudding/ui";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../ipc/api";
 import { isRunning, readError, taskLabels } from "../../session";
+import { useTimestampFormatter } from "../../timestamps";
 import type { Bootstrap, TaskSummary } from "../../ipc/types";
 import { CloseIcon, HistoryIcon } from "@pudding/ui/icons";
 import { TaskCard, type TaskActions } from "../tasks/TaskCard";
@@ -31,6 +32,7 @@ export function DetailsPanel({
   reload(): Promise<void>;
   onClose(): void;
 }) {
+  const formatTime = useTimestampFormatter();
   const panel = useRef<HTMLElement>(null);
   const [query, setQuery] = useState("");
   const message = useMessage();
@@ -49,6 +51,7 @@ export function DetailsPanel({
     (task) =>
       task.shortcut && task.state !== "deleted" && task.id === selectedTask,
   );
+  const updatedAt = formatTime(selected?.updatedAt);
   const visible = tasks.filter((task) =>
     (task.name + task.description + task.shortcut?.applicationName)
       .toLowerCase()
@@ -160,9 +163,7 @@ export function DetailsPanel({
               <section className="shortcut-purpose">
                 <div className="shortcut-source-row">
                   <h3>来源对话</h3>
-                  <small>
-                    更新于 {new Date(selected.updatedAt).toLocaleString()}
-                  </small>
+                  {updatedAt && <small>更新于 {updatedAt}</small>}
                 </div>
                 <button
                   className="subtle-action shortcut-source"
@@ -185,7 +186,9 @@ export function DetailsPanel({
                           <i />
                           {taskLabels[run.state] ?? run.state}
                         </span>
-                        <time>{new Date(run.createdAt).toLocaleString()}</time>
+                        <time dateTime={run.createdAt}>
+                          {formatTime(run.createdAt)}
+                        </time>
                       </div>
                       {run.error && <ErrorDetailsButton error={taskError(run.error)} />}
                       {run.result && (

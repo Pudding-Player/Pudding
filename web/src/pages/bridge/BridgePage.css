@@ -1,5 +1,7 @@
 .bridge-page {
   width: min(100%, 780px);
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 22px;
 }
@@ -151,5 +153,17 @@
 @media (max-width: 700px) {
   .bridge-feature-grid {
     grid-template-columns: 1fr;
+  }
+  .bridge-preferences .setting-row {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .bridge-preferences .setting-row-control {
+    width: 100%;
+    max-width: none;
+  }
+  .bridge-endpoint code {
+    min-width: 0;
   }
 }

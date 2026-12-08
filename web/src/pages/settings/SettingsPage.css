@@ -160,20 +160,28 @@
 
 @media (max-width: 700px) {
   .settings-layout {
-    --settings-gutter-pair: 56px;
-    padding: 18px 0 0;
+    --settings-gutter-pair: 32px;
+    padding: 8px 0 0;
   }
   .settings-nav {
     overflow-x: auto;
-    scrollbar-width: none;
+    scrollbar-width: thin;
+    padding-block: 8px 10px;
+  }
+  .settings-nav .sd-tabs {
+    width: max-content;
+    min-width: 100%;
+    max-width: none;
+  }
+  .settings-nav .sd-tabs button {
+    padding-inline: 9px;
+  }
+  .settings-nav .sd-tabs-icon {
+    display: none;
   }
 
   .settings-content {
     padding: 22px 0 36px;
-  }
-
-  .settings-nav::-webkit-scrollbar {
-    display: none;
   }
 
   .settings-general .setting-row {
@@ -189,4 +197,44 @@
     max-width: none;
     flex: 1 1 100%;
   }
+  .settings-general .lan-settings > .setting-row {
+    flex-wrap: nowrap;
+    align-items: center;
+  }
+  .settings-general .lan-settings > .setting-row .setting-row-control {
+    flex: 0 0 auto;
+    width: auto;
+  }
+}
+.lan-settings-details {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows var(--motion-base) var(--ease-enter),
+    opacity var(--motion-fast) var(--ease-standard);
+}
+
+.lan-settings-details[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.lan-settings-details > div {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lan-settings > .setting-row .setting-row-copy {
+  display: grid;
+  gap: 4px;
+}
+
+.lan-settings > .setting-row .setting-row-hint {
+  white-space: normal;
+  line-height: 1.5;
+}
+
+.lan-settings[data-enabled="false"] > .setting-row,
+.lan-settings-details .setting-row {
+  border-bottom: 0;
 }

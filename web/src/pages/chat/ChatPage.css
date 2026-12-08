@@ -387,3 +387,42 @@
   color: var(--text);
   border-color: transparent;
 }
+.app-shell[data-compact-web="true"] .chat-scroll {
+  padding: 20px 16px 32px;
+}
+
+.app-shell[data-compact-web="true"] .composer-dock {
+  padding: 8px 12px 12px;
+}
+
+.app-shell[data-compact-web="true"] :is(.pending-request-dock, .composer-waiting) {
+  padding-inline: 12px;
+}
+
+.app-shell[data-compact-web="true"] .sd-composer-deck {
+  padding: 12px 14px;
+  gap: 10px;
+}
+
+.app-shell[data-compact-web="true"] .composer-actions {
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+
+.app-shell[data-compact-web="true"] .composer-submit {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.app-shell[data-compact-web="true"] .composer-menu [data-ui="select-trigger"] {
+  padding-inline: 6px;
+}
+
+.app-shell[data-compact-web="true"] .composer-approval {
+  max-width: min(180px, 60%);
+}
+
+.app-shell[data-compact-web="true"] .composer-model {
+  max-width: min(168px, 100%);
+}

@@ -1,0 +1,28 @@
+:root[data-touch-viewport="true"] {
+  height: var(--pudding-viewport-height, 100dvh);
+  overflow: hidden;
+}
+
+:root[data-touch-viewport="true"] :is(input:not([type="checkbox"]):not([type="radio"]), textarea) {
+  font-size: max(16px, var(--font-body));
+}
+
+:root[data-touch-viewport="true"] .sd-dialog-layer {
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+
+:root[data-touch-viewport="true"] .sd-dialog {
+  max-height: calc(var(--pudding-viewport-height, 100dvh) -
+    max(12px, env(safe-area-inset-top)) - max(12px, env(safe-area-inset-bottom)));
+}
+
+:root[data-touch-viewport="true"] .sd-dialog-foot {
+  flex-wrap: wrap;
+}
+
+:root[data-touch-viewport="true"] .message-actions {
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+}

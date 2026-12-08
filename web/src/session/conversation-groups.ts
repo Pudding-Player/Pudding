@@ -1,3 +1,5 @@
+import { createId } from "@pudding/ui/createId";
+
 export const GROUPS_KEY = "pudding-conversation-groups";
 
 export type ConversationGroup = {
@@ -63,7 +65,7 @@ export function createGroup(layout: GroupLayout, name = "新分组"): GroupLayou
     groups: [
       ...layout.groups,
       {
-        id: `group-${crypto.randomUUID()}`,
+        id: `group-${createId()}`,
         name: trimmed,
         collapsed: false,
       },

@@ -1,3 +1,6 @@
+#[cfg(feature = "desktop")]
+pub mod lan_control;
+
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -212,6 +215,15 @@ impl AppController {
         params: Value,
         _emit: Arc<dyn Fn(String, Event) + Send + Sync>,
     ) -> Result<Value> {
+        self.handle_request(method, params, false)
+    }
+
+    #[cfg(feature = "desktop")]
+    fn handle_lan(self: &Arc<Self>, method: &str, params: Value) -> Result<Value> {
+        self.handle_request(method, params, true)
+    }
+
+    fn handle_request(self: &Arc<Self>, method: &str, params: Value, lan: bool) -> Result<Value> {
         let _edit = if matches!(
             method,
             "model.use"
@@ -970,8 +982,17 @@ impl AppController {
                 Ok(json!({"mode":mode,"label":mode.label()}))
             }
             "model.use" => self.use_model(required(&params, "id")?),
-            "model.list" => self.list_models(&params),
+            "model.list" => self.list_models(&params, lan),
             "model.save" => {
+                if lan {
+                    let model = &params["model"];
+                    let config = self.config.lock().unwrap();
+                    if model["apiKey"].as_str().is_none_or(str::is_empty)
+                        && let Some(saved) = config.models.iter().find(|saved| Some(saved.id.as_str()) == model["id"].as_str())
+                    {
+                        check_lan_key_destination(saved, model)?;
+                    }
+                }
                 AppConfig::save_model(&self.config_path, &params["model"])?;
                 self.reload_runtime()?;
                 Ok(json!({"saved":true}))
@@ -1719,7 +1740,7 @@ impl AppController {
         };
         Ok(())
     }
-    fn list_models(&self, params: &Value) -> Result<Value> {
+    fn list_models(&self, params: &Value, lan: bool) -> Result<Value> {
         let protocol: ModelProtocol = serde_json::from_value(params["protocol"].clone())
             .map_err(|_| Error::Config("未知的模型协议".into()))?;
         let auth = params
@@ -1736,14 +1757,13 @@ impl AppController {
         if api_key.is_none()
             && let Some(id) = params["id"].as_str().filter(|id| !id.is_empty())
         {
-            api_key = self
-                .config
-                .lock()
-                .expect("config mutex poisoned")
-                .models
-                .iter()
-                .find(|model| model.id == id)
-                .and_then(|model| model.api_key.clone());
+            let config = self.config.lock().expect("config mutex poisoned");
+            if let Some(saved) = config.models.iter().find(|model| model.id == id) {
+                if lan {
+                    check_lan_key_destination(saved, params)?;
+                }
+                api_key = saved.api_key.clone();
+            }
         }
         let config = ModelConfig {
             id: "probe".into(),
@@ -1793,6 +1813,27 @@ impl AppController {
         self.supervisor.update_config(config.clone())?;
         *self.config.lock().expect("config mutex poisoned") = config;
         Ok(())
+    }
+}
+
+/// 手机可以保留已有密钥编辑模型，但改变服务商时需要重新提供密钥。
+fn check_lan_key_destination(saved: &ModelConfig, params: &Value) -> Result<()> {
+    if saved.api_key.as_deref().is_none_or(str::is_empty) {
+        return Ok(());
+    }
+    let origin = |value: &str| {
+        url::Url::parse(value.trim()).ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .map(|url| url.origin())
+    };
+    let existing = origin(&saved.base_url);
+    if existing.is_some()
+        && params["baseUrl"].as_str().and_then(origin) == existing
+        && params["modelsUrl"].as_str().is_none_or(|value| origin(value) == existing)
+    {
+        Ok(())
+    } else {
+        Err(Error::Config("更改服务地址时，请重新填写 API 密钥".into()))
     }
 }
 

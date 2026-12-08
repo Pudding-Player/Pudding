@@ -12,7 +12,7 @@ resolver = "3"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tao", "dep:wry", "dep:rust-embed", "dep:mime_guess"]
+desktop = ["dep:tao", "dep:wry", "dep:rust-embed", "dep:mime_guess", "dep:tiny_http"]
 dev-ipc = ["dep:tiny_http"]
 # 安装器使用原生 Slint 界面，可在没有 WebView2 的电脑上运行。
 setup = ["dep:slint", "dep:slint-build", "dep:raw-window-handle", "dep:png"]
@@ -63,6 +63,9 @@ windows = { version = "0.61", features = ["Win32_UI_Shell", "Win32_System_Com", 
 tray-icon = { version = "0.21", features = ["common-controls-v6"] }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
   "Win32_Storage_FileSystem",
   "Win32_Security",
   "Win32_Security_Authorization",

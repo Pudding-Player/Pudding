@@ -20,9 +20,12 @@ import type {
 } from "../../ipc/types";
 import "./Transcript.css";
 import { useT } from "../../i18n";
+import { useTimestampFormatter } from "../../timestamps";
 import { usePresentedText } from "./usePresentedText";
 import { prepareCjkStrong, remarkCjkStrong } from "./remarkCjkStrong";
 import { useCssPresence } from "@pudding/ui/motion";
+import { useMessage } from "@pudding/ui/overlay/Message";
+import { copyText } from "../../clipboard";
 
 type Call = NonNullable<MessageInfo["toolCalls"]>[number];
 const emptyToolActivities: ReadonlyMap<string, ToolActivity> = new Map();
@@ -577,6 +580,7 @@ export const MarkdownText = memo(function MarkdownText({
 
 function CopyButton({ text }: { text: string }) {
   const t = useT();
+  const message = useMessage();
   const [copied, setCopied] = useState(false);
   const timer = useRef(0);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -588,11 +592,11 @@ function CopyButton({ text }: { text: string }) {
       title={copied ? t.common.copied : t.common.copy}
       onClick={(event) => {
         event.stopPropagation();
-        void navigator.clipboard?.writeText(text).then(() => {
+        void copyText(text).then(() => {
           setCopied(true);
           window.clearTimeout(timer.current);
           timer.current = window.setTimeout(() => setCopied(false), 1600);
-        });
+        }, () => message.error(t.contextMenu.clipboardFailed));
       }}
     >
       {copied ? (
@@ -602,18 +606,6 @@ function CopyButton({ text }: { text: string }) {
       )}
     </button>
   );
-}
-
-const messageTime = new Intl.DateTimeFormat(undefined, {
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
-
-function formatMessageTime(value?: string) {
-  if (!value) return "";
-  const date = new Date(value);
-  return Number.isNaN(date.valueOf()) ? "" : messageTime.format(date);
 }
 
 function renderText(
@@ -662,6 +654,7 @@ export const Transcript = memo(function Transcript({
   toolActivities?: ReadonlyMap<string, ToolActivity>;
 }) {
   const t = useT();
+  const formatTime = useTimestampFormatter();
   const presented = usePresentedText(messages, stream, currentTask?.id);
   // 先用完整消息决定折叠结构，吐字只改变正文的可见内容。
   const turns = buildTurns(
@@ -770,7 +763,7 @@ export const Transcript = memo(function Transcript({
           turn.role === "assistant" && answer?.kind === "text"
             ? answer.text
             : turnCopyText(turn);
-        const time = formatMessageTime(turn.createdAt);
+        const time = formatTime(turn.createdAt);
         return (
           <article
             key={turn.key}

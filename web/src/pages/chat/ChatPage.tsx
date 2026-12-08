@@ -1,4 +1,4 @@
-import { Button, ComposerAction, IconButton } from "@pudding/ui";
+import { Button, ComposerAction, IconButton, createId } from "@pudding/ui";
 import {
   useEffect,
   useId,
@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import "./ChatPage.css";
 import { Transcript } from "../../components/chat/Transcript";
@@ -57,6 +58,18 @@ interface Props {
   reload(): Promise<void>;
   onComposerDraft?(active: boolean): void;
   onOpenModels?(): void;
+}
+
+const draftListeners = new Set<() => void>();
+const draftSubmissions = new Map<string, { edited: boolean }>();
+function subscribeToDrafts(listener: () => void) {
+  draftListeners.add(listener);
+  return () => {
+    draftListeners.delete(listener);
+  };
+}
+function notifyDraftChange() {
+  draftListeners.forEach((listener) => listener());
 }
 
 export function RunPlanCard({ plan }: { plan: Plan }) {
@@ -144,14 +157,10 @@ export function ChatPage({
   } = data;
   const busy = isRunning(task);
   const draftKey = `pudding-draft:${conversationId ?? "new"}`;
-  const [prompt, setPrompt] = useState(
+  const prompt = useSyncExternalStore(
+    subscribeToDrafts,
     () => localStorage.getItem(draftKey) ?? "",
   );
-  const [promptKey, setPromptKey] = useState(draftKey);
-  if (promptKey !== draftKey) {
-    setPromptKey(draftKey);
-    setPrompt(localStorage.getItem(draftKey) ?? "");
-  }
   const [unread, setUnread] = useState(false);
   const [sending, setSending] = useState(false);
   const submissionEpoch = useRef(0);
@@ -237,8 +246,10 @@ export function ChatPage({
     return () => clearInterval(timer);
   }, [busy, approval, questionRequests]);
   const setDraft = (value: string) => {
-    setPrompt(value);
+    const submission = draftSubmissions.get(draftKey);
+    if (submission) submission.edited = true;
     localStorage.setItem(draftKey, value);
+    notifyDraftChange();
   };
   const invocableSkills = useMemo(
     () => manualSkills(bootstrap.skills),
@@ -341,16 +352,15 @@ export function ChatPage({
       /* 存的内容不是合法 JSON。 */
     }
     const clientKey =
-      pending?.prompt === value ? pending.key : crypto.randomUUID();
-    sessionStorage.setItem(
-      retryKey,
-      JSON.stringify({ key: clientKey, prompt: value }),
-    );
+      pending?.prompt === value ? pending.key : createId();
+    const attempt = JSON.stringify({ key: clientKey, prompt: value });
+    sessionStorage.setItem(retryKey, attempt);
+    const submission = { edited: false };
+    draftSubmissions.set(draftKey, submission);
     setSending(true);
     setSlash(null);
     follow.current = true;
     message.dismiss();
-    setDraft("");
     try {
       const run = await api.submitTask(
         value,
@@ -360,6 +370,16 @@ export function ChatPage({
         true,
       );
       session(run.conversationId).start();
+      const ownsDraft = draftSubmissions.get(draftKey) === submission;
+      // 确认送达后清空这次发送的草稿，期间编辑过的内容留在输入框。
+      if (
+        ownsDraft &&
+        !submission.edited &&
+        localStorage.getItem(draftKey) === prompt
+      ) {
+        localStorage.removeItem(draftKey);
+        notifyDraftChange();
+      }
       if (
         alive.current &&
         current.current === origin &&
@@ -369,7 +389,7 @@ export function ChatPage({
         // 切换前把用户在等待期间写下的最新草稿（不是已发送的那条）迁移
         // 过去，否则切换读新键会拿到空、草稿丢失。用户已切到其它对话
         // （current !== origin）时不迁移不覆盖；已存在会话不受影响。
-        if (!origin) {
+        if (!origin && ownsDraft) {
           const latest = localStorage.getItem(draftKey) ?? "";
           if (latest !== "") {
             localStorage.setItem(
@@ -378,11 +398,13 @@ export function ChatPage({
             );
             // 迁移完成清掉 new 键，同一段草稿不在下次新建对话时重现。
             localStorage.removeItem(draftKey);
+            notifyDraftChange();
           }
         }
         onConversation(run.conversationId);
       }
-      sessionStorage.removeItem(retryKey);
+      if (ownsDraft && sessionStorage.getItem(retryKey) === attempt)
+        sessionStorage.removeItem(retryKey);
       // The server has accepted this prompt. A shell refresh failure must not
       // restore the draft and invite the same message to be sent a second time.
       void reload().catch((reason: unknown) => {
@@ -394,21 +416,16 @@ export function ChatPage({
           message.error(readError(reason));
       });
     } catch (reason) {
-      // 提交失败要放回草稿，但期间用户已写的新草稿绝不能被旧提交文本
-      // 覆盖；只在本会话仍是发起会话、且草稿仍为空（未编辑过）时恢复。
       if (
         alive.current &&
         current.current === origin &&
         submissionEpoch.current === epoch
       ) {
-        setPrompt((prev) => {
-          if (prev !== "") return prev;
-          localStorage.setItem(draftKey, value);
-          return value;
-        });
         message.error(readError(reason));
       }
     } finally {
+      if (draftSubmissions.get(draftKey) === submission)
+        draftSubmissions.delete(draftKey);
       if (
         alive.current &&
         current.current === origin &&
@@ -650,6 +667,7 @@ export function ChatPage({
             // 任意运行/等待态都保持可编辑：草稿随时可写，发送会打断上一轮。
             placeholder={t.chat.composerPlaceholderNew}
             value={prompt}
+            enterKeyHint={localStorage.getItem("pudding-send-key") === "modifier" ? "enter" : "send"}
             highlightTerms={invocableSkills.flatMap((skill) => [
               `$${skill.name}`,
               `$${skillCommandName(skill)}`,

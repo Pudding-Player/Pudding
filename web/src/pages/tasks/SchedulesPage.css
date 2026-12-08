@@ -1,3 +1,4 @@
-.page-sheet.schedules-page {
-  grid-template-rows: minmax(0, 1fr);
+.schedules-page {
+  height: 100%;
+  min-height: 0;
 }

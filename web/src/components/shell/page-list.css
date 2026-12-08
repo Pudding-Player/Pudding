@@ -1,0 +1,52 @@
+.app-view .list-page {
+  --list-page-scroll-gap: 8px;
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: clip;
+  padding-block-start: var(--page-padding);
+}
+
+/* 保留原页面内容列的宽度以及右侧预留的原生滚动条宽度。 */
+.list-page > :is(.page-title, .page-list-toolbar),
+.list-page-viewport > .list-page-body {
+  width: calc(min(100cqi, var(--page-width)) - 2 * var(--page-padding));
+  margin-inline: auto;
+  padding-inline-end: var(--scrollbar-size);
+}
+
+.list-page > :is(.page-title, .page-list-toolbar) {
+  flex: 0 0 auto;
+}
+
+.list-page > .page-list-toolbar {
+  margin-block-start: var(--page-gap);
+}
+
+.list-page-scroll {
+  --sd-scrollbar-size: var(--scrollbar-size);
+  --sd-scrollbar-color: var(--border-strong);
+  --sd-scrollbar-thumb-border: 2px;
+  flex: 1 1 auto;
+  margin-block-start: var(--list-page-scroll-gap);
+}
+
+.list-page-scroll .list-page-viewport {
+  overflow-x: hidden;
+}
+
+.list-page-viewport > .list-page-body {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 100%;
+  padding-block: calc(var(--page-gap) - var(--list-page-scroll-gap)) var(--page-padding);
+  overflow: visible;
+}
+
+.list-page-body > .empty-state {
+  flex: 1;
+}

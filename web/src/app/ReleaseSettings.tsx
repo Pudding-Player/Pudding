@@ -1,37 +1,38 @@
 import { Button, Select, SettingRow, Switch } from "@pudding/ui";
-import { useCssPresence } from "@pudding/ui/motion";
+import { Dialog } from "@pudding/ui/overlay/Dialog";
 import { useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { api, type ReleaseState } from "../ipc/api";
 import { useLocale } from "../appearance/locale";
 import { readError } from "../session";
+import { useTimestampFormatter } from "../timestamps";
+import { isLanPage } from "../ipc/lan";
+import { useT } from "../i18n";
 import { UpdateReadyNotice } from "./UpdateReadyNotice";
 import "./ReleaseSettings.css";
 
 const zh = {
   title: "软件更新",
   check: "检查更新",
-  checking: "正在检查更新…",
-  checkBusy: "检查中…",
-  loading: "正在读取更新状态…",
-  unchecked: "尚未检查更新",
   current: "当前版本",
-  latest: "已是最新版本",
+  availableVersion: "可用版本",
+  progress: "软件更新进度",
   download: "下载更新",
-  downloading: "正在后台下载更新",
-  downloadBusy: "下载中…",
   restartBusy: "重启中…",
-  installing: "正在准备重启…",
-  available: "发现新版本",
-  prepared: "更新已准备好",
-  failed: "暂时无法完成更新",
-  retry: "重试",
   later: "稍后",
   automatic: "静默更新",
   automaticHint: "后台下载更新，下次打开时自动使用新版。",
   route: "下载线路",
-  routeHint: "自动选择 GitHub 或 CNB 中更快的线路。",
   autoRoute: "自动选择",
+  autoRouteHint: "自动选择会使用 GitHub 和 CNB 中较快的线路。",
+  githubRouteHint: "如果你是一名魔法师，选择此路线",
+  cnbRouteHint: "国内环境的首要选择",
   channel: "更新渠道",
   stable: "正式版",
   test: "测试版",
@@ -39,10 +40,9 @@ const zh = {
   testHint: "提前体验新功能，可能存在不稳定情况。",
   nextOpen: (version: string) => "下次打开时将自动使用 " + version,
   manualReady: (version: string) => "新版本 " + version + "，可重启完成更新",
-  version: (version: string) => "新版本 " + version,
   downloadedLater: "下载完成后，下次打开时自动使用新版。",
   manualDownload: "可以继续使用，下载完成后再重启。",
-  lastChecked: "上次检查：",
+  lastChecked: "上次检查",
   ready: (version: string, automatic: boolean) =>
     automatic
       ? "Pudding " + version + " 已准备好，下次打开时自动使用新版"
@@ -52,28 +52,20 @@ const zh = {
 const en: typeof zh = {
   title: "Software updates",
   check: "Check for updates",
-  checking: "Checking for updates…",
-  checkBusy: "Checking…",
-  loading: "Loading update status…",
-  unchecked: "Updates have not been checked",
   current: "Current version",
-  latest: "You’re up to date",
+  availableVersion: "Available version",
+  progress: "Software update progress",
   download: "Download update",
-  downloading: "Downloading in the background",
-  downloadBusy: "Downloading…",
   restartBusy: "Restarting…",
-  installing: "Preparing restart…",
-  available: "New version available",
-  prepared: "Update ready",
-  failed: "Unable to complete the update",
-  retry: "Retry",
   later: "Later",
   automatic: "Silent updates",
   automaticHint:
     "Download in the background and use the new version next time you open the app.",
   route: "Download source",
-  routeHint: "Automatically choose the faster source between GitHub and CNB.",
   autoRoute: "Automatic",
+  autoRouteHint: "Automatic uses the faster source between GitHub and CNB.",
+  githubRouteHint: "If you’re a wizard, choose this route.",
+  cnbRouteHint: "First choice for networks in mainland China.",
   channel: "Update channel",
   stable: "Stable",
   test: "Test",
@@ -83,12 +75,11 @@ const en: typeof zh = {
     "Version " + version + " will be used next time you open the app",
   manualReady: (version: string) =>
     "Version " + version + " is ready. Restart to update.",
-  version: (version: string) => "New version " + version,
   downloadedLater:
     "Once downloaded, the new version will be used next time you open the app.",
   manualDownload:
     "You can keep working and restart after the download finishes.",
-  lastChecked: "Last checked: ",
+  lastChecked: "Last checked",
   ready: (version: string, automatic: boolean) =>
     automatic
       ? "Pudding " + version + " is ready for the next time you open the app"
@@ -96,8 +87,16 @@ const en: typeof zh = {
   restart: "Restart to update",
 };
 
-type ReleaseSnapshot = { value: ReleaseState | null; error: string };
-let releaseSnapshot: ReleaseSnapshot = { value: null, error: "" };
+type ReleaseSnapshot = {
+  value: ReleaseState | null;
+  error: string;
+  reviewing: boolean;
+};
+let releaseSnapshot: ReleaseSnapshot = {
+  value: null,
+  error: "",
+  reviewing: false,
+};
 const releaseListeners = new Set<() => void>();
 let releasePoll: number | undefined;
 let releaseRevision = 0;
@@ -121,9 +120,11 @@ async function readReleaseState() {
   const revision = ++releaseRevision;
   try {
     const value = await api.releaseState();
-    if (revision === releaseRevision) commitRelease({ value, error: "" });
+    if (revision === releaseRevision)
+      commitRelease({ ...releaseSnapshot, value, error: "" });
   } catch (reason) {
-    if (revision === releaseRevision) commitRelease({ value: releaseSnapshot.value, error: readError(reason) });
+    if (revision === releaseRevision)
+      commitRelease({ ...releaseSnapshot, error: readError(reason) });
   } finally {
     if (revision === releaseRevision) scheduleReleaseRead();
   }
@@ -131,7 +132,7 @@ async function readReleaseState() {
 
 function publishReleaseState(value: ReleaseState) {
   releaseRevision++;
-  commitRelease({ value, error: "" });
+  commitRelease({ ...releaseSnapshot, value, error: "" });
   scheduleReleaseRead();
 }
 
@@ -159,80 +160,78 @@ function subscribeReleaseState(listener: () => void) {
 /** 关于页与全局更新提示共用同一个宿主轮询。 */
 function useReleaseState() {
   const snapshot = useSyncExternalStore(subscribeReleaseState, () => releaseSnapshot);
-  return [snapshot.value, publishReleaseState, snapshot.error] as const;
+  return [
+    snapshot.value,
+    publishReleaseState,
+    snapshot.error,
+    snapshot.reviewing,
+  ] as const;
 }
 
-/** 关于页只保留一个更新状态区，不展示更新记录或状态图标。 */
+type ReleaseAction = "checking" | "downloading" | "installing";
+
+function releaseKey(release: NonNullable<ReleaseState["release"]>) {
+  return `${release.channel}:${release.version}:${release.sha256}`;
+}
+
+/** 版本与检查时间始终占据相同的行，下载和重启操作在独立弹窗里确认。 */
 export function ReleaseSettings() {
   const locale = useLocale();
+  const t = useT();
+  const lan = isLanPage();
+  const formatTime = useTimestampFormatter();
   const text = locale === "en" ? en : zh;
   const [state, setState, loadError] = useReleaseState();
-  const [action, setAction] = useState<
-    "checking" | "downloading" | "installing" | null
-  >(null);
+  const [action, setAction] = useState<ReleaseAction | null>(null);
+  const [reviewedRelease, setReviewedRelease] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const message = useMessage();
   const release = state?.release;
+  const reviewOpen = Boolean(release && reviewedRelease === releaseKey(release));
+  useLayoutEffect(() => {
+    if (!reviewOpen) return;
+    // 下载完成后只保留一个重启入口，弹窗退出后再恢复浮层。
+    commitRelease({ ...releaseSnapshot, reviewing: true });
+    return () => commitRelease({ ...releaseSnapshot, reviewing: false });
+  }, [reviewOpen]);
+  useEffect(() => {
+    if (!reviewOpen && reviewedRelease) setReviewedRelease(null);
+  }, [reviewOpen, reviewedRelease]);
   const phase = action ?? state?.update?.phase ?? "idle";
   const busy = ["checking", "downloading", "installing"].includes(phase);
-  const failure = error || state?.update?.error || loadError;
-  useErrorMessage(busy ? null : failure);
+  const loading = !state && !loadError;
+  const checkDisabled = busy || saving || loading;
+  useErrorMessage(busy ? null : error || state?.update?.error || loadError);
   const automatic = state?.automaticUpdates !== false;
-  const downloading = phase === "downloading";
+  const selectedRoute = state?.route ?? "auto";
+  const routeHints = {
+    auto: text.autoRouteHint,
+    github: text.githubRouteHint,
+    cnb: text.cnbRouteHint,
+  };
   const ready = Boolean(state?.downloaded && release);
-  const progress = useRef<HTMLDivElement>(null);
-  const showProgress = useCssPresence(downloading, progress);
-  // 退场时保留最后一次进度，避免折叠动画中读到新状态的零值。
-  const lastProgress = useRef({ received: 0, total: 0 });
-  if (downloading && state?.update) lastProgress.current = state.update;
-  const { received, total } = lastProgress.current;
-  const percent =
-    total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0;
-  const checked = state?.lastChecked ? new Date(state.lastChecked) : null;
-  const title =
-    phase === "installing"
-      ? text.installing
-      : phase === "checking"
-        ? text.checking
-        : downloading
-          ? text.downloading
-          : failure
-            ? text.failed
-            : ready
-              ? text.prepared
-              : release
-                ? text.available
-                : !state
-                  ? text.loading
-                  : state.lastChecked
-                    ? text.latest
-                    : text.unchecked;
-  const detail =
-    ready && release
-        ? automatic
-          ? text.nextOpen(release.version)
-          : text.manualReady(release.version)
-        : release
-          ? text.version(release.version)
-          : text.current + " " + (state?.currentVersion ?? __APP_VERSION__);
-  const caption = downloading
+  const hasActivity = loading || busy;
+  const progress = useRef<number | undefined>(undefined);
+  // 进度条淡出时保留最后的数值，避免在隐藏前跳回零。
+  if (hasActivity) {
+    const update = state?.update;
+    progress.current =
+      phase === "downloading" &&
+      update?.phase === "downloading" &&
+      update.total > 0
+        ? Math.min(100, Math.round((update.received / update.total) * 100))
+        : undefined;
+  }
+  const currentVersion = state?.currentVersion ?? __APP_VERSION__;
+  const availableVersion = release?.version ?? "—";
+  const checkedTime = formatTime(state?.lastChecked) || "—";
+  const downloadHint = automatic ? text.downloadedLater : text.manualDownload;
+  const readyHint = release
     ? automatic
-      ? text.downloadedLater
-      : text.manualDownload
-    : !busy &&
-        checked &&
-        !Number.isNaN(checked.getTime()) &&
-        !release &&
-        !failure
-      ? text.lastChecked +
-        new Intl.DateTimeFormat(locale === "en" ? "en" : "zh-CN", {
-          month: "numeric",
-          day: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-        }).format(checked)
-      : "";
+      ? text.nextOpen(release.version)
+      : text.manualReady(release.version)
+    : "";
 
   const configure = async (
     route: NonNullable<ReleaseState["route"]>,
@@ -250,14 +249,20 @@ export function ReleaseSettings() {
       setSaving(false);
     }
   };
-  const perform = async () => {
+  const perform = async (operation: ReleaseAction) => {
+    if (checkDisabled) return;
     setError("");
-    setAction(ready ? "installing" : release ? "downloading" : "checking");
+    setAction(operation);
     try {
-      if (ready) {
+      if (operation === "installing") {
         await api.releaseInstall();
       } else {
-        setState(await (release ? api.releaseDownload() : api.releaseCheck()));
+        if (operation === "downloading") setReviewedRelease(null);
+        setState(
+          await (operation === "downloading"
+            ? api.releaseDownload()
+            : api.releaseCheck()),
+        );
         setAction(null);
       }
     } catch (reason) {
@@ -270,68 +275,64 @@ export function ReleaseSettings() {
     <>
       <section className="settings-group release-settings">
         <h3>{text.title}</h3>
-        <div className="release-status" aria-busy={busy}>
+        <div className="release-status">
           <div className="release-status-top">
-            <div
-              className="release-status-copy"
-              role="status"
-              aria-live="polite"
-            >
-              <strong>{title}</strong>
-              <p>{detail}</p>
+            <div className="release-status-copy">
+              <strong className="release-status-field">
+                <span>{text.current}</span>
+                <bdi className="release-status-value" title={currentVersion}>
+                  {currentVersion}
+                </bdi>
+              </strong>
+              <p className="release-status-field" aria-live="polite">
+                <span>{text.availableVersion}</span>
+                <button
+                  type="button"
+                  className="release-status-value release-version-action"
+                  aria-label={`${text.availableVersion} ${availableVersion}`}
+                  aria-haspopup="dialog"
+                  data-available={Boolean(release)}
+                  title={availableVersion}
+                  disabled={!release || checkDisabled}
+                  onClick={() =>
+                    release && setReviewedRelease(releaseKey(release))
+                  }
+                >
+                  {availableVersion}
+                </button>
+              </p>
             </div>
             <Button
               type="button"
-              variant={ready && !failure ? "primary" : "secondary"}
-              disabled={busy || saving || (!state && !loadError)}
-              onClick={() => void perform()}
+              aria-disabled={checkDisabled}
+              aria-busy={phase === "checking"}
+              onClick={() => void perform("checking")}
             >
-              {phase === "installing"
-                ? text.restartBusy
-                : downloading
-                  ? text.downloadBusy
-                  : phase === "checking"
-                    ? text.checkBusy
-                    : failure
-                      ? text.retry
-                      : ready
-                        ? text.restart
-                        : release
-                          ? text.download
-                          : text.check}
+              {text.check}
             </Button>
           </div>
-          {showProgress && (
-            <div
-              ref={progress}
-              className="release-progress-reveal"
-              data-open={downloading}
-            >
-              <div>
-                <div className="release-download-progress">
-                  <div className="release-download-meta">
-                    <span>
-                      {(received / 1024 / 1024).toFixed(1)} MB /{" "}
-                      {(total / 1024 / 1024).toFixed(1)} MB
-                    </span>
-                    <span>{percent}%</span>
-                  </div>
-                  <div
-                    role="progressbar"
-                    aria-label={text.downloading}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={percent}
-                  >
-                    <span
-                      style={{ transform: "scaleX(" + percent / 100 + ")" }}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-          {caption && <p className="release-status-caption">{caption}</p>}
+          <p
+            className="release-status-field release-status-caption"
+            aria-live="polite"
+          >
+            <span>{text.lastChecked}</span>
+            <bdi className="release-status-value" title={checkedTime}>
+              {checkedTime}
+            </bdi>
+          </p>
+          <div
+            className="release-status-progress"
+            role="progressbar"
+            aria-label={text.progress}
+            aria-valuenow={progress.current}
+            aria-hidden={!hasActivity}
+            data-active={hasActivity}
+            data-determinate={progress.current !== undefined}
+          >
+            <span
+              style={{ transform: `scaleX(${(progress.current ?? 0) / 100})` }}
+            />
+          </div>
         </div>
         <div className="release-preferences">
           <SettingRow
@@ -348,21 +349,25 @@ export function ReleaseSettings() {
               ]}
               onChange={(channel) => {
                 if (state && (channel === "stable" || channel === "test"))
-                  void configure(state.route ?? "auto", automatic, channel);
+                  void configure(selectedRoute, automatic, channel);
               }}
             />
           </SettingRow>
           <SettingRow
             label={text.route}
             hint={
-              !state?.route || state.route === "auto"
-                ? text.routeHint
-                : undefined
+              <span className="release-route-hints" aria-live="polite">
+                {Object.entries(routeHints).map(([route, hint]) => (
+                  <span key={route} aria-hidden={route !== selectedRoute}>
+                    {hint}
+                  </span>
+                ))}
+              </span>
             }
           >
             <Select
               label={text.route}
-              value={state?.route ?? "auto"}
+              value={selectedRoute}
               disabled={!state || saving || busy}
               options={[
                 { value: "auto", label: text.autoRoute },
@@ -385,18 +390,55 @@ export function ReleaseSettings() {
               disabled={!state || saving || busy}
               onChange={(enabled) => {
                 if (state)
-                  void configure(state.route ?? "auto", enabled, state.channel);
+                  void configure(selectedRoute, enabled, state.channel);
               }}
             />
           </SettingRow>
         </div>
       </section>
+      <Dialog
+        title={text.title}
+        description={`${text.availableVersion} ${availableVersion}`}
+        open={reviewOpen}
+        onClose={() => setReviewedRelease(null)}
+        dismissible={phase !== "installing"}
+        compact
+        footer={
+          <>
+            <Button
+              type="button"
+              disabled={phase === "installing"}
+              onClick={() => setReviewedRelease(null)}
+            >
+              {text.later}
+            </Button>
+            {(!ready || !lan) && (
+              <Button
+                type="button"
+                variant="primary"
+                disabled={checkDisabled}
+                aria-busy={phase === "installing"}
+                onClick={() => void perform(ready ? "installing" : "downloading")}
+              >
+                {ready ? text.restart : text.download}
+              </Button>
+            )}
+          </>
+        }
+      >
+        <p className="release-dialog-hint">
+          {ready ? (lan ? t.lan.updateOnDesktop : readyHint) : downloadHint}
+        </p>
+      </Dialog>
     </>
   );
 }
-export function ReleaseNotifications({ paused = false }: { paused?: boolean }) {
+export function ReleaseNotifications({
+  paused: appPaused = false,
+}: { paused?: boolean }) {
   const text = useLocale() === "en" ? en : zh;
-  const [state] = useReleaseState();
+  const [state, , , reviewing] = useReleaseState();
+  const paused = appPaused || reviewing;
   const [open, setOpen] = useState(false);
   const [ready, setReady] = useState(!paused);
   useEffect(() => {
@@ -426,18 +468,17 @@ export function ReleaseNotifications({ paused = false }: { paused?: boolean }) {
     if (
       !state?.downloaded ||
       !state.release ||
-      announced.current ===
-        `${state.release.channel}:${state.release.version}:${state.release.sha256}`
+      announced.current === releaseKey(state.release)
     )
       return;
-    announced.current = `${state.release.channel}:${state.release.version}:${state.release.sha256}`;
+    announced.current = releaseKey(state.release);
     setOpen(true);
   }, [state]);
   return (
     <>
       <UpdateReadyNotice
         open={Boolean(
-          state?.downloaded && state.release && open && !paused && ready,
+          !isLanPage() && state?.downloaded && state.release && open && !paused && ready,
         )}
         message={
           state?.release

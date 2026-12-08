@@ -1,4 +1,4 @@
-import { Button, Radio } from "@pudding/ui";
+import { Button, Radio, createId } from "@pudding/ui";
 import { useEffect, useRef, useState } from "react";
 import { CheckIcon, HelpIcon } from "@pudding/ui/icons";
 import { useCssPresence } from "@pudding/ui/motion";
@@ -81,7 +81,7 @@ function loadDraft(key: string): DraftState {
     /* 存的内容不是合法 JSON。 */
   }
   return {
-    clientKey: crypto.randomUUID(),
+    clientKey: createId(),
     signature: "",
     index: 0,
     collapsed: false,
@@ -170,7 +170,7 @@ function QuestionRequestCard({
     const signature = JSON.stringify(payload);
     // 同内容重试用原 key；改过答案换新 key，避免 same-key-different-content。
     const clientKey =
-      draft.signature === signature ? draft.clientKey : crypto.randomUUID();
+      draft.signature === signature ? draft.clientKey : createId();
     inFlight.current = true;
     setSending(true);
     message.dismiss();

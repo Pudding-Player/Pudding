@@ -1,5 +1,7 @@
 /** Run inside a fresh browser context. All requests stay in this in-memory fixture. */
-export function installPuddingFixture({ theme, version, state, frameless = false, longConversation = false }) {
+export function installPuddingFixture({
+  theme, version, state, frameless = false, longConversation = false, delayFailedSubmit = false,
+}) {
   if (window !== window.top) return;
   localStorage.setItem("pudding-theme", theme);
   localStorage.setItem("pudding-version", version);
@@ -48,6 +50,27 @@ export function installPuddingFixture({ theme, version, state, frameless = false
       { entryId: "two", title: "运行后整理较长名称的任务结果并确认日志已保存", binding },
     ],
   };
+  const memoryEntry = (id, intent, summary, steps) => ({
+    compatible: true,
+    entry: {
+      id, revision: 1, validationState: "candidate", userEdited: false,
+      sourceConversationId: "route", updatedAt: "2026-10-17T00:00:00Z",
+      experience: {
+        intent, summary, keywords: ["采集", "路线"],
+        conditions: ["采集工具已连接并载入路线。"],
+        steps: steps.map((action) => ({ tool: "fixture.configure", methodId: null, action, inputRoles: {} })),
+        verification: ["回读实际生效的配置，核对路线与队伍。"],
+        pitfalls: ["上次保存的配置可能已经变更，执行前先重新读取。"],
+        anchors: [],
+      },
+    },
+  });
+  const memoryEntries = empty ? [] : [
+    memoryEntry("memory-route", "配置采集路线", "先读取已有路线，再配置队伍并回读结果。",
+      ["读取当前队伍和路线。", "确认修改范围后应用配置。"]),
+    memoryEntry("memory-long", "核对较长的任务执行与保存流程", "逐条对照计划、队伍和运行结果，记录要在下一次运行前确认的配置。",
+      Array.from({ length: 12 }, (_, index) => `第 ${index + 1} 项，重新读取任务配置与最近运行结果，核对名称、参数和启用状态，再保存回读结果。`)),
+  ];
   const bootstrap = {
     configPath: "fixture/config.json", onboarding: { aiSetupCompleted: state !== "onboarding" },
     models: empty ? [] : [{ id: "model", model: "demo-model", name: "本地演示模型", protocol: "openai-chat", active: true, baseUrl: "https://model.invalid/v1" }],
@@ -78,7 +101,7 @@ export function installPuddingFixture({ theme, version, state, frameless = false
   const reads = {
     bootstrap, "bridge.status": bridge, "bridge.catalog": { total: 0, items: [] },
     "bridge.recoveryList": { records: [], runningTargets: [] },
-    "memory.list": { entries: [] },
+    "memory.list": { entries: memoryEntries },
     "task.list": [], "events.read": { events: [] }, "model.list": { models: [] },
     "release.state": release, "release.check": release,
     "scheduler.list": { items: empty ? [] : [schedule] },
@@ -93,10 +116,14 @@ export function installPuddingFixture({ theme, version, state, frameless = false
     "task.submit": "模拟连接失败，草稿已保留。",
     "softwareSupport.connect": "模拟连接失败，请重试。",
   };
+  let modelWrites = 0;
   window.ipc = {
     postMessage(text) {
       const request = JSON.parse(text);
       if (!request.id) return;
+      if (["model.save", "model.use", "model.delete"].includes(request.method)) {
+        document.documentElement.dataset.qaModelWrites = String(++modelWrites);
+      }
       if (frameless && ["window.minimize", "window.toggleMaximize", "window.close"].includes(request.method)) {
         document.documentElement.dataset.qaWindowAction = request.method;
         if (request.method === "window.toggleMaximize") window.__puddingWindow?.({ maximized: true });
@@ -113,6 +140,8 @@ export function installPuddingFixture({ theme, version, state, frameless = false
           result = memory;
         } else if (request.method === "onboarding.completeAiSetup") {
           bootstrap.onboarding.aiSetupCompleted = true;
+          document.documentElement.dataset.qaModelTutorialCompleted = "true";
+          document.documentElement.dataset.qaModelWrites = String(modelWrites);
           result = { completed: true };
         } else if (request.method === "conversation.get") {
           result = {
@@ -126,7 +155,7 @@ export function installPuddingFixture({ theme, version, state, frameless = false
           kind: "response", id: request.id, ok: !failure, result,
           ...(failure ? { error: { message: failure } } : {}),
         });
-      }, request.method === "events.read" ? 250 :
+      }, (request.method === "task.submit" && delayFailedSubmit) || request.method === "events.read" ? 250 :
         request.method === "conversation.get" && request.params.id === "other" && history ? 180 : 12);
     },
   };

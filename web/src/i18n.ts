@@ -258,6 +258,20 @@ const zh = {
     currentlyOff: (reason: string) => `当前不可用：${reason}`,
   },
 
+  lan: {
+    title: "局域网控制",
+    description: "开启后相同网络内可使用配置的地址打开网页",
+    address: "局域网页面地址",
+    preparing: "正在获取局域网地址",
+    copy: "复制访问链接",
+    copied: "已复制访问链接",
+    accessTitle: "打开 Pudding 的访问链接",
+    accessHint: "在电脑端的设置中开启「局域网控制」，复制访问链接，再用此设备打开。",
+    expired: "访问链接或会话已失效，请从电脑重新复制链接。",
+    offline: "无法连接电脑，请确认 Pudding 正在运行且两台设备连接同一网络。",
+    updateOnDesktop: "请在电脑端安装更新",
+  },
+
   settings: {
     entry: "设置",
     general: "通用",
@@ -860,6 +874,20 @@ const en: Dict = {
     viewPlugin: "View plugin",
     openSettings: "Open settings",
     currentlyOff: (reason: string) => `Currently unavailable: ${reason}`,
+  },
+
+  lan: {
+    title: "LAN control",
+    description: "When enabled, devices on the same network can open Pudding at the configured address.",
+    address: "LAN web address",
+    preparing: "Getting the network address",
+    copy: "Copy access link",
+    copied: "Access link copied",
+    accessTitle: "Open a Pudding access link",
+    accessHint: "Enable LAN control in Settings on your computer. Copy the access link and open it on this device.",
+    expired: "The access link or session has expired. Copy the link again from your computer.",
+    offline: "Cannot reach your computer. Check that Pudding is running and both devices are on the same network.",
+    updateOnDesktop: "Install updates on your computer",
   },
 
   settings: {

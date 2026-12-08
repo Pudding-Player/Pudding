@@ -21,7 +21,7 @@
   z-index: 330;
   height: var(--title-bar-height);
   display: flex;
-  align-items: center;
+  align-items: stretch;
   padding-inline: 12px;
   overflow: hidden;
   user-select: none;
@@ -53,9 +53,9 @@
 
 .title-bar-navigation .icon-button {
   width: 32px;
-  height: 28px;
+  height: var(--title-bar-height);
   min-width: 32px;
-  min-height: 28px;
+  min-height: var(--title-bar-height);
 }
 
 /* 窗口按钮是独立的前景层，背景遮罩可以覆盖整个客户区。 */
@@ -83,7 +83,8 @@
   cursor: default;
 }
 
-.title-bar-button:focus-visible {
+.title-bar-button:focus-visible,
+.title-bar-navigation .icon-button:focus-visible {
   outline-offset: -2px;
 }
 
