@@ -25,11 +25,10 @@ function run(args, input) {
   const result = spawnSync(
     command,
     [
-      "exec",
-      "--yes",
-      `--package=wrangler@${packageVersion}`,
-      "--",
-      "wrangler",
+      "dlx",
+      "--allow-build=esbuild",
+      "--allow-build=workerd",
+      `wrangler@${packageVersion}`,
       ...args,
       "--config",
       "target/.tmp/cloudflare-deploy/wrangler.json",
