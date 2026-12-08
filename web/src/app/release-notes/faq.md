@@ -10,7 +10,7 @@
 
 ## BetterGI 的功能都已适配吗？
 
-目前已接入配置、脚本与调度组操作，完整功能适配仍在推进。后续安排见[开发者的话](https://sleepy-doll.restless-nh3.com/#/docs/developer)。
+目前已接入配置、脚本与调度组操作，完整功能适配仍在推进。后续安排见[开发者的话](https://pudding.restless-nh3.com/docs/developer)。
 
 ---
 

@@ -8,16 +8,16 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPL--3.0--only-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6.svg) ![Language](https://img.shields.io/badge/Rust%20%2B%20TypeScript-orange.svg)
 
-[官网](https://sleepy-doll.restless-nh3.com) · [快速开始](#快速开始) · [文档](docs/README.md) · [贡献指南](CONTRIBUTING.md)
+[官网](https://pudding.restless-nh3.com) · [快速开始](#快速开始) · [文档](docs/README.md) · [贡献指南](CONTRIBUTING.md)
 
 </div>
 
 ## 快速开始
 
-1. 从[官网](https://sleepy-doll.restless-nh3.com)下载安装包并安装；缺少 WebView2 时安装器会自动补装。
+1. 从[官网](https://pudding.restless-nh3.com)下载安装包并安装；缺少 WebView2 时安装器会自动补装。
 2. 首次使用须走完 AI 配置教程：通过示例了解服务商、接口、API Key、模型及保存位置，不发送请求、不保存模型配置。宿主只记录教程完成状态；以后可从“设置 → 模型 → 配置教程”重新查看，实际模型由用户另行配置。
 3. 在 BetterGI 页面连接本机的 BetterGI。
-4. 使用说明见[官网指南](https://sleepy-doll.restless-nh3.com/docs/guide)。
+4. 使用说明见[官网指南](https://pudding.restless-nh3.com/docs/guide)。
 
 ## 它能做什么
 
