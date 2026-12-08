@@ -95,10 +95,10 @@ const SWIPE_FLICK_VELOCITY = 0.3;
 function hasBlockingSwipeOverlay(target: Element) {
   return Boolean(
     target.closest(
-      '.sd-dialog-layer[data-visible="true"], dialog[open], .driver-popover, .app-context-menu, [data-ui="select-list"], .task-menu, .app-account-menu',
+      '.driver-popover, .app-context-menu, .task-menu, .app-account-menu',
     ) ||
       document.querySelector(
-        '.sd-dialog-layer[data-visible="true"], dialog[open], .driver-active',
+        '.sd-dialog-layer[data-visible="true"], dialog[open], .driver-active, [data-ui="select-menu"]:not([inert])',
       ),
   );
 }
@@ -917,6 +917,7 @@ export function AppShell({
     let lock: "horizontal" | "vertical" | null = null;
     let frame = 0;
     let pendingProgress = 0;
+    let overlayAtPointerDown = false;
 
     const findTouch = (list: TouchList, id: number) => {
       for (let i = 0; i < list.length; i++) {
@@ -940,7 +941,19 @@ export function AppShell({
       container.style.removeProperty("--sidebar-scrim-opacity");
     };
 
+    const capturePointerDown = (event: globalThis.PointerEvent) => {
+      const target = event.target;
+      // 下拉菜单可能在 touchstart 前响应外部 pointerdown 并关闭。
+      overlayAtPointerDown =
+        event.pointerType === "touch" &&
+        target instanceof Element &&
+        container.contains(target) &&
+        hasBlockingSwipeOverlay(target);
+    };
+
     const onTouchStart = (event: TouchEvent) => {
+      const startedWithOverlay = overlayAtPointerDown;
+      overlayAtPointerDown = false;
       if (event.touches.length !== 1 || activeId !== null) {
         finishSwipe(true);
         return;
@@ -950,7 +963,7 @@ export function AppShell({
       if (dragging) return;
       const target = event.target;
       if (!(target instanceof Element)) return;
-      if (hasBlockingSwipeOverlay(target)) return;
+      if (startedWithOverlay || hasBlockingSwipeOverlay(target)) return;
       if (isClosed) {
         if (detailsOpenNow) return;
         if (
@@ -1080,6 +1093,10 @@ export function AppShell({
     };
     const onTouchCancel = () => finishSwipe(true);
 
+    window.addEventListener("pointerdown", capturePointerDown, {
+      capture: true,
+      passive: true,
+    });
     container.addEventListener("touchstart", onTouchStart, { passive: true });
     container.addEventListener("touchmove", onTouchMove, { passive: false });
     container.addEventListener("touchend", onTouchEnd, { passive: true });
@@ -1087,6 +1104,7 @@ export function AppShell({
     return () => {
       resetSwipeDom();
       if (lock === "horizontal") setSwiping(false);
+      window.removeEventListener("pointerdown", capturePointerDown, true);
       container.removeEventListener("touchstart", onTouchStart);
       container.removeEventListener("touchmove", onTouchMove);
       container.removeEventListener("touchend", onTouchEnd);
