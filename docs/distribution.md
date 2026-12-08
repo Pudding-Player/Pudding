@@ -19,7 +19,7 @@ GitHub 软件发布仍由维护者手动触发。`mirror-updates` 仅续接成�
 
 “设置 → 关于 → 软件更新”可选择正式版或测试版渠道、自动 / GitHub / CNB 下载线路，以及静默更新。界面说明为“后台下载更新，下次打开时自动使用新版”。完全退出软件时，宿主停止任务和后台下载，若存在已校验的待更新包则调用 `--apply-update <PID> --no-relaunch`；安装器等待原进程退出后更新原安装目录，保留用户配置与数据库，不重新打开软件。收起到托盘不触发安装。若退出前尚未发起安装，下次打开会在主界面和后台任务创建前恢复应用更新；已尝试但未完成的更新保留手动重试入口，避免重复自动安装。手动“重启更新”不传 `--no-relaunch`，安装后立即启动新版本。未登记的开发目录不能通过这些入口覆盖正式安装。
 
-- 官网（Vercel）使用 `https://pudding.restless-nh3.com`。 [官网仓库](https://github.com/zaodonganqi/sleepy-doll-website)
+- 官网（Vercel）使用 `https://pudding.restless-nh3.com`。 [官网仓库](https://github.com/zaodonganqi/pudding-website)
 - 更新与统计 API 由 Cloudflare Worker `https://sleepy-doll-api.restless-nh3.com` 提供。新官网的 `/api/*` 由 Vercel 转发，旧域名的 `/api/*` 直接交给同一 Worker，供旧版客户端读取更新清单。旧域名的网页请求由 Cloudflare 永久跳转到新官网，保留原路径和查询参数。
 - 安装包：`https://sleepy-doll-download.restless-nh3.com/releases/<版本>/Pudding-<版本>-setup.exe`；历史 `Sleepy-Doll` 文件名继续兼容。
 - R2 桶：`sleepy-doll-releases`，Standard 存储。
