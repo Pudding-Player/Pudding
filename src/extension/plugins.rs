@@ -171,8 +171,8 @@ pub struct PluginManifest {
         crate::scheduler::model::DefaultAction,
         crate::runtime::operation::shortcuts::ShortcutCall,
     >,
-    /// 桌面界面直接调用的控制操作，键是操作名，值是本插件注册的完整 v2 工具名。
-    /// 这些工具不进入模型与计划的工具清单，只能经插件管理器按操作名调用。
+    /// 桌面和已授权的局域网页面共用的控制操作，键为操作名，值为本插件注册的完整工具名。
+    /// 控制工具不进入模型与计划的工具清单，业务参数由插件处理。
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub controls: HashMap<String, String>,
 }

@@ -25,7 +25,7 @@ fn rule(method: &str) -> Option<&'static Rule> {
     rules().get(method)
 }
 
-/// 局域网准入同时核对插件控制动作及其参数。
+/// 判断局域网请求是否准入，插件操作由插件管理器按清单解析。
 #[cfg(feature = "desktop")]
 pub fn lan(method: &str, params: &serde_json::Value) -> bool {
     if !rule(method).is_some_and(|rule| rule.lan) {
@@ -38,8 +38,8 @@ pub fn lan(method: &str, params: &serde_json::Value) -> bool {
         Some("status" | "connect" | "disconnect") => params.get("arguments").is_none_or(|args| {
             args.is_null() || args.as_object().is_some_and(|args| args.is_empty())
         }),
-        Some("catalog" | "describe") => true,
-        _ => false,
+        Some(action) => !action.trim().is_empty(),
+        None => false,
     }
 }
 
