@@ -6,7 +6,7 @@
 
 用自然语言驱动游戏脚本工具的 Windows 桌面助手。
 
-[![License: GPL v3](https://img.shields.io/badge/License-GPL--3.0--only-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6.svg) ![Language](https://img.shields.io/badge/Rust%20%2B%20TypeScript-orange.svg)
+[![License: GPL v3](https://img.shields.io/badge/License-GPL%20v3-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6.svg) ![Language](https://img.shields.io/badge/Rust%20%2B%20TypeScript-orange.svg)
 
 [官网](https://pudding.restless-nh3.com) · [快速开始](#快速开始) · [文档](docs/README.md) · [贡献指南](CONTRIBUTING.md)
 
@@ -76,7 +76,7 @@ Pudding 正在准备申请 SignPath Foundation 的开源项目签名计划。获
 
 ## 许可
 
-本项目以 [GNU GPL v3.0（GPL-3.0-only）](LICENSE) 发布，Copyright © 2026 Pudding contributors。BetterGI 等宿主工具、第三方依赖与外部资源是独立项目，分别遵循其原许可与资源使用条件。
+本项目以 [GPL v3](LICENSE) 发布，Copyright © 2026 Pudding contributors。BetterGI 等宿主工具、第三方依赖与外部资源是独立项目，分别遵循其原许可与资源使用条件。
 
 ## 共享 UI
 
