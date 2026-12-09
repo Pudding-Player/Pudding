@@ -105,14 +105,25 @@ impl Supervisor {
         let identity = json!(identity);
         let id = hash(&json!({"tool":call.name,"identity":identity,"initial":spec.initial_cursor}));
         let mut ledger = self.retrieval_ledger(run)?;
-        let scope = ledger.scopes.entry(id).or_insert_with(|| Scope {
-            tool: call.name.clone(),
-            identity,
-            initial: spec.initial_cursor.clone(),
-            pages: BTreeMap::new(),
-            decision: None,
-            arguments: call.arguments.clone(),
-            cursor_argument: spec.cursor_argument.clone(),
+        let scope = ledger.scopes.entry(id).or_insert_with(|| {
+            let mut arguments = call.arguments.clone();
+            if call.name == "web.fetch" {
+                // Continue the artifact actually read, even if the first request refreshed it.
+                arguments["sourceId"] = body["sourceId"].clone();
+                arguments["refresh"] = json!(false);
+                if arguments["mode"] != "diff" {
+                    arguments["mode"] = json!("raw");
+                }
+            }
+            Scope {
+                tool: call.name.clone(),
+                identity,
+                initial: spec.initial_cursor.clone(),
+                pages: BTreeMap::new(),
+                decision: None,
+                arguments,
+                cursor_argument: spec.cursor_argument.clone(),
+            }
         });
         let cursor = call
             .arguments

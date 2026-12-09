@@ -696,6 +696,16 @@ impl Host {
                             reference.to_string(),
                         ),
                     )?;
+                    if let Some(link) = reference["changeLinks"]
+                        .as_array()
+                        .filter(|links| links.len() == 1)
+                        .and_then(|links| links.first())
+                    {
+                        channel
+                            .supervisor
+                            .journal
+                            .emit(&run, "web.linked_change", link.clone())?;
+                    }
                 }
             }
         }

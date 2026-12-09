@@ -1,6 +1,10 @@
 use super::*;
 
 fn source(supervisor: &Supervisor, run: &Run, text: &str) -> String {
+    source_at(supervisor, run, "https://docs.example.org/guide", text)
+}
+
+fn source_at(supervisor: &Supervisor, run: &Run, url: &str, text: &str) -> String {
     let id = supervisor
         .operations
         .artifacts
@@ -11,8 +15,61 @@ fn source(supervisor: &Supervisor, run: &Run, text: &str) -> String {
         .store
         .link_artifact(&id, "run", &run.id, "webSource")
         .unwrap();
-    supervisor.journal.emit(run,"web.source",json!({"url":"https://docs.example.org/guide","finalUrl":"https://docs.example.org/guide","sourceId":id,"fetchedAt":unix_now(),"title":"Guide","contentType":"text/plain","links":["https://docs.example.org/reference"]})).unwrap();
+    supervisor.journal.emit(run,"web.source",json!({"url":url,"finalUrl":url,"sourceId":id,"fetchedAt":unix_now(),"title":"Guide","contentType":"text/plain","links":["https://docs.example.org/reference"]})).unwrap();
     id
+}
+
+#[tokio::test]
+async fn web_diff_reads_changes_without_extraction_and_tracks_unread_lines() {
+    let fixture = ModelFixture::new(|_| panic!("raw diff must not call a model"));
+    let supervisor = supervisor(&fixture);
+    let run = supervisor
+        .journal
+        .create("评审 GitHub 改动", "diff-paging", "diff-paging", 60, None)
+        .unwrap();
+    let url = "https://github.com/org/project/pull/19.diff";
+    let diff = "diff --git a/view.js b/view.js\n--- a/view.js\n+++ b/view.js\n@@ -1 +1 @@\n-old()\n+updated()\n";
+    let id = source_at(&supervisor, &run, url, diff);
+    let mut request = ToolCall {
+        id: "diff".into(),
+        name: "web.fetch".into(),
+        arguments: json!({
+            "url":"https://github.com/org/project/pull/19/changes","lineCount":3,
+        }),
+    };
+    let cancel = CancellationToken::new();
+    let first = supervisor.web_tool(&run, &request, &cancel).await.unwrap();
+    assert_eq!(first["contentKind"], "unifiedDiff");
+    assert_eq!(first["url"], url);
+    assert_eq!(first["sourceId"], id);
+    assert_eq!(first["complete"], false);
+    assert_eq!(first["hasMore"], true);
+    assert_eq!(first["nextLine"], 4);
+    supervisor
+        .record_retrieval_page(&run, &request, &json!({"ok":true,"value":first}))
+        .unwrap();
+    assert!(
+        supervisor
+            .retrieval_checkpoint(&run, json!("评审结论"))
+            .unwrap()
+            .is_some()
+    );
+    request.arguments = json!({"url":"https://github.com/org/project/pull/19","mode":"diff","sourceId":id,"startLine":4});
+    let last = supervisor.web_tool(&run, &request, &cancel).await.unwrap();
+    assert_eq!(last["hasMore"], false);
+    assert_eq!(last["complete"], false); // The response contains only the suffix.
+    assert!(last["pageText"].as_str().unwrap().contains("+updated()"));
+    supervisor
+        .record_retrieval_page(&run, &request, &json!({"ok":true,"value":last}))
+        .unwrap();
+    assert!(
+        supervisor
+            .retrieval_checkpoint(&run, json!("评审结论"))
+            .unwrap()
+            .is_none()
+    );
+    assert!(fixture.requests.lock().unwrap().is_empty());
+    supervisor.shutdown();
 }
 fn call() -> ToolCall {
     ToolCall {

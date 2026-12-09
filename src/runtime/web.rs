@@ -1,6 +1,8 @@
 //! 通用联网工具：主模型选择使用时机，HTTP/MCP 层负责实际检索与读取。
 use super::*;
 
+pub(super) const FETCH_RESULT_CHARS: usize = 32_000;
+
 pub(super) fn search_properties() -> Value {
     json!({"query":{"type":"string","minLength":1,"maxLength":600,"description":"要查找的问题或事实，只包含必要的公开信息"},
         "allowedDomains":{"type":"array","maxItems":8,"uniqueItems":true,"items":{"type":"string","minLength":3,"maxLength":253},"description":"可选，只保留指定域名及其子域，与blockedDomains二选一"},
@@ -13,7 +15,7 @@ pub(super) fn search_properties() -> Value {
 pub(super) fn fetch_properties() -> Value {
     json!({"url":{"type":"string","minLength":10,"maxLength":2048,"description":"公开HTTP(S)网页地址"},
         "focus":{"type":"string","minLength":1,"maxLength":600,"description":"本次需要从网页核对的内容；省略时读取主要信息"},
-        "mode":{"type":"string","enum":["auto","extract","raw"],"default":"auto","description":"短页直读，长页按问题辅助提取；extract明确提取，raw按行读原文"},
+        "mode":{"type":"string","enum":["auto","extract","raw","diff"],"default":"auto","description":"评审 GitHub PR 或提交用 diff，直接读原始改动；auto 遇到 GitHub 改动页也直读 diff。普通网页用 auto；raw 按行读原文；extract 按问题提取。"},
         "sourceId":{"type":"string","description":"已取得的原文标识，复用原文而不重新下载"},
         "startLine":{"type":"integer","minimum":1,"default":1},
         "lineCount":{"type":"integer","minimum":1,"maximum":5000,"default":200},

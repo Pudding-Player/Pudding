@@ -130,6 +130,44 @@ pub(crate) struct Page {
     pub fetched_at: i64,
 }
 
+/// GitHub change views have an equivalent plain diff without navigation or discussion.
+pub(crate) fn github_diff_url(url: &url::Url, explicit: bool) -> Option<url::Url> {
+    if !matches!(url.host_str(), Some("github.com" | "www.github.com")) {
+        return None;
+    }
+    let parts: Vec<_> = url.path().trim_matches('/').split('/').collect();
+    let path = match parts.as_slice() {
+        [owner, repo, "pull", number, "files" | "changes"]
+            if number.parse::<u64>().is_ok_and(|number| number > 0) =>
+        {
+            format!("/{owner}/{repo}/pull/{number}.diff")
+        }
+        [owner, repo, "pull", reference]
+            if reference.strip_suffix(".diff").is_some() || explicit =>
+        {
+            let number = reference.strip_suffix(".diff").unwrap_or(reference);
+            if !number.parse::<u64>().is_ok_and(|number| number > 0) {
+                return None;
+            }
+            format!("/{owner}/{repo}/pull/{number}.diff")
+        }
+        [owner, repo, "commit", reference]
+            if reference.strip_suffix(".diff").is_some() || explicit =>
+        {
+            let commit = reference.strip_suffix(".diff").unwrap_or(reference);
+            if commit.is_empty() || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
+            format!("/{owner}/{repo}/commit/{commit}.diff")
+        }
+        _ => return None,
+    };
+    let mut diff = url.clone();
+    diff.set_path(&path);
+    diff.set_query(None);
+    Some(diff)
+}
+
 fn clean_html(html: &str, base: &url::Url) -> Result<(String, String, Vec<String>)> {
     let cfg = html2text::config::plain()
         .allow_width_overflow()
