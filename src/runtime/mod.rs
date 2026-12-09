@@ -1436,7 +1436,9 @@ impl Supervisor {
     async fn reconcile(&self, run: &mut Run) -> Result<()> {
         let attempts = self.journal.attempts(&run.id)?;
         for mut a in attempts {
-            if a.needs_execution_review() {
+            if a.needs_execution_review()
+                && (!a.received_result() || self.journal.holds_attempt_lease(&a)?)
+            {
                 // 核对外部操作是否结束与确认业务结果是两个独立的事实。
                 return Err(Error::Conflict(
                     "无法确定旧调用结果；保留执行锁并等待核对".into(),
@@ -5343,9 +5345,19 @@ impl Supervisor {
                     _ => "completed",
                 }
                 .into();
+                attempt.job_id = value["jobId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
                 attempt.evidence = value.clone();
-                self.journal.settle_attempt(&attempt)?;
-                Ok(value)
+                if attempt.can_release_after_reply() {
+                    self.journal.settle_attempt(&attempt)?;
+                    Ok(value)
+                } else {
+                    attempt.outcome = "unknown".into();
+                    self.journal.attempt(&attempt)?;
+                    Err(Error::ExecutionUnconfirmed("插件尚未给出执行终态。".into()))
+                }
             }
             Err(Error::NotSubmitted(message)) => {
                 attempt.outcome = "notSubmitted".into();

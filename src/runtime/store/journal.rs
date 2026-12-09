@@ -1492,9 +1492,9 @@ impl Journal {
         )? == 1)
     }
 
-    /// 执行结果与资源释放共同落库。
+    /// 保存终态或明确交接的回执并释放本次调用占用。
     pub fn settle_attempt(&self, a: &Attempt) -> Result<()> {
-        if !a.has_settled_result() {
+        if !a.can_release_after_reply() {
             return Err(Error::Conflict("这次执行的终止状态仍待核对。".into()));
         }
         let mut db = self.connection.lock().unwrap();
@@ -1657,6 +1657,14 @@ impl Journal {
             params![a.instance_id, a.id],
         )? == 1)
     }
+    pub(crate) fn holds_attempt_lease(&self, attempt: &Attempt) -> Result<bool> {
+        Ok(self.connection.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM runtime_leases WHERE instance_id=?1 AND attempt_id=?2)",
+            params![attempt.instance_id, attempt.id],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn lease_needs_review(&self, instance: &str) -> Result<bool> {
         let owner = self
             .connection

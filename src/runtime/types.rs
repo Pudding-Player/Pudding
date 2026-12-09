@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -310,15 +310,72 @@ pub struct Attempt {
 }
 
 impl Attempt {
-    pub(crate) fn has_settled_result(&self) -> bool {
+    pub(crate) fn received_result(&self) -> bool {
         matches!(
             self.outcome.as_str(),
-            "completed" | "verifiedSucceeded" | "verifiedFailed" | "notSubmitted"
-        ) || (self.outcome == "failed" && self.evidence["termination"] == "confirmed")
+            "completed" | "verifiedSucceeded" | "verifiedFailed"
+        )
+    }
+
+    fn has_verification_scope(&self, scope: &str) -> bool {
+        [
+            "/verification/scope",
+            "/result/verification/scope",
+            "/verificationScope",
+            "/result/verificationScope",
+        ]
+        .iter()
+        .any(|path| self.evidence.pointer(path).and_then(Value::as_str) == Some(scope))
+    }
+
+    fn returned_job_ended(&self) -> bool {
+        matches!(
+            self.evidence["state"].as_str(),
+            Some("completed" | "failed" | "cancelled")
+        )
+    }
+
+    fn returned_job_is_pending(&self) -> bool {
+        self.evidence["termination"] == "unconfirmed"
+            || (self.evidence["jobId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
+                && !self.returned_job_ended())
+    }
+
+    pub(crate) fn has_settled_result(&self) -> bool {
+        self.outcome == "notSubmitted"
+            || (self.outcome == "failed" && self.evidence["termination"] == "confirmed")
+            || (self.received_result()
+                && !self.returned_job_is_pending()
+                && !self.has_verification_scope("launch")
+                && !self.has_verification_scope("submission"))
+    }
+
+    /// 明确交接只结束本次工具调用的占用。
+    pub(crate) fn can_release_after_reply(&self) -> bool {
+        if self.has_settled_result() {
+            return true;
+        }
+        if !self.received_result()
+            || !self.returned_job_ended()
+            || self.returned_job_is_pending()
+            || !self.has_verification_scope("launch")
+            || self.has_verification_scope("submission")
+        {
+            return false;
+        }
+        let accepted =
+            self.evidence["accepted"] == true || self.evidence["result"]["accepted"] == true;
+        !accepted
+            || super::operation::executor::launch_submitted(&json!({
+                "outcome":self.outcome,"evidence":self.evidence
+            }))
     }
 
     pub(crate) fn needs_execution_review(&self) -> bool {
         matches!(self.outcome.as_str(), "running" | "submitting" | "unknown")
+            || (self.received_result() && !self.has_settled_result())
     }
 }
 
