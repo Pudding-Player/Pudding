@@ -2601,3 +2601,7 @@ mod search_batch_tests;
 
 #[path = "local-adapters-live.rs"]
 mod local_adapters_live;
+
+#[cfg(feature = "dev-ipc")]
+#[path = "bgi-agent-debug.rs"]
+mod bgi_agent_debug;

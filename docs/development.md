@@ -148,6 +148,12 @@ python bridges/bgi/bgi-bridge/dev/feature-guide-builder.py
 `tests/runtime/progressive-skills.rs` 提供显式运行的真实模型回归：用 PUDDING_MODEL_CONFIG 指定已有配置，PUDDING_TEST_MODEL 选择其中的模型；执行 `cargo test --no-default-features --lib live_model_reads_plugin_references_and_corrects_existing_task_without_running -- --ignored --nocapture`。它走真实 Supervisor 和模型协议，读取隔离练习应用的技能正文、引用资料、配置和文件版本；两轮修改次数并验证不运行、保留其他设置，不连接 BetterGI 或游戏，不修改正式配置。临时目录由 PUDDING_TEST_ROOT 控制，遵守根 AGENTS 的登记和清理要求。此测试只证明通用主循环的行为，不能代替具体插件的现场验收。
 
 
+### 虚拟桥的断点与批量调试
+
+`scripts/debug-bgi-agent.ps1` 用真实 GLM 和已连接的 BetterGI 测短问句。`-ModelConfig` 指向已有模型配置，`-BridgeConfig` 指向现有环回桥配置。可用 `-ModelId` 选择 GLM 5.3 系列模型。调试入口转发目录和允许的只读调用，启动原神返回带 `simulated` 标记的回执。`-Cases` 默认 32，`-Parallel` 默认 4。`-Case start -Breakpoint both` 分别在 Agent 和桥入口暂停，按 Enter 继续，输入 `d` 拒绝。`-SkipBuild` 复用已构建的插件提供者。
+
+脚本只绑定回环，暂存目录固定为 `target/.tmp/bgi-agent-debug`，已存在时拒绝运行；临时环境变量只传给子进程并在退出时还原。报告由测试写入 `target/reports/bgi-agent-debug.json`。无论成败，脚本退出前经 `scripts/remove-build-output.ps1` 清理暂存目录；清理失败时退出码非零并保留现场。
+
 ### 基础工具的效率对比
 
 `tests/runtime/skill-efficiency.rs` 的显式真实模型检查走生产 Supervisor、实际 BGI 工具登记及文件读写；仅测试目录位置由本地夹具提供。设置模型配置、模型名、阶段、报告路径及测试根目录对应的 PUDDING 环境变量后，运行 `cargo test --no-default-features --lib live_bgi_skill_efficiency -- --ignored --nocapture`。每个阶段包含只读查询、修改真实配置开关和源码符号关系，各两次。运行时不加载真实游戏，不把测试期望传给模型。报告记录成功率、请求、工具、实际用量及网络耗时，不能用静态目录命中代替模型任务通过。无效或不符合场景约束的样本须单列排除，不纳入有效效率比较。
