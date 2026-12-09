@@ -1,7 +1,7 @@
 import { ExtensionList, ExtensionRow } from "@pudding/ui";
 import { SearchField, EmptyState, FormField } from "@pudding/ui";
 import { Button, Dialog } from "@pudding/ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import "./ExtensionsPage.css";
 import { api } from "../../ipc/api";
 import { useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
@@ -36,6 +36,11 @@ export function ExtensionsPage({
   const t = useT();
   const [uncontrolled, setUncontrolled] = useState<"skills" | "plugins">(tab);
   const currentTab = onTab ? tab : uncontrolled;
+  const importFormId = useId();
+  const importLabel =
+    currentTab === "skills"
+      ? t.extensions.importSkills
+      : t.extensions.importPlugins;
   const setTab = (value: "skills" | "plugins") => {
     if (onTab) onTab(value);
     else setUncontrolled(value);
@@ -179,6 +184,68 @@ export function ExtensionsPage({
             softwarePlugin.status === "enabled",
         }
       : undefined;
+
+  let footer: ReactNode = null;
+  if (install) {
+    footer = (
+      <Button
+        type="submit"
+        form={importFormId}
+        variant="primary"
+        disabled={busy || !path.trim()}
+      >
+        {importLabel}
+      </Button>
+    );
+  } else if (
+    currentTab === "skills" &&
+    current?.enabled &&
+    !current.available
+  ) {
+    footer = (
+      <Button
+        type="button"
+        variant="secondary"
+        onClick={() => {
+          setOpen(false);
+          setTab("plugins");
+        }}
+      >
+        查看插件
+      </Button>
+    );
+  } else if (currentTab === "plugins" && current) {
+    if (current.host && current.enabled) {
+      footer = (
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={() => {
+            setOpen(false);
+            onOpenHost?.();
+          }}
+        >
+          打开设置
+        </Button>
+      );
+    } else if (!current.bundled) {
+      footer = (
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={busy || current.enabled}
+          title={current.enabled ? t.extensions.disableFirst : undefined}
+          onClick={() => {
+            setOpen(false);
+            setPendingRemove(current.id);
+          }}
+        >
+          移除插件
+        </Button>
+      );
+    }
+  }
+
   return (
     <div className="list-page extensions-page">
       <div className="page-title">
@@ -192,9 +259,7 @@ export function ExtensionsPage({
           }}
         >
           <PlusIcon className="button-icon" />
-          {currentTab === "skills"
-            ? t.extensions.importSkills
-            : t.extensions.importPlugins}
+          {importLabel}
         </Button>
       </div>
       <div className="list-toolbar page-list-toolbar">
@@ -307,18 +372,14 @@ export function ExtensionsPage({
       <Dialog
         open={open}
         compact
-        className="extensions-dialog"
+        className="extensions-dialog extension-entry-dialog"
         onClose={() => setOpen(false)}
-        title={
-          install
-            ? currentTab === "skills"
-              ? t.extensions.importSkills
-              : t.extensions.importPlugins
-            : (current?.name ?? "")
-        }
+        title={install ? importLabel : (current?.name ?? "")}
+        footer={footer}
       >
         {install ? (
           <form
+            id={importFormId}
             className="form-section"
             onSubmit={(event) => {
               event.preventDefault();
@@ -355,11 +416,6 @@ export function ExtensionsPage({
                 SKILL.md。导入后保存到本机技能目录，可在此启用或停用。
               </p>
             )}
-            <div>
-              <Button variant="primary" disabled={busy || !path.trim()}>
-                {currentTab === "skills" ? "导入技能" : "导入插件"}
-              </Button>
-            </div>
           </form>
         ) : (
           current && (
@@ -377,51 +433,6 @@ export function ExtensionsPage({
                   <h3>{t.extensions.toolsHeading}</h3>
                   <pre>{current.detail || t.extensions.nothing}</pre>
                 </section>
-              )}
-              {currentTab === "skills" &&
-                current.enabled &&
-                !current.available && (
-                  <div className="detail-actions">
-                    <Button
-                      variant="secondary"
-                      onClick={() => {
-                        setOpen(false);
-                        setTab("plugins");
-                      }}
-                    >
-                      查看插件
-                    </Button>
-                  </div>
-                )}
-              {currentTab === "plugins" && current.host && current.enabled && (
-                <div className="detail-actions">
-                  <Button
-                    variant="secondary"
-                    onClick={() => {
-                      setOpen(false);
-                      onOpenHost?.();
-                    }}
-                  >
-                    打开设置
-                  </Button>
-                </div>
-              )}
-              {currentTab === "plugins" && !current.bundled && (
-                <div className="detail-actions">
-                  <Button
-                    variant="secondary"
-                    disabled={busy || current.enabled}
-                    title={
-                      current.enabled ? t.extensions.disableFirst : undefined
-                    }
-                    onClick={() => {
-                      setOpen(false);
-                      setPendingRemove(current.id);
-                    }}
-                  >
-                    移除插件
-                  </Button>
-                </div>
               )}
             </>
           )

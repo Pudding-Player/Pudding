@@ -104,6 +104,16 @@ dialog::backdrop {
   max-height: none;
 }
 
+.extension-entry-dialog:has(.sd-dialog-foot) .sd-dialog-body {
+  padding-bottom: 12px;
+}
+
+.extension-entry-dialog .sd-dialog-foot {
+  padding: 6px 24px 24px;
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+
 @media (max-width: 700px), (pointer: coarse) and (max-height: 540px) {
   .sd-dialog.extensions-dialog {
     width: 100%;
@@ -116,6 +126,9 @@ dialog::backdrop {
   .extensions-dialog .sd-dialog-body {
     padding: 16px;
     gap: 14px;
+  }
+  .extension-entry-dialog .sd-dialog-foot {
+    padding: 6px 16px 16px;
   }
 }
 
