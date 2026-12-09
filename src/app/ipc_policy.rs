@@ -25,10 +25,22 @@ fn rule(method: &str) -> Option<&'static Rule> {
     rules().get(method)
 }
 
-/// 表外方法与未标 lan 的方法都拒绝在局域网执行。
+/// 局域网准入同时核对插件控制动作及其参数。
 #[cfg(feature = "desktop")]
-pub fn lan(method: &str) -> bool {
-    rule(method).is_some_and(|rule| rule.lan)
+pub fn lan(method: &str, params: &serde_json::Value) -> bool {
+    if !rule(method).is_some_and(|rule| rule.lan) {
+        return false;
+    }
+    if method != "plugins.control" {
+        return true;
+    }
+    match params["action"].as_str() {
+        Some("status" | "connect" | "disconnect") => params.get("arguments").is_none_or(|args| {
+            args.is_null() || args.as_object().is_some_and(|args| args.is_empty())
+        }),
+        Some("catalog" | "describe") => true,
+        _ => false,
+    }
 }
 
 /// 表外方法与未标 serialConfig 的方法不取配置写锁。

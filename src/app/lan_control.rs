@@ -533,7 +533,7 @@ impl WebHost {
                 json!({"ok":false,"error":{"message":"局域网请求无效"}}),
             );
         };
-        if !remote_method(&call.method) {
+        if !super::ipc_policy::lan(&call.method, &call.params) {
             return json_response(
                 403,
                 json!({"id":call.id,"ok":false,"error":{"message":"请在 Pudding 桌面端执行此操作"}}),
@@ -543,6 +543,11 @@ impl WebHost {
         if !self.accepting.load(Ordering::Acquire) {
             return empty(503);
         }
+        let plugin_connection_changed = call.method == "plugins.control"
+            && matches!(
+                call.params["action"].as_str(),
+                Some("connect" | "disconnect")
+            );
         let result = self.app.handle_lan(&call.method, call.params);
         match result {
             Ok(mut result) => {
@@ -560,6 +565,8 @@ impl WebHost {
                     && let Some(connected) = result["connected"].as_bool()
                 {
                     (self.bridge_changed)(connected);
+                } else if plugin_connection_changed && result["ok"] == true {
+                    (self.bridge_changed)(self.app.connection_status()["connected"] == true);
                 }
                 json_response(200, json!({"id":call.id,"ok":true,"result":result}))
             }
@@ -645,8 +652,4 @@ fn secrets_match(value: &str, expected: &str) -> bool {
             .zip(expected.bytes())
             .fold(0u8, |difference, (a, b)| difference | (a ^ b))
             == 0
-}
-
-fn remote_method(method: &str) -> bool {
-    super::ipc_policy::lan(method)
 }

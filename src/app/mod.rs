@@ -16,7 +16,7 @@ use crate::{
     error::{Error, Result},
     extension::plugins::{PluginManager, PluginManifest, PluginState, read_manifest},
     extension::skills::SkillRegistry,
-    extension::{FunctionTool, ToolExecution, ToolRegistry},
+    extension::{FunctionTool, ToolEffect, ToolExecution, ToolRegistry},
     model::list_remote_models,
     runtime::types::Event,
 };
@@ -385,16 +385,12 @@ impl AppController {
                 self.reload_extensions()?;
                 Ok(json!({"reloaded":true}))
             }
-            "plugins.control" => {
-                if lan {
-                    return Err(Error::Config("插件控制操作只能在桌面界面使用".into()));
-                }
-                self.plugin_control(
-                    required(&params, "id")?,
-                    required(&params, "action")?,
-                    params.get("arguments"),
-                )
-            }
+            "plugins.control" => self.plugin_control(
+                required(&params, "id")?,
+                required(&params, "action")?,
+                params.get("arguments"),
+                lan,
+            ),
             "config.read" => Ok(json!({
                 "path": self.config_path.display().to_string(),
                 "content": std::fs::read_to_string(&self.config_path)?,
@@ -1241,9 +1237,13 @@ impl AppController {
         }))
     }
 
-    /// 本地共用的插件控制调用：只在锁内取已启用插件的工具表副本，调用在锁外进行，
-    /// 原样返回工具信封。
-    fn plugin_control(&self, id: &str, action: &str, arguments: Option<&Value>) -> Result<Value> {
+    fn plugin_control(
+        &self,
+        id: &str,
+        action: &str,
+        arguments: Option<&Value>,
+        lan: bool,
+    ) -> Result<Value> {
         // 只在锁内找到工具表副本，插件调用在锁外进行。
         let control = {
             let extensions = self.extensions.read().unwrap();
@@ -1256,6 +1256,14 @@ impl AppController {
             Some(_) => return Err(Error::Config("arguments 必须是对象".into())),
         };
         let (registry, name) = control;
+        if lan
+            && matches!(action, "status" | "catalog" | "describe")
+            && !registry
+                .tool(&name)
+                .is_some_and(|tool| tool.definition().execution.effect == ToolEffect::ReadOnly)
+        {
+            return Err(Error::Config("插件未将此操作声明为只读。".into()));
+        }
         Ok(registry.call(&name, &arguments))
     }
 
@@ -1266,7 +1274,7 @@ impl AppController {
         action: &str,
         arguments: Option<&Value>,
     ) -> Result<Value> {
-        let result = self.plugin_control(id, action, arguments)?;
+        let result = self.plugin_control(id, action, arguments, false)?;
         if result.get("ok").and_then(Value::as_bool) != Some(true) {
             return Err(Error::Tool(
                 result
