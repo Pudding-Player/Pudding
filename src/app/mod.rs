@@ -381,6 +381,14 @@ impl AppController {
                 self.reload_extensions()?;
                 Ok(json!({"removed":true,"recoverable":true}))
             }
+            "plugin.checkVersions" => {
+                let sources = crate::extension::plugin_updates::sources(
+                    self.extensions.read().unwrap().plugins.list(),
+                );
+                let versions = crate::runtime::executor()
+                    .block_on(crate::extension::plugin_updates::check_versions(sources))?;
+                Ok(json!({ "plugins": versions }))
+            }
             "extensions.reload" => {
                 self.reload_extensions()?;
                 Ok(json!({"reloaded":true}))
@@ -1614,6 +1622,7 @@ impl AppController {
                     "status":plugin.state,
                     "error":plugin.error.as_ref().map(|_|"插件加载失败，请检查配置"),
                     "configuredEnabled":config.plugin_enabled(&plugin.manifest.id),
+                    "hasVersionSource":plugin.manifest.version_url.is_some(),
                     // 随产品提供的插件不能移除。
                     "host":crate::extension::providers::is_host_provider(&plugin.manifest.id),
                     "bundled":crate::extension::providers::is_bundled_plugin(&plugin.manifest.id),

@@ -150,6 +150,9 @@ pub struct PluginManifest {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// Optional version metadata maintained by the plugin publisher.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_url: Option<String>,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
@@ -847,6 +850,7 @@ fn failed_manifest(directory: &Path) -> PluginManifest {
         id: id.clone(),
         name: id,
         version: "未知".into(),
+        version_url: None,
         description: String::new(),
         skills: vec![],
         entry: None,

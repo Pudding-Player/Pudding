@@ -56,9 +56,20 @@ export interface PluginInfo {
   controls?: string[];
   /** 提供软件连接；没有这项的插件不参与连接入口。 */
   softwareSupport?: boolean;
+  /** 插件提供了自己维护的版本源。 */
+  hasVersionSource?: boolean;
   /** 由宿主校验后提供的 PNG 图标（data URI）。 */
   icon?: string;
 }
+export interface PluginVersionResult {
+  id: string;
+  name: string;
+  installedVersion: string;
+  availableVersion?: string;
+  releaseUrl?: string;
+  error?: string;
+}
+
 /** 插件按标准提供方字段报告的连接状态，由它自己的 status 操作给出。 */
 export interface PluginConnectionStatus {
   connected: boolean;

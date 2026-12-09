@@ -8,7 +8,11 @@ import { useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
 import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
 import { PluginIcon, PlusIcon } from "@pudding/ui/icons";
 import { readError } from "../../session";
-import type { Bootstrap } from "../../ipc/types";
+import type {
+  Bootstrap,
+  PluginInfo,
+  PluginVersionResult,
+} from "../../ipc/types";
 import { MotionSwitch } from "@pudding/ui/controls/MotionSwitch";
 import { SlidingTabs } from "@pudding/ui/controls/SlidingTabs";
 import { providerOfTool } from "../../ipc/providers";
@@ -16,10 +20,15 @@ import { useT } from "../../i18n";
 import { skillLabel } from "../../components/chat/SkillMenu";
 import { PageListBody } from "../../components/shell/PageListBody";
 import { SoftwareSupportDialog } from "./SoftwareSupportDialog";
-import type { PluginInfo } from "../../ipc/types";
 
 /** 后台随 PluginInfo 下发、尚未写进公共类型的两项。 */
 type SoftwareInfo = PluginInfo & { softwareSupport?: boolean; icon?: string };
+
+type VersionCheck =
+  | { state: "checking" }
+  | { state: "complete"; plugins: PluginVersionResult[] }
+  | { state: "failed"; message: string };
+
 export function ExtensionsPage({
   bootstrap,
   reload,
@@ -55,6 +64,8 @@ export function ExtensionsPage({
   const message = useMessage();
   const [pendingRemove, setPendingRemove] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  const [showVersions, setShowVersions] = useState(false);
+  const [versionCheck, setVersionCheck] = useState<VersionCheck | null>(null);
   const [toggling, setToggling] = useState<Map<string, boolean>>(
     () => new Map(),
   );
@@ -73,6 +84,20 @@ export function ExtensionsPage({
       setBusy(false);
     }
   };
+  const checkVersions = async () => {
+    setShowVersions(true);
+    setVersionCheck({ state: "checking" });
+    try {
+      const { plugins } = await api.checkPluginVersions();
+      setVersionCheck({ state: "complete", plugins });
+    } catch (reason) {
+      setVersionCheck({ state: "failed", message: readError(reason) });
+    }
+  };
+  const canCheckVersions =
+    currentTab === "plugins" &&
+    bootstrap.plugins.some((plugin) => plugin.hasVersionSource);
+
   const items =
     currentTab === "skills"
       ? bootstrap.skills.map((skill) => ({
@@ -250,17 +275,28 @@ export function ExtensionsPage({
     <div className="list-page extensions-page">
       <div className="page-title">
         <h2>{t.extensions.installed}</h2>
-        <Button
-          variant="secondary"
-          onClick={() => {
-            setInstall(true);
-            message.dismiss();
-            setOpen(true);
-          }}
-        >
-          <PlusIcon className="button-icon" />
-          {importLabel}
-        </Button>
+        <div className="extension-page-actions">
+          {canCheckVersions && (
+            <Button
+              variant="secondary"
+              disabled={versionCheck?.state === "checking"}
+              onClick={() => void checkVersions()}
+            >
+              {t.extensions.checkVersions}
+            </Button>
+          )}
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setInstall(true);
+              message.dismiss();
+              setOpen(true);
+            }}
+          >
+            <PlusIcon className="button-icon" />
+            {importLabel}
+          </Button>
+        </div>
       </div>
       <div className="list-toolbar page-list-toolbar">
         <SlidingTabs
@@ -437,6 +473,54 @@ export function ExtensionsPage({
             </>
           )
         )}
+      </Dialog>
+      <Dialog
+        open={showVersions}
+        compact
+        className="extensions-dialog"
+        title={t.extensions.pluginVersions}
+        onClose={() => setShowVersions(false)}
+      >
+        <MotionSwitch viewKey={versionCheck?.state ?? "checking"} kind="panel">
+          {versionCheck?.state === "checking" ? (
+            <p role="status">{t.extensions.checkingVersions}</p>
+          ) : versionCheck?.state === "failed" ? (
+            <p role="alert">{versionCheck.message}</p>
+          ) : versionCheck?.state === "complete" &&
+            versionCheck.plugins.length ? (
+            <ul className="extension-version-list">
+              {versionCheck.plugins.map((plugin) => (
+                <li key={plugin.id} className="extension-version-row">
+                  <div className="extension-version-description">
+                    <strong>{plugin.name}</strong>
+                    <p className="muted">
+                      {t.extensions.installedVersion(plugin.installedVersion)}
+                    </p>
+                    <p className="muted">
+                      {plugin.error ??
+                        (plugin.availableVersion
+                          ? t.extensions.availableVersion(
+                              plugin.availableVersion,
+                            )
+                          : t.extensions.noUpdate)}
+                    </p>
+                  </div>
+                  {plugin.releaseUrl && (
+                    <a
+                      href={plugin.releaseUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {t.extensions.viewRelease}
+                    </a>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>{t.extensions.noVersionSource}</p>
+          )}
+        </MotionSwitch>
       </Dialog>
       <ConfirmDialog
         open={pendingRemove != null}

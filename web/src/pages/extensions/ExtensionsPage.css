@@ -136,3 +136,46 @@ dialog::backdrop {
   background: #0005;
   backdrop-filter: blur(3px);
 }
+
+.extension-page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.extension-version-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.extension-version-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 0;
+}
+
+.extension-version-row + .extension-version-row {
+  border-top: 1px solid var(--border);
+}
+
+.extension-version-description {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.extension-version-description > strong {
+  font-size: 16px;
+}
+
+.extension-version-row > a {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-size: 15px;
+  text-underline-offset: 3px;
+}

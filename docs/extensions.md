@@ -150,6 +150,20 @@ BGI 的领域说明位于 BGI 桥仓的 `plugins/bgi/skills` 下，属于插件�
 - 关闭默认启用的产品插件要把 ID 写进 `plugins.disabled`：仅列进 `plugins.enabled` 不会重新打开已被显式停用的插件。这类插件无法移除，界面上没有对应入口。
 - `bgi` 的工具和领域说明都由插件清单装载；MCP 服务由包内的 stdio 提供者 `pudding-bgi-provider.exe` 提供。
 
+## 插件版本检测
+
+在清单中添加 `versionUrl`，指向插件维护者发布的版本 JSON。Pudding 在「工具与扩展 → 插件 → 检查更新」读取该地址，校验插件 ID，并按 SemVer 比较已安装版本。
+
+```json
+{
+  "id": "my-plugin",
+  "version": "1.1.0",
+  "releaseUrl": "https://example.com/my-plugin/releases/1.1.0"
+}
+```
+
+插件维护者更新版本号、发布页和安装说明。发布页可以提供独立更新器、新的插件目录或服务升级方式。
+
 ## 执行策略
 
 未提供 `execution` 的工具按可能写入处理：串行执行、需要授权、取消结果保守判为未知。只有明确声明 `readOnly` 与 `concurrencySafe` 的工具进入最多四路、按完成情况补位的只读调度。

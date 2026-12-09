@@ -4,6 +4,7 @@ pub mod mcp;
 pub mod mcp_server;
 pub(crate) mod native;
 pub(crate) mod plugin_entry;
+pub(crate) mod plugin_updates;
 pub mod plugins;
 pub mod providers;
 pub mod skills;

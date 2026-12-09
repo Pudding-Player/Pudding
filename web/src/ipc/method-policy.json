@@ -60,6 +60,7 @@
   "plugin.install": { "lan": true, "serialConfig": true },
   "plugin.remove": { "lan": true, "serialConfig": true },
   "plugin.setEnabled": { "lan": true, "serialConfig": true },
+  "plugin.checkVersions": { "lan": true, "timeoutMs": 120000 },
   "skill.install": { "lan": true, "serialConfig": true },
   "skill.setEnabled": { "lan": true, "serialConfig": true },
   "extensions.reload": { "lan": true, "serialConfig": true },
