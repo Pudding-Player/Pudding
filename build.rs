@@ -7,8 +7,6 @@ fn main() {
         "src",
         "web",
         "plugins",
-        "bridges/bgi/plugins/bgi/resources/feature-index.json",
-        "bridges/bgi/bgi-bridge/bridge.config.example.json",
         "scripts/bridges.lock.json",
     ] {
         println!("cargo:rerun-if-changed={path}");
@@ -86,7 +84,6 @@ fn build_setup() {
     println!("cargo:rerun-if-changed=src/setup/ui.slint");
     println!("cargo:rerun-if-changed=src/setup/brand-avatar.png");
     println!("cargo:rerun-if-changed=assets/pudding-setup.rc");
-    println!("cargo:rerun-if-changed=assets/pudding-setup.ico");
     slint_build::compile(root.join("src/setup/ui.slint")).expect("compiling native installer UI");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rustc-link-arg-bin=pudding-setup=/MANIFEST:EMBED");

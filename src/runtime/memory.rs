@@ -1903,7 +1903,7 @@ mod tests {
         assert!(s.stage_memory_revision(&run, &args).is_err());
         args["evidenceCallIds"] = json!(["other-run"]);
         assert!(s.stage_memory_revision(&run, &args).is_err());
-        s.update_memory_enabled(false).unwrap();
+        s.update_memory_enabled(false, || Ok(())).unwrap();
         assert!(s.stage_memory_revision(&run, &args).is_err());
         assert!(s.recall_memories("配置").unwrap().is_empty());
         assert!(
@@ -1916,7 +1916,7 @@ mod tests {
         assert_eq!(s.memory.list(10).unwrap().len(), 1);
         s.enqueue_experience_learning(&run).unwrap();
         assert!(s.memory.pending().unwrap().is_none());
-        s.update_memory_enabled(true).unwrap();
+        s.update_memory_enabled(true, || Ok(())).unwrap();
         assert_eq!(s.recall_memories("配置").unwrap().len(), 1);
     }
 

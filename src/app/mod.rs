@@ -1,3 +1,4 @@
+mod ipc_policy;
 #[cfg(feature = "desktop")]
 pub mod lan_control;
 
@@ -11,10 +12,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
-    bridge::BgiClient,
     config::{AppConfig, ModelAuth, ModelConfig, ModelOptions, ModelProtocol},
     error::{Error, Result},
-    extension::plugins::{PluginManager, PluginManifest, read_manifest},
+    extension::plugins::{PluginManager, PluginManifest, PluginState, read_manifest},
     extension::skills::SkillRegistry,
     extension::{FunctionTool, ToolExecution, ToolRegistry},
     model::list_remote_models,
@@ -48,8 +48,8 @@ pub struct AppController {
     pub distribution: Arc<crate::distribution::Distribution>,
     software_support: Arc<crate::software_support::Support>,
     active_connections: HashMap<String, PathBuf>,
-    #[cfg(windows)]
-    launched_bgi: Mutex<Option<crate::bridge::host_close::LaunchedHost>>,
+    /// 本轮由应用发起连接、提供方确认已拉起的软件；退出时按偏好请求关闭。
+    launched: Mutex<Vec<String>>,
     _process_lock: std::fs::File,
     config_edit: Mutex<()>,
     config_path: PathBuf,
@@ -70,13 +70,23 @@ impl AppController {
         } else {
             self.supervisor.shutdown();
         }
-        #[cfg(windows)]
-        if self
-            .software_preferences("bgi")
-            .is_ok_and(|prefs| prefs.close_launched)
-            && let Some(host) = self.launched_bgi.lock().unwrap().take()
-        {
-            host.request_close();
+        // 只关闭本轮由应用拉起的软件，且只请声明了断开操作的提供方处理；
+        // 提供方没有对应控制或用户不要求关闭时保持原状。
+        let launched = std::mem::take(&mut *self.launched.lock().unwrap());
+        for app in launched {
+            let prefs = match self.software_preferences(&app) {
+                Ok(prefs) => prefs,
+                Err(error) => {
+                    log::warn!("读取 {app} 的连接偏好失败：{error}");
+                    continue;
+                }
+            };
+            if !prefs.close_launched || !self.provider_declares(&app, "disconnect") {
+                continue;
+            }
+            if let Err(error) = self.plugin_control_value(&app, "disconnect", None) {
+                log::warn!("关闭本轮拉起的 {app} 失败：{error}");
+            }
         }
     }
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
@@ -106,40 +116,32 @@ impl AppController {
         let config_dir = config_directory(&config_path);
         let distribution = Arc::new(crate::distribution::Distribution::load(&config_dir)?);
         let software_support = Arc::new(crate::software_support::Support::new(&config_dir));
-        let active_connections: HashMap<String, PathBuf> = crate::software_support::APPS
+        let active_connections: HashMap<String, PathBuf> = software_support
+            .installed_connections()
             .into_iter()
-            .filter_map(|app| {
-                let path = software_support.connection_path(app)?;
+            .filter_map(|(app, path)| {
                 let manifest = |base: &Path| read_manifest::<PluginManifest>(base).ok().flatten();
                 let offered = semver::Version::parse(&manifest(&path)?.version).ok()?;
                 let bundled = config
                     .plugins
                     .directories
                     .iter()
-                    .find_map(|root| manifest(&root.join(app)))?;
-                (offered > semver::Version::parse(&bundled.version).ok()?)
-                    .then_some((app.to_owned(), path))
+                    .find_map(|root| manifest(&root.join(&app)))?;
+                (offered > semver::Version::parse(&bundled.version).ok()?).then_some((app, path))
             })
             .collect();
-        if !bound_only && let Some(path) = active_connections.get("bgi") {
-            crate::bridge::control::select_bundle(path.join("bridge"));
-        }
         skills.load(&skill_directories(&config, &config_dir))?;
         for text in crate::extension::skills::EMBEDDED_SKILLS {
             skills.load_embedded(text)?;
         }
         let mut tools = ToolRegistry::default();
         let mut plugins = PluginManager::default();
+        plugins.set_data_root(crate::data_directory::path(&config_dir).join("plugins"));
         for (app, path) in &active_connections {
             plugins.override_connection(app, path.clone());
         }
         let scheduler = crate::scheduler::Scheduler::open(&config_path, &config)?;
         plugins.provide_mcp("windows-scheduler", scheduler.server()?);
-        let bridge = Arc::new(BgiClient::new(config.bridge.clone()));
-        plugins.provide_mcp(
-            "bgi",
-            crate::bridge::mcp::server(bridge.clone(), config.bridge.enabled)?,
-        );
         plugins.load(
             &config.plugins.directories,
             &config.plugins.enabled,
@@ -147,17 +149,28 @@ impl AppController {
             &mut tools,
             &mut skills,
         )?;
+        scheduler.sync_default_actions(
+            plugins
+                .list()
+                .iter()
+                .filter(|plugin| plugin.state == PluginState::Enabled)
+                .map(|plugin| {
+                    (
+                        plugin.manifest.id.as_str(),
+                        &plugin.manifest.schedule_defaults,
+                    )
+                }),
+        );
         let skills = Arc::new(skills);
         let plugins = Arc::new(plugins);
         register_builtin_tools(
             &mut tools,
             plugins.clone(),
+            plugins.clone(),
             Arc::new(crate::runtime::workspace::Workspace::from_config(
                 &config_path,
-                (config.host_plugin_enabled() && config.bridge.enabled).then(|| bridge.clone()),
             )),
             software_support.clone(),
-            bridge.clone(),
         )?;
         let tools = Arc::new(tools);
         let operation_store = Arc::new(
@@ -193,8 +206,7 @@ impl AppController {
             distribution,
             software_support,
             active_connections,
-            #[cfg(windows)]
-            launched_bgi: Mutex::new(None),
+            launched: Mutex::new(Vec::new()),
             config_path,
             config: Mutex::new(config),
             extensions: RwLock::new(Extensions {
@@ -224,42 +236,7 @@ impl AppController {
     }
 
     fn handle_request(self: &Arc<Self>, method: &str, params: Value, lan: bool) -> Result<Value> {
-        let _edit = if matches!(
-            method,
-            "model.use"
-                | "bridge.setEnabled"
-                | "bridge.setLaunchSilently"
-                | "bridge.setLaunchBehavior"
-                | "bridge.restore"
-                | "model.save"
-                | "onboarding.completeAiSetup"
-                | "onboarding.completeUsageGuide"
-                | "model.delete"
-                | "skill.setEnabled"
-                | "skill.install"
-                | "plugin.setEnabled"
-                | "plugin.install"
-                | "plugin.remove"
-                | "extensions.reload"
-                | "strategy.extract"
-                | "strategy.run"
-                | "workflow.run"
-                | "shortcut.save"
-                | "shortcut.accept"
-                | "conversation.delete"
-                | "task.submit"
-                | "run.submit"
-                | "run.input"
-                | "run.question.answer"
-                | "workflow.extract"
-                | "permission.set"
-                | "memory.setEnabled"
-                | "config.write"
-        ) {
-            Some(self.config_edit.lock().unwrap())
-        } else {
-            None
-        };
+        let _edit = ipc_policy::serial_config(method).then(|| self.config_edit.lock().unwrap());
         match method {
             "softwareSupport.status"
             | "softwareSupport.refresh"
@@ -279,16 +256,9 @@ impl AppController {
                 let enabled = params["enabled"]
                     .as_bool()
                     .ok_or_else(|| Error::Config("enabled 必须是布尔值".into()))?;
-                let previous = self.supervisor.memory_enabled();
-                AppConfig::set_memory_enabled(&self.config_path, enabled)?;
-                if let Err(error) = self.supervisor.update_memory_enabled(enabled) {
-                    if let Err(rollback) =
-                        AppConfig::set_memory_enabled(&self.config_path, previous)
-                    {
-                        log::error!("记忆开关回写失败：{rollback}");
-                    }
-                    return Err(error);
-                }
+                self.supervisor.update_memory_enabled(enabled, || {
+                    AppConfig::set_memory_enabled(&self.config_path, enabled)
+                })?;
                 self.config.lock().unwrap().runtime.memory_enabled = enabled;
                 Ok(json!({"enabled":enabled}))
             }
@@ -414,6 +384,16 @@ impl AppController {
             "extensions.reload" => {
                 self.reload_extensions()?;
                 Ok(json!({"reloaded":true}))
+            }
+            "plugins.control" => {
+                if lan {
+                    return Err(Error::Config("插件控制操作只能在桌面界面使用".into()));
+                }
+                self.plugin_control(
+                    required(&params, "id")?,
+                    required(&params, "action")?,
+                    params.get("arguments"),
+                )
             }
             "config.read" => Ok(json!({
                 "path": self.config_path.display().to_string(),
@@ -989,7 +969,10 @@ impl AppController {
                     let model = &params["model"];
                     let config = self.config.lock().unwrap();
                     if model["apiKey"].as_str().is_none_or(str::is_empty)
-                        && let Some(saved) = config.models.iter().find(|saved| Some(saved.id.as_str()) == model["id"].as_str())
+                        && let Some(saved) = config
+                            .models
+                            .iter()
+                            .find(|saved| Some(saved.id.as_str()) == model["id"].as_str())
                     {
                         check_lan_key_destination(saved, model)?;
                     }
@@ -1031,55 +1014,8 @@ impl AppController {
                 self.reload_extensions()?;
                 Ok(json!({"restartRequired":false}))
             }
-            "bridge.state" => BgiClient::new(self.config.lock().unwrap().bridge.clone()).state(),
-            "bridge.status" => Ok(self.bridge_status()),
-            "bridge.recoveryList" => crate::bridge::control::recovery("list", &[]),
-            "bridge.recoveryStatus" => {
-                crate::bridge::control::recovery("status", &[&params["targets"].to_string()])
-            }
-            "bridge.recoveryPreview" => {
-                let config = self.config.lock().unwrap().bridge.clone();
-                crate::bridge::recovery::preview(&config, &params)
-            }
-            "bridge.restore" => {
-                let config = self.config.lock().unwrap().bridge.clone();
-                crate::bridge::recovery::restore(&config, &params)
-            }
-            "bridge.catalog" | "bridge.describe" => {
-                let mut config = self.config.lock().unwrap().bridge.clone();
-                config.enabled = true;
-                let client = BgiClient::new(config);
-                if method == "bridge.describe" {
-                    client.describe(required(&params, "methodId")?)
-                } else {
-                    client.catalog_page(
-                        params["query"].as_str().unwrap_or(""),
-                        params["group"].as_str(),
-                        params["offset"].as_u64().unwrap_or(0),
-                    )
-                }
-            }
-            "bridge.setEnabled" => {
-                let enabled = params["enabled"]
-                    .as_bool()
-                    .ok_or_else(|| Error::Config("enabled 必须是布尔值".into()))?;
-                self.set_bridge_enabled(enabled)
-            }
-            "bridge.setLaunchSilently" => {
-                let silently = params["silently"]
-                    .as_bool()
-                    .ok_or_else(|| Error::Config("silently 必须是布尔值".into()))?;
-                self.set_bridge_launch_silently(silently)
-            }
-            "bridge.setLaunchBehavior" => {
-                let auto_start = params["autoStart"]
-                    .as_bool()
-                    .ok_or_else(|| Error::Config("autoStart 必须是布尔值".into()))?;
-                let silently = params["launchSilently"]
-                    .as_bool()
-                    .ok_or_else(|| Error::Config("launchSilently 必须是布尔值".into()))?;
-                self.set_bridge_launch_behavior(auto_start, silently)
-            }
+            // 界面仍在读的兼容入口：由已启用提供方的 status 汇总，不含任何软件细节。
+            "bridge.state" | "bridge.status" => Ok(self.connection_status()),
             _ if method.starts_with("scheduler.") => {
                 crate::scheduler::handle(&self.scheduler, method, &params)
             }
@@ -1305,39 +1241,60 @@ impl AppController {
         }))
     }
 
-    fn set_bridge_enabled(&self, enabled: bool) -> Result<Value> {
-        if enabled {
-            self.connect_bridge_inner()?;
-            Ok(json!({"enabled":true}))
-        } else {
-            let mut config = self.config.lock().unwrap().bridge.clone();
-            config.enabled = false;
-            AppConfig::set_bridge(&self.config_path, &config)?;
-            self.reload_runtime()?;
-            self.reload_extensions()?;
-            let warning = crate::bridge::control::disable(&config);
-            log::info!(
-                "BetterGI 连接已关闭：{}",
-                warning.as_deref().unwrap_or("已断开")
-            );
-            Ok(json!({"enabled":false,"warning":warning}))
+    /// 本地共用的插件控制调用：只在锁内取已启用插件的工具表副本，调用在锁外进行，
+    /// 原样返回工具信封。
+    fn plugin_control(&self, id: &str, action: &str, arguments: Option<&Value>) -> Result<Value> {
+        // 只在锁内找到工具表副本，插件调用在锁外进行。
+        let control = {
+            let extensions = self.extensions.read().unwrap();
+            extensions.plugins.control(id, action)
         }
+        .ok_or_else(|| Error::Config("插件未启用或没有这个控制操作".into()))?;
+        let arguments = match arguments {
+            None | Some(Value::Null) => json!({}),
+            Some(value) if value.is_object() => value.clone(),
+            Some(_) => return Err(Error::Config("arguments 必须是对象".into())),
+        };
+        let (registry, name) = control;
+        Ok(registry.call(&name, &arguments))
+    }
+
+    /// 在共用控制调用的基础上校验信封，返回工具信封中提供方的真实 `value`。
+    fn plugin_control_value(
+        &self,
+        id: &str,
+        action: &str,
+        arguments: Option<&Value>,
+    ) -> Result<Value> {
+        let result = self.plugin_control(id, action, arguments)?;
+        if result.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(Error::Tool(
+                result
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .filter(|message| !message.is_empty())
+                    .unwrap_or("插件控制操作失败。")
+                    .to_string(),
+            ));
+        }
+        Ok(result.get("value").cloned().unwrap_or(Value::Null))
     }
 
     fn software_support_request(&self, method: &str, params: &Value) -> Result<Value> {
         let app = required(params, "app")?;
         crate::software_support::Support::validate_app(app)?;
-        let config = self.config.lock().unwrap().clone();
-        let plugin = self
-            .extensions
-            .read()
-            .unwrap()
-            .plugins
-            .list()
-            .iter()
-            .find(|item| item.manifest.id == app)
-            .map(|item| item.manifest.version.clone())
-            .ok_or_else(|| Error::Tool("该软件的连接组件尚未安装。".into()))?;
+        // 只有清单声明了 status 与 connect 的插件才进入软件支持；这里不看启用状态，
+        // 停用的插件仍可查看资料、保存偏好，执行类操作在下面另行要求控制操作可用。
+        let plugin = {
+            let extensions = self.extensions.read().unwrap();
+            extensions
+                .plugins
+                .list()
+                .iter()
+                .find(|item| item.manifest.id == app && item.manifest.supports_connection())
+                .map(|item| item.manifest.version.clone())
+        }
+        .ok_or_else(|| Error::Tool("该软件的连接组件尚未安装。".into()))?;
         match method {
             "softwareSupport.refresh" => self.software_support.refresh()?,
             "softwareSupport.download" => {
@@ -1346,20 +1303,23 @@ impl AppController {
             }
             "softwareSupport.cancel" => self.software_support.cancel(required(params, "id")?),
             "softwareSupport.connect" => {
-                if !config.plugin_enabled(app) {
-                    return Err(Error::Tool("请先启用该插件。".into()));
-                }
-                self.connect_bridge()?;
-                return Ok(json!({"connected":true}));
+                // 连接完全由该软件的提供方插件执行；只在用户已保存通用偏好时
+                // 转交其中的启动意愿，未保存时不传任何参数。
+                let saved = self.software_preferences(app).ok();
+                let arguments = match &saved {
+                    Some(prefs) => json!({"startIfNotRunning":prefs.launch}),
+                    None => json!({}),
+                };
+                let result = self.plugin_control_value(app, "connect", Some(&arguments))?;
+                self.remember_launched(app, saved.as_ref().map(|prefs| prefs.launch), &result);
+                return Ok(result);
             }
             "softwareSupport.savePreferences" => {
-                let _guard = self.config_edit.lock().unwrap();
                 let prefs: crate::software_support::Preferences =
                     serde_json::from_value(params["preferences"].clone())?;
                 let prefs_path = self.software_preferences_path(app);
                 std::fs::create_dir_all(prefs_path.parent().unwrap())?;
                 crate::config::atomic_write(&prefs_path, &serde_json::to_value(&prefs)?)?;
-                self.set_bridge_launch_behavior(prefs.launch, config.bridge.launch_silently)?;
                 return Ok(json!({"saved":true}));
             }
             _ => {}
@@ -1370,34 +1330,26 @@ impl AppController {
         ) {
             return Ok(json!({"accepted":true}));
         }
-        let config = self.config.lock().unwrap().clone();
-        let host = if config.bridge.enabled && config.plugin_enabled(app) {
-            BgiClient::new(config.bridge.clone())
-                .info()
-                .ok()
-                .filter(|info| crate::bridge::origin::require_info(info).is_ok())
-                .unwrap_or(Value::Null)
-        } else {
-            Value::Null
+        // 连接状态只来自提供方插件的 status；失败或未启用都按未连接处理，不推断产品可用。
+        let status = self
+            .plugin_control_value(app, "status", None)
+            .ok()
+            .filter(|value| value.get("connected").and_then(Value::as_bool) == Some(true));
+        let text = |key: &str| {
+            status
+                .as_ref()
+                .and_then(|value| value.get(key))
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
         };
+        let host = text("buildIdentity");
         if method == "softwareSupport.installConnection" {
-            self.software_support.install_connection(
-                app,
-                &plugin,
-                host["hostBuildIdentity"].as_str(),
-            )?;
-        }
-        let mut state =
             self.software_support
-                .view(app, &plugin, host["hostBuildIdentity"].as_str())?;
-        state["connected"] = json!(!host.is_null() && host["enabled"] != false);
-        state["hostVersion"] = host
-            .get("hostVersion")
-            .or_else(|| host.pointer("/host/hostVersion"))
-            .or_else(|| host.pointer("/catalog/projectVersion"))
-            .and_then(Value::as_str)
-            .filter(|version| !version.is_empty() && *version != "unknown")
-            .map_or(Value::Null, |version| json!(version));
+                .install_connection(app, &plugin, host)?;
+        }
+        let mut state = self.software_support.view(app, &plugin, host)?;
+        state["connected"] = json!(status.is_some());
+        state["hostVersion"] = text("version").map_or(Value::Null, |version| json!(version));
         state["preferences"] = serde_json::to_value(self.software_preferences(app)?)?;
         Ok(state)
     }
@@ -1412,11 +1364,11 @@ impl AppController {
         match std::fs::read(self.software_preferences_path(app)) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let conf = self.config.lock().unwrap();
+                // 没有偏好文件就是尚未选择：全部保持关闭，不从别处推断。
                 Ok(crate::software_support::Preferences {
-                    auto_connect: conf.bridge.enabled || conf.bridge.auto_start,
-                    launch: conf.bridge.auto_start,
-                    reconnect: conf.bridge.enabled,
+                    auto_connect: false,
+                    launch: false,
+                    reconnect: false,
                     close_launched: false,
                 })
             }
@@ -1424,169 +1376,140 @@ impl AppController {
         }
     }
 
-    pub fn bgi_auto_connect(&self) -> bool {
-        self.software_preferences("bgi")
-            .is_ok_and(|prefs| prefs.auto_connect)
+    /// 已启用且同时声明了 status 与 connect 控制的提供方；由运行时插件表决定。
+    fn connection_providers(&self) -> Vec<String> {
+        self.extensions
+            .read()
+            .unwrap()
+            .plugins
+            .list()
+            .iter()
+            .filter(|plugin| {
+                plugin.state == PluginState::Enabled
+                    && plugin.manifest.controls.contains_key("status")
+                    && plugin.manifest.controls.contains_key("connect")
+            })
+            .map(|plugin| plugin.manifest.id.clone())
+            .collect()
     }
 
-    pub fn bgi_auto_reconnect(&self) -> bool {
-        self.software_preferences("bgi")
-            .is_ok_and(|prefs| prefs.reconnect)
+    /// 已启用的提供方当前是否声明了某个控制操作。
+    fn provider_declares(&self, id: &str, action: &str) -> bool {
+        self.extensions
+            .read()
+            .unwrap()
+            .plugins
+            .list()
+            .iter()
+            .any(|plugin| {
+                plugin.manifest.id == id
+                    && plugin.state == PluginState::Enabled
+                    && plugin.manifest.controls.contains_key(action)
+            })
     }
 
-    /// Connect to BetterGI, honoring the opt-in launch preference.
-    pub fn connect_bridge(&self) -> Result<()> {
-        let _edit = self.config_edit.lock().unwrap();
-        self.connect_bridge_inner()
+    /// 提供方的连接状态；提供方报告失败时按未连接处理并保留它给出的原因。
+    fn provider_status(&self, id: &str) -> Value {
+        self.plugin_control_value(id, "status", None)
+            .unwrap_or_else(|error| {
+                json!({
+                    "connected":false,
+                    "reason":error.user_message(),
+                })
+            })
     }
 
-    fn connect_bridge_inner(&self) -> Result<()> {
-        let mut config = self.config.lock().unwrap().bridge.clone();
-        log::info!("正在连接 BetterGI（{}）", config.base_url);
-        crate::bridge::control::prepare_with_launch(&mut config, |pid| {
-            #[cfg(windows)]
-            {
-                *self.launched_bgi.lock().unwrap() =
-                    crate::bridge::host_close::LaunchedHost::capture(pid);
-            }
-            #[cfg(not(windows))]
-            let _ = pid;
-        })
-        .inspect_err(|error| log::warn!("准备桥失败：{error}"))?;
-        AppConfig::set_bridge(&self.config_path, &config)?;
-        self.reload_runtime()?;
-        crate::bridge::control::enable(&config)
-            .inspect_err(|error| log::warn!("注入或启用桥失败：{error}"))?;
-        config.enabled = true;
-        config.instance_id = None;
-        let remembered = BgiClient::new(config.clone())
-            .host()
-            .ok()
-            .and_then(|host| host["installPath"].as_str().map(str::to_owned));
-        if let Some(install) = remembered {
-            let install = std::path::PathBuf::from(install);
-            if config.host_install_path.as_deref() != Some(install.as_path()) {
-                log::info!("记住 BetterGI 安装位置：{}", install.display());
-                config.host_install_path = Some(install);
-            }
-        }
-        AppConfig::set_bridge(&self.config_path, &config)?;
-        self.reload_runtime()?;
-        self.reload_extensions()?;
-        log::info!("BetterGI 已连接（{}）", config.base_url);
-        if self.bridge_stale() {
-            log::info!("检测到旧版桥驻留，开始自动接管");
-            if crate::bridge::control::disable(&config).is_some() {
-                return Err(Error::Tool(
-                    "旧版 BetterGI 连接未能停用，请稍后重试。".into(),
-                ));
-            }
-            let mut replacement = config.clone();
-            let takeover = (|| {
-                crate::bridge::control::prepare(&mut replacement)?;
-                crate::bridge::control::enable(&replacement)?;
-                replacement.enabled = true;
-                replacement.instance_id = None;
-                AppConfig::set_bridge(&self.config_path, &replacement)?;
-                self.reload_runtime()?;
-                self.reload_extensions()?;
-                Ok::<(), Error>(())
-            })();
-            if let Err(error) = takeover {
-                log::warn!("新版桥接管失败：{error}");
-                if replacement.base_url != config.base_url {
-                    let _ = crate::bridge::control::disable(&replacement);
+    /// 兼容入口：汇总已启用提供方的 status，生成界面仍在读的通用连接状态。
+    fn connection_status(&self) -> Value {
+        let mut status = json!({"enabled":false,"connected":false,"baseUrl":"","error":null});
+        for id in self.connection_providers() {
+            status["enabled"] = json!(true);
+            let provider = self.provider_status(&id);
+            let text = |key: &str| {
+                provider
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned)
+            };
+            if provider.get("connected").and_then(Value::as_bool) == Some(true) {
+                // 任一提供方连上即为已连接：地址取第一个连上的，并清掉此前
+                // 记下的未连接原因；之后的提供方失败不改写这个结果。
+                if status["connected"] != true {
+                    status["connected"] = json!(true);
+                    status["baseUrl"] = json!(text("endpoint").unwrap_or_default());
                 }
-                AppConfig::set_bridge(&self.config_path, &config)?;
-                self.reload_runtime()?;
-                self.reload_extensions()?;
-                crate::bridge::control::enable(&config).map_err(|restore| {
-                    log::warn!("BetterGI 连接更新与恢复失败：{error}；{restore}");
-                    Error::Tool("BetterGI 连接更新失败，请重启 BetterGI 后重新连接。".into())
-                })?;
-                return Err(error);
+                status["error"] = Value::Null;
+            } else if status["connected"] != true && status["error"].is_null() {
+                status["error"] =
+                    json!(text("reason").unwrap_or_else(|| "软件尚未连接。".to_owned()));
             }
-            log::info!("新版桥已接管（{}）", replacement.base_url);
         }
-        Ok(())
+        status
     }
 
-    fn set_bridge_launch_silently(&self, silently: bool) -> Result<Value> {
-        let mut current = self.config.lock().expect("config mutex poisoned");
-        let mut bridge = current.bridge.clone();
-        bridge.launch_silently = silently;
-        AppConfig::set_bridge(&self.config_path, &bridge)?;
-        current.bridge = bridge;
-        Ok(json!({"launchSilently":silently}))
-    }
-
-    fn set_bridge_launch_behavior(&self, auto_start: bool, silently: bool) -> Result<Value> {
-        let mut current = self.config.lock().expect("config mutex poisoned");
-        let mut bridge = current.bridge.clone();
-        bridge.auto_start = auto_start;
-        bridge.launch_silently = silently;
-        AppConfig::set_bridge(&self.config_path, &bridge)?;
-        current.bridge = bridge;
-        Ok(json!({"autoStart":auto_start,"launchSilently":silently}))
-    }
-
-    /// 桥开关当前是否打开。给桌面壳的监视循环用。
-    pub fn bridge_enabled(&self) -> bool {
-        self.config.lock().unwrap().bridge.enabled
-    }
-
-    /// 桥是否已连上（短超时探测）。给桌面壳的监视循环用。
-    pub fn bridge_connected(&self) -> bool {
-        let mut config = self.config.lock().unwrap().bridge.clone();
-        config.timeout_ms = config.timeout_ms.min(2000);
-        BgiClient::new(config)
-            .info()
-            .is_ok_and(|info| info["enabled"] != false)
-    }
-
-    /// 给界面同步连接状态的被动探测；不连接、注入或刷新全部会话数据。
-    fn bridge_status(&self) -> Value {
-        let config = self.config.lock().unwrap().bridge.clone();
-        Self::bridge_status_for(config)
-    }
-
-    fn bridge_status_for(mut config: crate::config::BridgeConfig) -> Value {
-        config.timeout_ms = config.timeout_ms.min(2000);
-        if !config.enabled {
-            return json!({"enabled":false,"connected":false,"baseUrl":config.base_url,"autoStart":config.auto_start,"launchSilently":config.launch_silently});
-        }
-        match crate::bridge::control::info(&config) {
-            Ok(info) => {
-                let stale = info["bridgeCode"]
-                    .as_str()
-                    .zip(crate::bridge::control::installed_bridge_code())
-                    .is_some_and(|(live, installed)| live != installed);
-                json!({"enabled":true,"connected":info["enabled"] != false,"baseUrl":config.base_url,"autoStart":config.auto_start,"launchSilently":config.launch_silently,"stale":stale})
-            }
-            Err(error) => {
-                let message = match &error {
-                    Error::Tool(message) if message == crate::bridge::origin::REJECTED_MESSAGE => {
-                        message.clone()
-                    }
-                    _ => error.to_string(),
-                };
-                json!({"enabled":true,"connected":false,"baseUrl":config.base_url,"autoStart":config.auto_start,"launchSilently":config.launch_silently,"error":message})
+    /// 记住本轮由应用拉起的软件：只有本次带了启动意愿、且提供方明确回执
+    /// 已拉起时才登记，不凭请求推断。
+    fn remember_launched(&self, id: &str, requested_launch: Option<bool>, result: &Value) {
+        if requested_launch == Some(true)
+            && result.get("launched").and_then(Value::as_bool) == Some(true)
+        {
+            let mut launched = self.launched.lock().unwrap();
+            if !launched.iter().any(|item| item == id) {
+                launched.push(id.to_owned());
             }
         }
     }
 
-    /// 已连接的桥是否落后于安装目录。旧桥没有 bridgeCode 字段时视为一致，避免误报。
-    pub fn bridge_stale(&self) -> bool {
-        let mut config = self.config.lock().unwrap().bridge.clone();
-        config.timeout_ms = config.timeout_ms.min(2000);
-        let Some(live) = BgiClient::new(config)
-            .info()
+    /// 请求一个提供方连接。`start_if_not_running` 为假时绝不拉起软件，
+    /// 只由提供方按现场情况接入；返回提供方的真实结果。
+    pub fn connect_provider(&self, id: &str, start_if_not_running: bool) -> Result<Value> {
+        let requested = self
+            .software_preferences(id)
             .ok()
-            .and_then(|info| info["bridgeCode"].as_str().map(str::to_owned))
-        else {
-            return false;
-        };
-        crate::bridge::control::installed_bridge_code().is_some_and(|installed| installed != live)
+            .map(|prefs| prefs.launch && start_if_not_running);
+        let arguments = json!({"startIfNotRunning":requested == Some(true)});
+        let result = self.plugin_control_value(id, "connect", Some(&arguments))?;
+        self.remember_launched(id, requested, &result);
+        Ok(result)
+    }
+
+    /// 启动时的自动连接：对已保存自动连接偏好的提供方逐个发起，是否拉起
+    /// 软件由同一份偏好里的启动意愿决定。返回每个提供方的结果供调用方记录。
+    pub fn auto_connect(&self) -> Vec<(String, Result<Value>)> {
+        self.connection_providers()
+            .into_iter()
+            .filter(|id| {
+                self.software_preferences(id)
+                    .is_ok_and(|prefs| prefs.auto_connect)
+            })
+            .map(|id| {
+                let result = self.connect_provider(&id, true);
+                (id, result)
+            })
+            .collect()
+    }
+
+    /// 自动重连：只对已保存重连偏好、且提供方报告未连接的软件再次请求接入，
+    /// 绝不主动拉起。
+    pub fn auto_reconnect(&self) -> Vec<(String, Result<Value>)> {
+        self.connection_providers()
+            .into_iter()
+            .filter(|id| {
+                self.software_preferences(id)
+                    .is_ok_and(|prefs| prefs.reconnect)
+            })
+            .filter(|id| {
+                self.provider_status(id)
+                    .get("connected")
+                    .and_then(Value::as_bool)
+                    != Some(true)
+            })
+            .map(|id| {
+                let result = self.connect_provider(&id, false);
+                (id, result)
+            })
+            .collect()
     }
 
     /// 急停：请求停止所有执行中与排队的运行。返回请求停止的数量。
@@ -1601,6 +1524,8 @@ impl AppController {
 
     fn bootstrap(&self) -> Result<Value> {
         self.ensure_conversation_models()?;
+        // 提供方状态要调用插件，先于下面的配置锁与扩展锁取好。
+        let bridge_status = self.connection_status();
         let extensions = self.extensions.read().unwrap();
         let config = self.config.lock().expect("config mutex poisoned");
         let models = config
@@ -1671,21 +1596,35 @@ impl AppController {
                 })
             })
             .collect::<Vec<_>>();
-        let bridge_status = Self::bridge_status_for(config.bridge.clone());
         let plugins = extensions
             .plugins
             .list()
             .iter()
             .map(|plugin| {
-                json!({
+                let mut view = json!({
                     "manifest":{"id":plugin.manifest.id,"name":plugin.manifest.name,"version":plugin.manifest.version,"description":plugin.manifest.description},
                     "status":plugin.state,
                     "error":plugin.error.as_ref().map(|_|"插件加载失败，请检查配置"),
                     "configuredEnabled":config.plugin_enabled(&plugin.manifest.id),
                     // 随产品提供的插件不能移除。
                     "host":crate::extension::providers::is_host_provider(&plugin.manifest.id),
-                    "bundled":crate::extension::providers::is_bundled_plugin(&plugin.manifest.id)
-                })
+                    "bundled":crate::extension::providers::is_bundled_plugin(&plugin.manifest.id),
+                    // 是否进入软件支持由清单声明决定，与启用状态无关。
+                    "softwareSupport":plugin.manifest.supports_connection(),
+                    // 已启用插件可由界面调用的控制操作名，稳定排序。
+                    "controls":if plugin.state == PluginState::Enabled {
+                        let mut keys = plugin.manifest.controls.keys().collect::<Vec<_>>();
+                        keys.sort();
+                        keys
+                    } else {
+                        Vec::new()
+                    }
+                });
+                // 插件自带的 PNG 图标，缺失时没有这个字段。
+                if let Some(icon) = &plugin.icon {
+                    view["icon"] = json!(icon);
+                }
+                view
             })
             .collect::<Vec<_>>();
         Ok(
@@ -1703,17 +1642,13 @@ impl AppController {
         }
         let mut tools = ToolRegistry::default();
         let mut plugins = PluginManager::default();
+        plugins.set_data_root(crate::data_directory::path(&config_dir).join("plugins"));
         for (app, path) in &self.active_connections {
             plugins.override_connection(app, path.clone());
         }
         self.scheduler
             .configure(config.plugin_enabled("windows-scheduler"))?;
         plugins.provide_mcp("windows-scheduler", self.scheduler.server()?);
-        let bridge = Arc::new(BgiClient::new(config.bridge.clone()));
-        plugins.provide_mcp(
-            "bgi",
-            crate::bridge::mcp::server(bridge.clone(), config.bridge.enabled)?,
-        );
         plugins.load(
             &config.plugins.directories,
             &config.plugins.enabled,
@@ -1721,17 +1656,28 @@ impl AppController {
             &mut tools,
             &mut skills,
         )?;
+        self.scheduler.sync_default_actions(
+            plugins
+                .list()
+                .iter()
+                .filter(|plugin| plugin.state == PluginState::Enabled)
+                .map(|plugin| {
+                    (
+                        plugin.manifest.id.as_str(),
+                        &plugin.manifest.schedule_defaults,
+                    )
+                }),
+        );
         let skills = Arc::new(skills);
         let plugins = Arc::new(plugins);
         register_builtin_tools(
             &mut tools,
             plugins.clone(),
+            plugins.clone(),
             Arc::new(crate::runtime::workspace::Workspace::from_config(
                 &self.config_path,
-                (config.host_plugin_enabled() && config.bridge.enabled).then(|| bridge.clone()),
             )),
             self.software_support.clone(),
-            bridge.clone(),
         )?;
         let tools = Arc::new(tools);
         self.operations
@@ -1831,63 +1777,21 @@ fn check_lan_key_destination(saved: &ModelConfig, params: &Value) -> Result<()> 
         return Ok(());
     }
     let origin = |value: &str| {
-        url::Url::parse(value.trim()).ok()
+        url::Url::parse(value.trim())
+            .ok()
             .filter(|url| matches!(url.scheme(), "http" | "https"))
             .map(|url| url.origin())
     };
     let existing = origin(&saved.base_url);
     if existing.is_some()
         && params["baseUrl"].as_str().and_then(origin) == existing
-        && params["modelsUrl"].as_str().is_none_or(|value| origin(value) == existing)
+        && params["modelsUrl"]
+            .as_str()
+            .is_none_or(|value| origin(value) == existing)
     {
         Ok(())
     } else {
         Err(Error::Config("更改服务地址时，请重新填写 API 密钥".into()))
-    }
-}
-
-#[cfg(test)]
-mod bridge_auto_start_tests {
-    use super::*;
-
-    #[test]
-    fn auto_start_preferences_persist_and_keep_connection_settings() {
-        let root = crate::test_root("bridge-auto-start");
-        let path = root.join("config.json");
-        crate::config::seed(&path).unwrap();
-        let mut bridge = AppConfig::load(&path).unwrap().bridge;
-        assert!(!bridge.auto_start);
-        bridge.enabled = false;
-        bridge.host_install_path = Some(PathBuf::from("remembered-bgi"));
-        AppConfig::set_bridge(&path, &bridge).unwrap();
-        let controller = Arc::new(AppController::load(&path).unwrap());
-        for (auto_start, silently) in [(true, false), (true, true), (false, true)] {
-            let result = controller
-                .handle(
-                    "bridge.setLaunchBehavior",
-                    json!({"autoStart":auto_start,"launchSilently":silently}),
-                    Arc::new(|_, _| {}),
-                )
-                .unwrap();
-            assert_eq!(result["autoStart"], auto_start);
-            let saved = AppConfig::load(&path).unwrap().bridge;
-            assert_eq!(saved.auto_start, auto_start);
-            assert_eq!(saved.launch_silently, silently);
-            assert_eq!(saved.host_install_path, bridge.host_install_path);
-            assert!(!saved.enabled);
-            assert_eq!(controller.bridge_status()["autoStart"], auto_start);
-        }
-        assert!(
-            controller
-                .handle(
-                    "bridge.setLaunchBehavior",
-                    json!({"autoStart":true,"launchSilently":"invalid"}),
-                    Arc::new(|_, _| {})
-                )
-                .is_err()
-        );
-        assert!(!AppConfig::load(&path).unwrap().bridge.auto_start);
-        controller.shutdown();
     }
 }
 
@@ -1927,9 +1831,9 @@ fn required<'a>(params: &'a Value, field: &str) -> Result<&'a str> {
 fn register_builtin_tools(
     registry: &mut ToolRegistry,
     plugins: Arc<PluginManager>,
+    source_plugins: Arc<PluginManager>,
     workspace: Arc<crate::runtime::workspace::Workspace>,
     software_support: Arc<crate::software_support::Support>,
-    bridge: Arc<BgiClient>,
 ) -> Result<()> {
     let core_read = || ToolExecution {
         deferred: false,
@@ -1940,7 +1844,7 @@ fn register_builtin_tools(
         .list()
         .iter()
         .filter(|plugin| {
-            crate::software_support::APPS.contains(&plugin.manifest.id.as_str())
+            plugin.manifest.supports_connection()
                 && plugin.state == crate::extension::plugins::PluginState::Enabled
         })
         .map(|plugin| (plugin.manifest.id.clone(), plugin.manifest.version.clone()))
@@ -1960,7 +1864,7 @@ fn register_builtin_tools(
     crate::runtime::workspace::register_software_sources(
         registry,
         software_support,
-        bridge,
+        source_plugins,
         versions,
     )?;
     Ok(())

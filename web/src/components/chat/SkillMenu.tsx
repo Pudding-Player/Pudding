@@ -84,7 +84,11 @@ export function SkillMenu({
       : -1;
   const popOpen = !disabled && skills.length > 0 && (open || slashOpen);
   const present = usePresence(popOpen, menu, { y: 4, duration: 180 });
-  const shownItems = popOpen ? (slashOpen ? slashItems : skills) : exitItems.current;
+  const shownItems = popOpen
+    ? slashOpen
+      ? slashItems
+      : skills
+    : exitItems.current;
   const close = () => {
     setOpen(false);
     onSlashClose?.();
@@ -107,8 +111,14 @@ export function SkillMenu({
       const margin = 8;
       const maxTop = innerHeight - pop.offsetHeight - margin;
       const above = anchor.top - pop.offsetHeight - 6;
-      const top = above >= margin ? above : Math.max(margin, Math.min(anchor.bottom + 6, maxTop));
-      const left = Math.max(margin, Math.min(anchor.left, innerWidth - pop.offsetWidth - margin));
+      const top =
+        above >= margin
+          ? above
+          : Math.max(margin, Math.min(anchor.bottom + 6, maxTop));
+      const left = Math.max(
+        margin,
+        Math.min(anchor.left, innerWidth - pop.offsetWidth - margin),
+      );
       pop.style.left = left + "px";
       pop.style.top = top + "px";
       pop.dataset.side = above >= margin ? "top" : "bottom";
@@ -167,7 +177,8 @@ export function SkillMenu({
     const panel = pop.getBoundingClientRect();
     const row = item.getBoundingClientRect();
     if (row.top < panel.top) pop.scrollTop += row.top - panel.top;
-    else if (row.bottom > panel.bottom) pop.scrollTop += row.bottom - panel.bottom;
+    else if (row.bottom > panel.bottom)
+      pop.scrollTop += row.bottom - panel.bottom;
   }, [slashOpen, activeIndex, slash?.query, popOpen]);
 
   const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

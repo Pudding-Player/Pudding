@@ -24,7 +24,12 @@ async function assertDiscardCard(page, pointer) {
   const selector = '.schedule-drag-ghost[data-drop-action="discard"]';
   await page.waitForFunction((target) => {
     const card = document.querySelector(target);
-    return card && Number(getComputedStyle(card).getPropertyValue("--schedule-discard-progress")) > 0.98;
+    return (
+      card &&
+      Number(
+        getComputedStyle(card).getPropertyValue("--schedule-discard-progress"),
+      ) > 0.98
+    );
   }, selector);
   const appearance = await page.locator(selector).evaluate((card, point) => {
     const label = card.querySelector(".schedule-drag-discard");
@@ -37,21 +42,30 @@ async function assertDiscardCard(page, pointer) {
     );
     return {
       complete:
-        bounds.left >= 0 && bounds.right <= innerWidth &&
-        bounds.top >= 0 && bounds.bottom <= innerHeight &&
+        bounds.left >= 0 &&
+        bounds.right <= innerWidth &&
+        bounds.top >= 0 &&
+        bounds.bottom <= innerHeight &&
         title.getClientRects().length > 0 &&
-        hint.left >= bounds.left && hint.right <= bounds.right,
+        hint.left >= bounds.left &&
+        hint.right <= bounds.right,
       rounded: parseFloat(getComputedStyle(card).borderTopLeftRadius) >= 12,
-      padded: parseFloat(getComputedStyle(title.parentElement).paddingTop) >= 14,
-      separated: distance >= 12 && hint.top >= title.getBoundingClientRect().bottom + 3,
+      padded:
+        parseFloat(getComputedStyle(title.parentElement).paddingTop) >= 14,
+      separated:
+        distance >= 12 && hint.top >= title.getBoundingClientRect().bottom + 3,
     };
   }, pointer);
-  assert.deepEqual(appearance, {
-    complete: true,
-    rounded: true,
-    padded: true,
-    separated: true,
-  }, "拖回任务库时完整显示有留白的卡片和避开指针的移除提示");
+  assert.deepEqual(
+    appearance,
+    {
+      complete: true,
+      rounded: true,
+      padded: true,
+      separated: true,
+    },
+    "拖回任务库时完整显示有留白的卡片和避开指针的移除提示",
+  );
 }
 
 const version = JSON.parse(
@@ -627,9 +641,7 @@ try {
     name: "新建定时任务",
     exact: true,
   });
-  await dialog
-    .getByRole("group", { name: "每日委托", exact: true })
-    .waitFor();
+  await dialog.getByRole("group", { name: "每日委托", exact: true }).waitFor();
   await page.waitForFunction(() =>
     document.activeElement?.classList.contains("schedule-dialog"),
   );
@@ -732,15 +744,12 @@ try {
     const box = await queue.boundingBox();
     const rows = await queue.locator(".schedule-queue-row").all();
     const last = rows.length ? await rows.at(-1).boundingBox() : null;
-    await drag(
-      dialog.getByRole("group", { name: title, exact: true }),
-      {
-        x: box.x + box.width / 2,
-        y: last
-          ? Math.min(box.y + box.height - 12, last.y + last.height + 12)
-          : box.y + box.height / 2,
-      },
-    );
+    await drag(dialog.getByRole("group", { name: title, exact: true }), {
+      x: box.x + box.width / 2,
+      y: last
+        ? Math.min(box.y + box.height - 12, last.y + last.height + 12)
+        : box.y + box.height / 2,
+    });
   };
   await append("每日委托");
   await append("领取奖励");
@@ -837,25 +846,21 @@ try {
   );
   assert.equal(await dialog.locator(".schedule-library-row").count(), 2);
   await dialog.getByRole("button", { name: "快捷任务", exact: true }).click();
-  await dialog
-    .getByRole("group", { name: "每日委托", exact: true })
-    .waitFor();
+  await dialog.getByRole("group", { name: "每日委托", exact: true }).waitFor();
   assert.equal(await dialog.locator(".schedule-library-row").count(), 18);
   const restoreFirst = await queue
     .locator(".schedule-queue-row")
     .first()
     .boundingBox();
-  await drag(
-    dialog.getByRole("group", { name: "每日委托", exact: true }),
-    { x: restoreFirst.x + 60, y: restoreFirst.y + 2 },
-  );
+  await drag(dialog.getByRole("group", { name: "每日委托", exact: true }), {
+    x: restoreFirst.x + 60,
+    y: restoreFirst.y + 2,
+  });
   assert.deepEqual(await names(), ["每日委托", "领取奖励", "每日委托"]);
   assert.notEqual((await entryIds())[0], ids[0], "重新拖入应创建新的执行实例");
   report.dragBackDiscardsOnlyEntry = true;
   await dialog.getByRole("button", { name: "默认", exact: true }).click();
-  await dialog
-    .getByRole("group", { name: "关闭游戏", exact: true })
-    .waitFor();
+  await dialog.getByRole("group", { name: "关闭游戏", exact: true }).waitFor();
   await append("关闭游戏");
   await dialog
     .getByRole("button", { name: "添加一份 关闭工具软件", exact: true })
@@ -881,9 +886,7 @@ try {
       .click();
   }
   await dialog.getByRole("button", { name: "快捷任务", exact: true }).click();
-  await dialog
-    .getByRole("group", { name: "每日委托", exact: true })
-    .waitFor();
+  await dialog.getByRole("group", { name: "每日委托", exact: true }).waitFor();
   report.defaultActionsDragAndRepeat = true;
   const first = await queue
     .locator(".schedule-queue-row")
@@ -1373,11 +1376,12 @@ try {
   const beforeEnable = toggles();
   await row.click({ position: { x: 8, y: 30 } });
   await page.getByRole("alert").filter({ hasText: "执行时间已过" }).waitFor();
-  const expiredToast = page.locator(".toast").filter({ hasText: "执行时间已过" });
+  const expiredToast = page
+    .locator(".toast")
+    .filter({ hasText: "执行时间已过" });
   await page.waitForTimeout(260);
   assert.equal(
-    await expiredToast
-      .evaluate((node) => getComputedStyle(node).opacity),
+    await expiredToast.evaluate((node) => getComputedStyle(node).opacity),
     "1",
   );
   assert.equal(toggles(), beforeEnable);
@@ -1512,8 +1516,12 @@ try {
     const bodyBox = await timing.boundingBox();
     const dateBox = await startInput.locator("..").boundingBox();
     const clockBox = await edit.locator(".schedule-time-field").boundingBox();
-    const intervalBox = await edit.locator(".schedule-day-interval").boundingBox();
-    const gap = await timing.evaluate((node) => parseFloat(getComputedStyle(node).columnGap));
+    const intervalBox = await edit
+      .locator(".schedule-day-interval")
+      .boundingBox();
+    const gap = await timing.evaluate((node) =>
+      parseFloat(getComputedStyle(node).columnGap),
+    );
     const column = (bodyBox.width - gap) / 2;
     assert.ok(Math.abs(dateBox.width - bodyBox.width) < 1, "开始日期独占一行");
     assert.ok(dateBox.y + dateBox.height < clockBox.y);
@@ -1548,9 +1556,13 @@ try {
     .waitFor({ state: "hidden" });
   await startInput.waitFor({ state: "hidden" });
   await page.waitForTimeout(220);
-  const dailyTiming = edit.locator('.schedule-primary-timing[data-mode="daily"]');
+  const dailyTiming = edit.locator(
+    '.schedule-primary-timing[data-mode="daily"]',
+  );
   const timingBox = await dailyTiming.boundingBox();
-  const dailyGap = await dailyTiming.evaluate((node) => parseFloat(getComputedStyle(node).columnGap));
+  const dailyGap = await dailyTiming.evaluate((node) =>
+    parseFloat(getComputedStyle(node).columnGap),
+  );
   const dailyColumn = (timingBox.width - dailyGap) / 2;
   const dailyClock = await edit.locator(".schedule-time-field").boundingBox();
   assert.ok(Math.abs(dailyClock.x - timingBox.x - dailyColumn - dailyGap) < 1);

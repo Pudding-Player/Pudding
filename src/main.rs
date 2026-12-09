@@ -138,15 +138,11 @@ enum UserEvent {
     #[cfg(target_os = "windows")]
     WindowTheme(bool),
     #[cfg(target_os = "windows")]
-    BridgeFailed(String),
-    #[cfg(target_os = "windows")]
-    ToggleBridge,
-    #[cfg(target_os = "windows")]
     OpenUserDirectory,
     /// 显隐托盘图标。开关的持久化在发起侧完成，这里只在主线程上改界面。
     #[cfg(target_os = "windows")]
     TrayVisible(bool),
-    /// 同步托盘菜单里桥开关的勾选态。
+    /// 气泡里的软件连接状态，按真实连接结果更新。
     #[cfg(target_os = "windows")]
     BridgeState(bool),
     /// 有没有运行在执行（含排队）。托盘菜单与气泡文字随它切换。
@@ -331,9 +327,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if pudding::scheduler::run_cli_if_requested()? {
         return Ok(());
     }
-    if pudding::bridge::mcp::run_stdio_if_requested()? {
-        return Ok(());
-    }
     let config_path = match pudding::config::resolve_path()? {
         pudding::config::Resolved::Config(path) => path,
         pudding::config::Resolved::Help => {
@@ -379,55 +372,48 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let distribution = controller.distribution.clone();
         thread::spawn(move || distribution.startup());
     }
-    if startup_config.host_plugin_enabled()
-        && controller.bgi_auto_connect()
-        && (startup_config.bridge.auto_start || pudding::bridge::control::is_host_running())
     {
+        // 启动时的自动连接：对已保存自动连接偏好的软件逐个请其提供方接入，
+        // 是否拉起软件由同一份偏好里的启动意愿决定。没有可用提供方时什么都不做。
         let startup = controller.clone();
         thread::spawn(move || {
-            // Opt-in startup may launch BetterGI; otherwise only attach to a running instance.
-            if let Err(error) = startup.handle(
-                "bridge.setEnabled",
-                json!({"enabled":true}),
-                Arc::new(|_, _| {}),
-            ) {
-                log::warn!("启动时自动连接 BetterGI 失败：{error}");
+            for (id, result) in startup.auto_connect() {
+                if let Err(error) = result {
+                    log::warn!("启动时自动连接 {id} 失败：{}", error.user_message());
+                }
             }
         });
     }
     {
-        // 宿主生命周期跟随：桥开关开着、宿主在运行而连接断着时自动接回。
-        // 只重连不拉起：拉起 BetterGI 只发生在用户主动连接时。
+        // 连接跟随：用户要求自动重连、而提供方报告未连接时再次请求接入。
+        // 只重连不拉起：拉起软件只发生在启动连接或用户主动连接时。
         let watcher = controller.clone();
         thread::spawn(move || {
             let cooldown = Duration::from_secs(30);
             let mut next_attempt = std::time::Instant::now();
-            let mut last_failure = String::new();
+            let mut last_failures = std::collections::HashMap::<String, String>::new();
             loop {
                 thread::sleep(Duration::from_secs(5));
-                if !watcher.bridge_enabled()
-                    || !watcher.bgi_auto_reconnect()
-                    || watcher.has_active_runs()
-                {
+                if watcher.has_active_runs() || std::time::Instant::now() < next_attempt {
                     continue;
                 }
-                let connected = watcher.bridge_connected();
-                if connected && !watcher.bridge_stale() {
-                    continue;
-                }
-                if !pudding::bridge::control::is_host_running()
-                    || std::time::Instant::now() < next_attempt
-                {
+                let results = watcher.auto_reconnect();
+                if results.is_empty() {
                     continue;
                 }
                 next_attempt = std::time::Instant::now() + cooldown;
-                match watcher.connect_bridge() {
-                    Ok(()) => last_failure.clear(),
-                    Err(error) => {
-                        // 同一个失败原因只记一次，避免日志被重试刷屏。
-                        if last_failure != error.to_string() {
-                            last_failure = error.to_string();
-                            log::warn!("自动重连 BetterGI 失败：{error}");
+                for (id, result) in results {
+                    match result {
+                        Ok(_) => {
+                            last_failures.remove(&id);
+                        }
+                        Err(error) => {
+                            // 同一个软件的同一个失败原因只记一次，避免日志被重试刷屏。
+                            let message = error.user_message();
+                            if last_failures.get(&id) != Some(&message) {
+                                last_failures.insert(id.clone(), message.clone());
+                                log::warn!("自动重连 {id} 失败：{message}");
+                            }
                         }
                     }
                 }
@@ -436,18 +422,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    #[cfg(target_os = "windows")]
-    let lan_proxy = proxy.clone();
     let lan = LanControl::load(
         &user_directory,
         controller.clone(),
         |path| UiAssets::get(path).map(|asset| asset.data),
-        move |enabled| {
-            #[cfg(target_os = "windows")]
-            let _ = lan_proxy.send_event(UserEvent::BridgeState(enabled));
-            #[cfg(not(target_os = "windows"))]
-            let _ = enabled;
-        },
+        // 连接状态现在由界面直接向各提供方读取，壳不再转发这一个开关。
+        |_connected| {},
     );
     #[cfg(target_os = "windows")]
     install_panic_hotkey(proxy.clone());
@@ -466,9 +446,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let placement_path = window_placement_path(&user_directory);
     let placement = load_window_placement(&placement_path)
         .filter(|placement| placement_is_visible(placement, &event_loop));
-    // 桥开关的当前值。
-    #[cfg(target_os = "windows")]
-    let bridge_enabled = Arc::new(AtomicBool::new(startup_config.bridge.enabled));
     // 有没有运行在执行。托盘文字随它切换，只由 RunActivity 事件写。
     #[cfg(target_os = "windows")]
     let run_active = Arc::new(AtomicBool::new(false));
@@ -492,7 +469,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut tray = if startup_config.tray.enabled {
         Some(create_tray(
             proxy.clone(),
-            bridge_enabled.load(Ordering::Relaxed),
             run_active.load(Ordering::Relaxed),
         )?)
     } else {
@@ -598,11 +574,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let surface = DesktopSurface { webview, window };
     let mut pending_messages = Vec::new();
     #[cfg(target_os = "windows")]
-    let mut bridge_busy = false;
-    #[cfg(target_os = "windows")]
     let mut tray_popup: Option<tray_popup::TrayPopup> = None;
+    // bridgeBusy 已没有写入方，保留为固定值只为兼容托盘弹层的状态结构。
     #[cfg(target_os = "windows")]
-    let mut tray_state = json!({"dark":startup_dark,"bridge":bridge_enabled.load(Ordering::Relaxed),"bridgeBusy":false,"active":run_active.load(Ordering::Relaxed)});
+    let mut tray_state = json!({"dark":startup_dark,"bridge":false,"bridgeBusy":false,"active":run_active.load(Ordering::Relaxed)});
     event_loop.run(move |event, event_target, control_flow| {
         let window = &surface.window;
         let webview = &surface.webview;
@@ -689,7 +664,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             payload["generation"].as_u64().unwrap_or(0),
                             payload["height"].as_f64().unwrap_or(420.0),
                         ),
-                        "bridge" => {}
+                        "bridge" => {
+                            let _ = proxy.send_event(UserEvent::OpenSettings);
+                        }
                         _ => popup.hide(),
                     }
                 }
@@ -698,7 +675,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     "settings" => Some(UserEvent::OpenSettings),
                     "help" => Some(UserEvent::OpenHelp),
                     "folder" => Some(UserEvent::OpenUserDirectory),
-                    "bridge" => Some(UserEvent::ToggleBridge),
                     "stop" => Some(UserEvent::PanicStop),
                     "quit" => Some(UserEvent::Quit),
                     _ => None,
@@ -900,38 +876,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = proxy.send_event(UserEvent::ToWeb(json!({"kind":"event","id":name})));
             }
             #[cfg(target_os = "windows")]
-            Event::UserEvent(UserEvent::ToggleBridge) => {
-                if bridge_busy {
-                    return;
-                }
-                bridge_busy = true;
-                tray_state["bridgeBusy"] = json!(true);
-                if let Some(popup) = tray_popup.as_mut() {
-                    popup.update(tray_state.clone());
-                }
-                if let Some(tray) = tray.as_ref() {
-                    tray.bridge.set_enabled(false);
-                }
-                let enabled = !bridge_enabled.load(Ordering::Relaxed);
-                let controller = controller.clone();
-                let proxy = proxy.clone();
-                thread::spawn(move || {
-                    match controller.handle(
-                        "bridge.setEnabled",
-                        json!({"enabled":enabled}),
-                        Arc::new(|_, _| {}),
-                    ) {
-                        Ok(_) => {
-                            let _ = proxy.send_event(UserEvent::BridgeState(enabled));
-                        }
-                        Err(error) => {
-                            log::warn!("托盘切换 BetterGI 失败：{error}");
-                            let _ = proxy.send_event(UserEvent::BridgeFailed(error.user_message()));
-                        }
-                    }
-                });
-            }
-            #[cfg(target_os = "windows")]
             Event::UserEvent(UserEvent::OpenUserDirectory) => {
                 let _ = std::process::Command::new("explorer.exe")
                     .arg(&user_directory)
@@ -943,13 +887,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     (Some(tray), true) => {
                         let _ = tray.icon.set_visible(true);
                     }
-                    // 图标还没建过且要显示时才建，勾选态取当前桥状态。
+                    // 图标还没建过且要显示时才建。
                     (None, true) => {
-                        match create_tray(
-                            proxy.clone(),
-                            bridge_enabled.load(Ordering::Relaxed),
-                            run_active.load(Ordering::Relaxed),
-                        ) {
+                        match create_tray(proxy.clone(), run_active.load(Ordering::Relaxed)) {
                             Ok(handles) => tray = Some(handles),
                             Err(error) => log::warn!("托盘图标不可用: {error}"),
                         }
@@ -965,36 +905,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             #[cfg(target_os = "windows")]
-            Event::UserEvent(UserEvent::BridgeState(enabled)) => {
-                tray_state["bridge"] = json!(enabled);
-                tray_state["bridgeBusy"] = json!(false);
+            Event::UserEvent(UserEvent::BridgeState(connected)) => {
+                tray_state["bridge"] = json!(connected);
                 if let Some(popup) = tray_popup.as_mut() {
                     popup.update(tray_state.clone());
                 }
-                bridge_enabled.store(enabled, Ordering::Relaxed);
-                if let Some(tray) = tray.as_ref() {
-                    tray.bridge.set_checked(enabled);
-                    tray.bridge.set_enabled(true);
-                }
-                bridge_busy = false;
-            }
-            #[cfg(target_os = "windows")]
-            Event::UserEvent(UserEvent::BridgeFailed(message)) => {
-                tray_state["bridgeBusy"] = json!(false);
-                if let Some(popup) = tray_popup.as_mut() {
-                    popup.update(tray_state.clone());
-                    popup.hide();
-                }
-                let enabled = bridge_enabled.load(Ordering::Relaxed);
-                if let Some(tray) = tray.as_ref() {
-                    tray.bridge.set_checked(enabled);
-                    tray.bridge.set_enabled(true);
-                }
-                bridge_busy = false;
-                let _ = proxy.send_event(UserEvent::ShowWindow);
-                let _ = proxy.send_event(UserEvent::ToWeb(
-                    json!({"kind":"event","id":"trayError","result":{"message":message}}),
-                ));
             }
             #[cfg(target_os = "windows")]
             Event::UserEvent(UserEvent::RunActivity(active)) => {
@@ -1221,12 +1136,11 @@ fn install_panic_hotkey(proxy: EventLoopProxy<UserEvent>) {
 #[cfg(target_os = "windows")]
 fn create_tray(
     proxy: EventLoopProxy<UserEvent>,
-    bridge_enabled: bool,
     active: bool,
 ) -> Result<TrayHandles, Box<dyn std::error::Error>> {
     use tray_icon::{
         Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
-        menu::{CheckMenuItem, IconMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+        menu::{IconMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     };
 
     let menu = Menu::new();
@@ -1237,7 +1151,7 @@ fn create_tray(
         menu_glyph(MenuGlyph::Window, [104, 112, 122, 255]),
         None,
     );
-    let bridge = CheckMenuItem::new("连接 BetterGI", true, bridge_enabled, None);
+    let bridge = MenuItem::new("软件连接", true, None);
     let settings = IconMenuItem::new(
         "设置",
         true,
@@ -1294,7 +1208,7 @@ fn create_tray(
         let action = if event.id == show_id {
             Some(UserEvent::ShowWindow)
         } else if event.id == bridge_id {
-            Some(UserEvent::ToggleBridge)
+            Some(UserEvent::OpenSettings)
         } else if event.id == settings_id {
             Some(UserEvent::OpenSettings)
         } else if event.id == help_id {
@@ -1344,7 +1258,6 @@ fn create_tray(
         menu,
         icon: builder.build()?,
         icon_size,
-        bridge,
         status: status_item,
         stop,
         quit,
@@ -1454,7 +1367,6 @@ struct TrayHandles {
     menu: tray_icon::menu::Menu,
     icon: tray_icon::TrayIcon,
     icon_size: (u32, u32),
-    bridge: tray_icon::menu::CheckMenuItem,
     /// 只读状态行：有运行进行中时提示急停热键。
     status: tray_icon::menu::MenuItem,
     stop: tray_icon::menu::IconMenuItem,
@@ -1630,14 +1542,6 @@ fn dispatch_ipc(
             }
             _ => {}
         }
-        if request.method == "bridge.setEnabled" {
-            // 托盘菜单的勾选态跟上界面里的开关。
-            if let Some(enabled) = request.params["enabled"].as_bool() {
-                #[cfg(target_os = "windows")]
-                let _ = proxy.send_event(UserEvent::BridgeState(enabled));
-                let _ = enabled;
-            }
-        }
         if let Some(action) = window_chrome::Action::from_method(&request.method) {
             let _ = proxy.send_event(UserEvent::Window(action));
             return;
@@ -1667,7 +1571,9 @@ fn dispatch_ipc(
             let response = match result {
                 Ok(result) => {
                     #[cfg(target_os = "windows")]
-                    if request.method == "softwareSupport.connect" && controller.bridge_enabled() {
+                    if request.method == "softwareSupport.connect"
+                        && result["connected"].as_bool() == Some(true)
+                    {
                         let _ = proxy.send_event(UserEvent::BridgeState(true));
                     }
                     json!({"kind":"response","id":request.id,"ok":true,"result":result})

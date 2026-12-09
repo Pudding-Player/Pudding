@@ -222,7 +222,9 @@ export function ContextMenu() {
               );
             }
             if (item.id === "copy" && text) {
-              void copyText(text).catch(() => message.error(t.contextMenu.clipboardFailed));
+              void copyText(text).catch(() =>
+                message.error(t.contextMenu.clipboardFailed),
+              );
             } else {
               message.error(t.contextMenu.clipboardFailed);
             }
@@ -233,16 +235,21 @@ export function ContextMenu() {
             message.error(t.contextMenu.clipboardFailed);
             break;
           }
-          void navigator.clipboard.readText().then((text) => {
-            if (!text) {
-              return;
-            }
-            target.editable?.focus();
-            document.execCommand("insertText", false, text);
-          }).catch(() => message.error(t.contextMenu.clipboardFailed));
+          void navigator.clipboard
+            .readText()
+            .then((text) => {
+              if (!text) {
+                return;
+              }
+              target.editable?.focus();
+              document.execCommand("insertText", false, text);
+            })
+            .catch(() => message.error(t.contextMenu.clipboardFailed));
           break;
         case "copyLink":
-          void copyText(target.linkHref ?? "").catch(() => message.error(t.contextMenu.clipboardFailed));
+          void copyText(target.linkHref ?? "").catch(() =>
+            message.error(t.contextMenu.clipboardFailed),
+          );
           break;
       }
     },

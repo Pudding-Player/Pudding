@@ -85,9 +85,9 @@ flowchart TD
 
 `feature-index.json` 是离线知识索引，不等于当前宿主目录，也不授予执行权限。模型不会常驻读取全部条目。明确的运行请求直接查资源，明确的 JS 问题直接读脚本；分类没有结果不能推导为全仓没有，查询失败也不能推导为不存在。
 
-对应实现：[BGI 提供方工具](../src/bridge/mod.rs)、[离线功能索引](../src/bridge/features.rs)、[资源定位](../src/bridge/resolve.rs)、[检索路由](../src/bridge/retrieval.rs)、[运行时桥调用](../src/runtime/host/bridge.rs)、[托管桥宿主](../bridges/bgi/bgi-bridge/managed/Hosting/BridgeHost.cs)。
+对应实现在 BGI 桥仓：[插件目录](https://github.com/Pudding-Player/Pudding-BGI-Bridge/tree/main/plugins/bgi)、[提供者源码](https://github.com/Pudding-Player/Pudding-BGI-Bridge/tree/main/plugins/bgi/provider)（工具定义、功能卡、检索分流与资源定位）、[托管桥宿主](https://github.com/Pudding-Player/Pudding-BGI-Bridge/blob/main/bgi-bridge/managed/Hosting/BridgeHost.cs)。
 
-BGI 工具由插件清单引用标准 MCP 服务装载。工具发现、普通调用，以及运行内核的原生请求与 Job 事件，通过同一 MCP 连接进入 BGI 提供方；提供方内部继续使用宿主桥协议。通用 MCP 客户端同时支持 stdio 和 Streamable HTTP，协议由官方 `rmcp` SDK 实现。应用内服务通过字节管道执行真实协议往返；对外另有 stdio 入口，见 [插件格式](extensions.md#mcp)。
+BGI 工具由插件清单的外置 stdio 提供者装载。工具发现、普通调用以及运行内核的请求与 Job 事件都经标准 MCP 进入 BGI 提供者；提供者内部继续使用宿主桥协议。通用 MCP 客户端同时支持 stdio 和 Streamable HTTP，协议由官方 `rmcp` SDK 实现，应用内服务通过字节管道执行真实协议往返；插件格式见 [扩展开发](extensions.md#mcp)。
 
 ## 反射、对象、选择与弹窗链路
 
@@ -123,9 +123,9 @@ flowchart TD
 
 窗口与未注册子对象不会因为没有 `IViewModel` 标记而从目录消失。查询目录不构造窗口；构造是独立写操作。复杂对象以真实引用绑定，不能从用户 JSON 随意重建宿主对象。弹窗输入缺项、旧引用、同名多实例、错误参数和禁用命令均返回明确错误，不能把通用调用入口当绕过方式。
 
-反射只负责定位真实对象和调用已审查的业务入口，不创造宿主未实现的业务。旧补接实现及其 implementationInput 已删除；弃用、占位和脱离真实控件的生命周期命令不发布；当前可见编辑器与模态窗口通过原生 UI 续接，不能因为需要交互就删除功能。正常路线执行走资源定位、prepare_pathing_group 和 run_script_group；截图测试使用当前原生 start_capture_test。接口审阅报告由 `bridges/bgi/bgi-bridge/dev/interface-review.py` 生成到 `target/reports/bgi/`。
+反射只负责定位真实对象和调用已审查的业务入口，不创造宿主未实现的业务。旧补接实现及其 implementationInput 已删除；弃用、占位和脱离真实控件的生命周期命令不发布；当前可见编辑器与模态窗口通过原生 UI 续接，不能因为需要交互就删除功能。正常路线执行走资源定位、prepare_pathing_group 和 run_script_group；截图测试使用当前原生 start_capture_test。接口审阅报告由 BGI 桥仓的 `bgi-bridge/dev/interface-review.py` 生成。
 
-对应实现：[命令发现与执行](../bridges/bgi/bgi-bridge/managed/Catalog/CommandCatalog.cs)、[目标与原生对象绑定](../bridges/bgi/bgi-bridge/managed/Bgi/CommandTargets.cs)、[上下文接口](../bridges/bgi/bgi-bridge/managed/Tools/CommandTargetTools.cs)、[本次弹窗输入](../bridges/bgi/bgi-bridge/managed/Bgi/NativeDialogScope.cs)。
+对应实现：[命令发现与执行](https://github.com/Pudding-Player/Pudding-BGI-Bridge/blob/main/bgi-bridge/managed/Catalog/CommandCatalog.cs)、[目标与原生对象绑定](https://github.com/Pudding-Player/Pudding-BGI-Bridge/blob/main/bgi-bridge/managed/Bgi/CommandTargets.cs)、[上下文接口](https://github.com/Pudding-Player/Pudding-BGI-Bridge/blob/main/bgi-bridge/managed/Tools/CommandTargetTools.cs)、[本次弹窗输入](https://github.com/Pudding-Player/Pudding-BGI-Bridge/blob/main/bgi-bridge/managed/Bgi/NativeDialogScope.cs)。
 
 ## JS 编写、OCR 与真实引擎契约
 
@@ -192,9 +192,9 @@ system 保留稳定核心规则、工具开放约定、用户自定义指令及�
 
 旧工具正文清理后保留 snapshot.callId、观测时间与可用的资源版本；`observation.read` 按字符分页读取当时落盘的完整结果，不重新执行工具。读取范围限定为当前会话和当前运行的历史边界；需要最新状态时才再次调用原工具。大结果仍可通过 `artifact.read` 读取。
 
-独立、安全的只读调用使用四个执行位持续补位，每项完成即记录结果，下一轮模型请求仍等待合法的完整调用配对。提供方声明的顺序批次与写操作保持顺序执行。批次归一化、合并结果标记和交接文案由提供方返回，内核处理配对和终态。
+独立、安全的只读调用使用四个执行位持续补位，每项完成即记录结果，下一轮模型请求仍等待合法的完整调用配对。写操作保持顺序执行。执行结果由提供方返回，内核处理配对和终态。
 
-源码：[动态资料](../src/runtime/working_context.rs)、[并行调度](../src/runtime/scheduling.rs)、[批次契约](../src/runtime/host/dispatch.rs)、[BGI 批次实现](../src/bridge/task_semantics.rs)。
+源码：[动态资料](../src/runtime/working_context.rs)、[并行调度](../src/runtime/scheduling.rs)、[批次契约](../src/runtime/host/dispatch.rs)。
 
 ### 可复用执行依据
 
@@ -226,8 +226,7 @@ system 保留稳定核心规则、工具开放约定、用户自定义指令及�
 | 层 | 负责什么 |
 |---|---|
 | 通用 Agent | 会话、上下文、模型协议、技能与工具发现、权限、计划、预算、取消、结果输出 |
-| BGI 插件／提供方 | BGI 目标路由、资源与仓库语义、功能索引、脚本理解、领域前置和核验规则 |
-| Rust BGI 客户端 | 契约发现、实例与目录版本、资源校验、审批、状态新鲜度、请求幂等、Job 跟踪 |
+| BGI 插件／提供者（桥仓） | BGI 目标路由、资源与仓库语义、功能索引、脚本理解、组配置与配队等具体字段、领域前置和核验规则；提供者内含契约发现、实例与目录版本、资源校验、状态新鲜度、请求幂等和 Job 跟踪 |
 | 托管桥 | 回环鉴权、Schema、UI 线程、反射、原生对象／选择／弹窗绑定、宿主执行与结果 |
 | BGI 本体 | 游戏识别与任务算法、宿主资源、原生配置 setter、实际窗口、脚本环境、取消上下文 |
 | React 界面 | 输入、任务状态、事件合并、流式文本、过程折叠与最终答复展示 |
@@ -263,7 +262,7 @@ flowchart TD
   I --> F[提交最终答复与任务终态；过程由事件流展示]
 ```
 
-BGI 的资源优先检索、配置组批量合并和启动交接位于适配层。`bgi.feature.read(live:true)` 每次最多读取四个当前契约，按条目区分可执行、仅参考、不可用和未知；静态功能卡或 JS 成员说明不代表可以直接执行。中央 Git 文件读取不依赖订阅，脚本解释与现成路线运行使用不同入口。
+资源优先检索、具体参数含义和启动交接到宿主的语义由 BGI 提供者解释；主仓运行时只做通用的参数校验、授权、版本、幂等与回执处理，不解析组配置，也没有 BGI 专用的合并或配队逻辑。`bgi.feature.read(live:true)` 每次最多读取四个当前契约，按条目区分可执行、仅参考、不可用和未知；静态功能卡或 JS 成员说明不代表可以直接执行。中央 Git 文件读取不依赖订阅，脚本解释与现成路线运行使用不同入口。
 
 主模型负责语义判断，Rust 负责真实输入来源、参数、权限、修订与资源版本、幂等、回执和执行状态。技能不产生权限；任意 shell／JS 的全部副作用不能从文字声明推导。启动回执只证明交接，取消请求不表示已撤销副作用。
 
@@ -306,7 +305,7 @@ BGI 的资源优先检索、配置组批量合并和启动交接位于适配层�
 | 发给模型的普通正文脱敏当前软件连接凭据；不修改原始历史和签名推理，无法安全回传的历史参数会阻止发送 | `model_context_redacts_legacy_credentials_without_rewriting_signed_reasoning` |
 | 正常穿插其他观测后的再次读取不按连续停滞处理 | `necessary_rereads_after_other_observations_are_not_a_stagnant_loop` |
 
-通用快捷任务技能仅规定读取、核对、封装、保存和终结；BGI 的具体接口、批量参数、运行前提与示例保留在插件的 `references/quick-tasks.md`。以上文件保护是普通工具的行为边界，不是操作系统沙箱；明确授权的 Shell 仍具有其运行权限。隔离回归不代替真实模型、当前安装包与游戏内执行的验收。
+通用快捷任务技能仅规定读取、核对、封装、保存和终结；具体接口、参数、运行前提与示例保留在对应应用插件技能的 `references/quick-tasks.md`。以上文件保护是普通工具的行为边界，不是操作系统沙箱；明确授权的 Shell 仍具有其运行权限。隔离回归不代替真实模型、当前安装包与游戏内执行的验收。
 
 
 运行时优化回归见 [harness-optimization.rs](../tests/runtime/harness-optimization.rs)，通过生产 session、工具调用和持久化路径覆盖用户补充、稳定 system、原始观测隔离、并行补位、精确计划复用和失效条件；这些模拟模型回归不代表真实厂商的成功率或实际游戏性能。
@@ -354,7 +353,7 @@ sequenceDiagram
 6. 大结果会另存 artifact，tool 消息只保留状态、证据、短预览和读取引用；旧结果微压缩后可通过 observation.read 按 callId 取回当时的完整记录。
 7. 主循环处理用户补充、资料和执行依据版本、记忆候选、工具开放与上下文预算，必要时压缩，再经 model_messages 脱敏和协议编码发出下一次模型请求。此时模型才得到工具结果。
 
-工具返回与业务完成也有区别：后台 Job 接收成功可能只表示已提交。BGI 的确定性交接、快捷入口保存等路径可能直接收束运行，不再请求一次模型。用于记忆提炼的专用辅助 tool call，则由本地消费其参数，本身不执行业务工具。
+工具返回与业务完成也有区别：后台 Job 接收成功可能只表示已提交。提供方的确定性交接、快捷入口保存等路径可能直接收束运行，不再请求一次模型。用于记忆提炼的专用辅助 tool call，则由本地消费其参数，本身不执行业务工具。
 
 源码：[流式解析](../src/runtime/gateway.rs)、[主循环与结果记录](../src/runtime/mod.rs)、[有界并行](../src/runtime/scheduling.rs)、[上下文打包](../src/runtime/context.rs)。
 
@@ -468,7 +467,7 @@ Anthropic 路径会合并相邻同角色消息，并把同轮 tool_result 放在
 
 所有应用共享同一条三层链路：技能名称与简介 → 主模型用 skills.read 读取正文 → skills.reference 读取相关资料。skills.search/read/reference 和 tools.search 是真实的通用入口，登记、重载与执行使用同一份当前技能数据；停用、平台及插件依赖条件一致检查。autoLoadSkills 只控制已参与插件的 alwaysLoad 短入口，普通子技能由模型选择；用户显式指定的技能照常读取。
 
-operate-task 与 continue-task 是应用无关的产品技能。前文不足时 conversation.inputs 只返回当前对话持久化的真实用户原话、来源和修订，不自动合并目标、不推断续办、不恢复旧授权。BGI 的目标路由、参数、路线／JS 前提、检索顺序和兑换流程均在 bridges/bgi/plugins/bgi/skills，能力目录只由真实源码声明和 MethodRegistry 注册快照生成；没有手工场景表、口语分类加分或预设流程条目。桥适配只提供真实目录、文件、接口和执行证据。
+operate-task 与 continue-task 是应用无关的产品技能。前文不足时 conversation.inputs 只返回当前对话持久化的真实用户原话、来源和修订，不自动合并目标、不推断续办、不恢复旧授权。BGI 的目标路由、参数、路线／JS 前提和检索顺序由 BGI 桥仓的插件技能与提供者（`plugins/bgi/skills`、`plugins/bgi/provider/`）解释，能力目录只由真实源码声明和 MethodRegistry 注册快照生成；没有手工场景表、口语分类加分或预设流程条目。桥适配只提供真实目录、文件、接口和执行证据。
 
 
 基础资料工具负责机械解析和关联：按当前名称定位声明，返回输入、返回类型、继承、来源及范围明确的核验标记；批量符号检查自动生成直接关系，不由模型手工拼接。业务意图与操作组合仍由主模型负责，技能不绑定具体 BGI 方法或布局。未知与歧义显式返回；离线声明解析通过不等于运行验证通过，也不因此触发运行。

@@ -25,7 +25,13 @@ import type { GroupLayout } from "../session/conversation-groups";
 import { withPermission } from "./types";
 import { dictOf } from "../i18n";
 import { readLocale } from "../appearance/locale";
-import { isLanPage, lanIpcUrl, lanSessionEnded, type LanControlState } from "./lan";
+import { ipcTimeoutMs } from "./timeouts";
+import {
+  isLanPage,
+  lanIpcUrl,
+  lanSessionEnded,
+  type LanControlState,
+} from "./lan";
 
 declare global {
   interface Window {
@@ -172,22 +178,7 @@ export function invoke<T>(
   params: Record<string, unknown> = {},
 ): Promise<T> {
   const id = createId();
-  const timeoutMs =
-    method === "release.download" ||
-    method === "softwareSupport.installConnection"
-      ? 310_000
-      : method === "softwareSupport.refresh"
-        ? 45_000
-        : method === "softwareSupport.status"
-          ? 35_000
-          : method === "release.check"
-            ? 20_000
-            : method === "bridge.setEnabled" ||
-                method === "softwareSupport.connect"
-              ? 100_000
-              : method === "events.read" || method === "model.list"
-                ? 30_000
-                : 15_000;
+  const timeoutMs = ipcTimeoutMs(method);
   const ipc = window.ipc;
   if (!ipc) return invokeHttp<T>(id, method, params, timeoutMs);
   return new Promise((resolve, reject) => {
@@ -215,8 +206,10 @@ function sendWindow(method: string) {
 
 export const api = {
   lanState: () => invoke<LanControlState>("lan.status"),
-  setLanEnabled: (enabled: boolean) => invoke<LanControlState>("lan.setEnabled", { enabled }),
-  setLanAddress: (address: string) => invoke<LanControlState>("lan.setAddress", { address }),
+  setLanEnabled: (enabled: boolean) =>
+    invoke<LanControlState>("lan.setEnabled", { enabled }),
+  setLanAddress: (address: string) =>
+    invoke<LanControlState>("lan.setAddress", { address }),
   memoryState: () =>
     invoke<{ enabled: boolean; revision?: string; reviewing?: boolean }>(
       "memory.state",
@@ -266,11 +259,8 @@ export const api = {
     }),
   task: (id: string) => invoke<TaskInfo>("task.get", { id }),
   tasks: () => invoke<TaskInfo[]>("task.list"),
-  supplement: (
-    id: string,
-    content: string,
-    clientKey: string = createId(),
-  ) => invoke("run.input", { id, content, clientKey }),
+  supplement: (id: string, content: string, clientKey: string = createId()) =>
+    invoke("run.input", { id, content, clientKey }),
   approve: (id: string, approved: boolean) =>
     invoke("approval.respond", { id, approved }),
   /** 结构化问答的专用答复通道，不产生用户聊天消息。 */
@@ -289,7 +279,11 @@ export const api = {
   events: (conversationId: string, after: number) =>
     invoke<{ events: RunEvent[]; snapshotRequired?: boolean }>(
       "events.read",
-      eventsReadParams(conversationId, after, Boolean(window.ipc) || isLanPage()),
+      eventsReadParams(
+        conversationId,
+        after,
+        Boolean(window.ipc) || isLanPage(),
+      ),
     ),
   cancelTask: (id: string) => invoke<TaskInfo>("task.cancel", { id }),
   resumeTask: (id: string) => invoke<TaskInfo>("task.resume", { id }),
@@ -331,52 +325,100 @@ export const api = {
     invoke<{ enabled: boolean }>("skill.setEnabled", { name, enabled }),
   setPluginEnabled: (id: string, enabled: boolean) =>
     invoke<{ restartRequired: boolean }>("plugin.setEnabled", { id, enabled }),
+  /** 调用插件声明的控制操作；插件报告失败时抛出它给出的说明。 */
+  pluginControl: <T>(
+    id: string,
+    action: string,
+    args: Record<string, unknown> = {},
+  ) =>
+    invoke<{ ok: boolean; value?: T; error?: unknown }>("plugins.control", {
+      id,
+      action,
+      arguments: args,
+    }).then((result) => {
+      if (!result?.ok) {
+        const error: unknown = result?.error;
+        const message =
+          typeof error === "string"
+            ? error
+            : typeof (error as { message?: unknown } | undefined)?.message ===
+                "string"
+              ? (error as { message: string }).message
+              : dictOf(readLocale()).ipc.requestFailed;
+        throw new Error(message);
+      }
+      return result.value as T;
+    }),
   bridgeState: () => invoke<unknown>("bridge.state"),
   bridgeStatus: () => invoke<Bootstrap["bridge"]>("bridge.status"),
-  bridgeRecovery: () =>
-    invoke<{
+  // 以下恢复与目录操作都由提供方插件声明，只转发插件给出的结果。
+  bridgeRecovery: (
+    providerId: string,
+  ): Promise<{
+    hostRunning: boolean;
+    runningTargets?: string[];
+    records: RecoveryRecord[];
+  }> =>
+    api.pluginControl<{
       hostRunning: boolean;
       runningTargets?: string[];
       records: RecoveryRecord[];
-    }>("bridge.recoveryList"),
-  bridgeRecoveryStatus: (targets: string[]) =>
-    invoke<{ runningTargets: string[] }>("bridge.recoveryStatus", { targets }),
+    }>(providerId, "recoveryList", {}),
+  bridgeRecoveryStatus: (
+    providerId: string,
+    targets: string[],
+  ): Promise<{ runningTargets: string[] }> =>
+    api.pluginControl<{ runningTargets: string[] }>(
+      providerId,
+      "recoveryStatus",
+      {
+        targets,
+      },
+    ),
   previewBridgeRecovery: (
+    providerId: string,
     record: RecoveryRecord,
     mode: "fields" | "full",
     paths: string[],
-  ) =>
-    invoke<RecoveryPreview>("bridge.recoveryPreview", {
+  ): Promise<RecoveryPreview> =>
+    api.pluginControl<RecoveryPreview>(providerId, "recoveryPreview", {
       changeId: record.changeId,
       recordVersion: record.recordVersion,
       mode,
       paths,
     }),
-  restoreBridgeConfig: (preview: RecoveryPreview) =>
-    invoke<{ restored: boolean; online: boolean; recoveryChangeId: string }>(
-      "bridge.restore",
-      { ...preview },
-    ),
-  bridgeCatalog: (query = "", group = "", offset = 0) =>
-    invoke<BridgeCatalog>("bridge.catalog", { query, group, offset }),
-  bridgeDescribe: (methodId: string) =>
-    invoke<BridgeMethodDetail>("bridge.describe", { methodId }),
-  setBridgeEnabled: (enabled: boolean) =>
-    invoke<{ enabled: boolean; warning?: string }>("bridge.setEnabled", {
-      enabled,
+  /** 恢复参数由插件在预览时给出，这里原样转发，计划由插件自己校验。 */
+  restoreBridgeConfig: (
+    providerId: string,
+    preview: RecoveryPreview,
+  ): Promise<{
+    restored: boolean;
+    online: boolean;
+    recoveryChangeId: string;
+  }> =>
+    api.pluginControl<{
+      restored: boolean;
+      online: boolean;
+      recoveryChangeId: string;
+    }>(providerId, "recoveryRestore", preview.restoreArguments ?? {}),
+  bridgeCatalog: (
+    providerId: string,
+    query = "",
+    group = "",
+    offset = 0,
+  ): Promise<BridgeCatalog> =>
+    api.pluginControl<BridgeCatalog>(providerId, "catalog", {
+      query,
+      group,
+      offset,
     }),
-  setBridgeLaunchSilently: (silently: boolean) =>
-    invoke<{ launchSilently: boolean }>("bridge.setLaunchSilently", {
-      silently,
+  bridgeDescribe: (
+    providerId: string,
+    methodId: string,
+  ): Promise<BridgeMethodDetail> =>
+    api.pluginControl<BridgeMethodDetail>(providerId, "describe", {
+      methodId,
     }),
-  setBridgeLaunchBehavior: (autoStart: boolean, launchSilently: boolean) =>
-    invoke<{ autoStart: boolean; launchSilently: boolean }>(
-      "bridge.setLaunchBehavior",
-      {
-        autoStart,
-        launchSilently,
-      },
-    ),
   installPlugin: (path: string) =>
     invoke<{ id: string }>("plugin.install", { path }),
   installSkill: (path: string) =>

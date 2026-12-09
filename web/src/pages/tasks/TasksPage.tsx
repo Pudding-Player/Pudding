@@ -211,8 +211,12 @@ export function TasksPage({
                     <small>{formatTime(run.createdAt)}</small>
                   </div>
                   {run.error ? (
-                    <ErrorDetailsButton error={taskError(run.error)}>{taskLabels[run.state] ?? run.state}</ErrorDetailsButton>
-                  ) : <Badge>{taskLabels[run.state] ?? run.state}</Badge>}
+                    <ErrorDetailsButton error={taskError(run.error)}>
+                      {taskLabels[run.state] ?? run.state}
+                    </ErrorDetailsButton>
+                  ) : (
+                    <Badge>{taskLabels[run.state] ?? run.state}</Badge>
+                  )}
                   {isRunning(run) ? (
                     <Button
                       variant="subtle"
@@ -225,7 +229,10 @@ export function TasksPage({
                     </Button>
                   ) : (
                     task?.shortcut && (
-                      <Button variant="subtle" onClick={() => onOpenTask?.(task)}>
+                      <Button
+                        variant="subtle"
+                        onClick={() => onOpenTask?.(task)}
+                      >
                         查看任务
                       </Button>
                     )

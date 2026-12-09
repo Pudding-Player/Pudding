@@ -1,12 +1,5 @@
-//! 提供方的批次归一化结果；内核只处理调用配对与交接终态。
-use crate::{error::Error, model::ToolCall};
-
-pub(crate) struct BatchPlan {
-    pub merged: ToolCall,
-    pub member_indexes: Vec<usize>,
-    pub result_kind: String,
-    pub handoff: Option<Handoff>,
-}
+//! 后台计划交接后的结束说明与被跳过任务的错误。
+use crate::error::Error;
 
 pub(crate) struct Handoff {
     pub summary: String,

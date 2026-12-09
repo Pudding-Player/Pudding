@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '同步已发布标签；留空同步各通道最新版本'
+        description: "同步已发布标签；留空同步各通道最新版本"
         required: false
         type: string
 permissions:

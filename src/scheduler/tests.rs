@@ -110,6 +110,27 @@ fn fixture() -> Fixture {
             )
             .unwrap();
     }
+    tools
+        .register(
+            FunctionTool::new(
+                "fixture.dynamic",
+                "效果随参数变化",
+                json!({"type":"object","additionalProperties":false}),
+                "plugin:fixture:local",
+                |_| Ok(json!({"verification":{"status":"succeeded"}})),
+            )
+            .with_execution(ToolExecution {
+                effect: ToolEffect::LocalWrite,
+                effect_is_dynamic: true,
+                model_usage: ModelUsage::None,
+                unattended: UnattendedPolicy::Allowed,
+                cancellation: crate::extension::CancellationMode::Reliable,
+                verification: VerificationMode::None,
+                compensation: CompensationMode::None,
+                ..ToolExecution::default()
+            }),
+        )
+        .unwrap();
     let operation_store = Arc::new(
         crate::runtime::operation::operations::OperationStore::open(&config.storage.database)
             .unwrap(),
@@ -140,14 +161,10 @@ fn fixture() -> Fixture {
         stop: CancellationToken::new(),
         worker: Mutex::new(None),
         mutation: Mutex::new(()),
-        allowed_calls: Mutex::new(HashSet::new()),
         default_actions: Mutex::new(Default::default()),
     });
     let a = save_shortcut(&supervisor, "A", "内容命中关键字");
     let b = save_shortcut(&supervisor, "B", "");
-    service
-        .register_action("fixture.run", "plugin:fixture:local")
-        .unwrap();
     service.attach(&supervisor).unwrap();
     Fixture {
         service,
@@ -508,12 +525,12 @@ fn task_library_excludes_ineligible_bindings_before_search_and_pagination() {
         "只匹配不可用项",
         ShortcutBinding {
             action: Some(ShortcutCall {
-                tool: "fixture.close_tool".into(),
+                tool: "fixture.dynamic".into(),
                 arguments: json!({}),
             }),
             steps: vec![],
             prepare: vec![],
-            target_name: "未登记的动作".into(),
+            target_name: "不允许无人值守的动作".into(),
             application_name: "Fixture".into(),
         },
     );
@@ -1018,137 +1035,27 @@ fn headless_scheduler_does_not_run_or_cancel_queued_chats() {
 }
 
 #[test]
-fn plugin_manifest_flags_alone_do_not_authorize_scheduled_actions() {
+fn every_provider_shares_the_unattended_contract_without_registration() {
     let fixture = fixture();
-    fixture.service.allowed_calls.lock().unwrap().clear();
-    assert!(
-        fixture
-            .service
-            .create(input(&fixture))
-            .unwrap_err()
-            .user_message()
-            .contains("尚未登记")
-    );
-    assert!(fixture.calls.lock().unwrap().is_empty());
-}
-
-#[test]
-fn actual_bgi_group_wrapper_is_bounded_and_waits_without_changing_shortcut() {
-    let fixture = fixture();
-    let config = crate::AppConfig::load(&fixture.service.config_path).unwrap();
-    let mut tools = ToolRegistry::default();
-    crate::bridge::register_tools(
-        &mut tools,
-        Arc::new(crate::bridge::BgiClient::new(config.bridge)),
-    )
-    .unwrap();
-    assert_eq!(
-        tools.call("bgi.host.close", &json!({"processId":std::process::id()}))["ok"],
-        false
-    );
-    fixture.supervisor.update_extensions(
-        Arc::new(crate::extension::skills::SkillRegistry::default()),
-        Arc::new(tools),
-        vec![],
-    );
-    let id = uuid::Uuid::new_v4().to_string();
-    let mut definition = fixture.supervisor.tasks.definition(&fixture.a).unwrap();
-    definition.id = id.clone();
-    definition.name = "配置组任务".into();
-    let binding = ShortcutBinding {
-        action: Some(ShortcutCall {
-            tool: "bgi.api.invoke".into(),
-            arguments: json!({"methodId":"bgi.run_script_groups","arguments":{"groupNames":["已有配置组"]}}),
-        }),
-        steps: vec![],
-        prepare: vec![],
-        target_name: "已有配置组".into(),
-        application_name: "BetterGI".into(),
-    };
-    let nodes =
-        crate::runtime::operation::shortcuts::nodes(&binding, &catalog(&fixture.supervisor))
-            .unwrap();
-    let mut revision = task::compile(
-        &id,
-        1,
-        "配置组任务",
-        "",
-        nodes,
-        None,
-        &catalog(&fixture.supervisor),
-    )
-    .unwrap();
-    revision.shortcut = Some(binding);
-    fixture
-        .supervisor
-        .tasks
-        .create_definition(&definition)
-        .unwrap();
-    fixture.supervisor.tasks.save_revision(&revision).unwrap();
-    let schedule = fixture
-        .service
-        .create(ScheduleInput {
-            name: "定时配置组".into(),
-            trigger: Trigger::Daily {
-                local_times: vec!["20:00".into()],
-                interval_days: 1,
-                start_date: None,
-            },
-            entries: vec![EntryInput {
-                entry_id: None,
-                binding: Binding::Shortcut {
-                    shortcut_id: id.clone(),
-                    expected_published_revision: 1,
-                },
-            }],
-        })
-        .unwrap();
-    assert_eq!(schedule.entries[0].workflow.model_usage, ModelUsage::None);
-    if let TaskNode::Tool(node) = &schedule.entries[0].workflow.nodes[0] {
-        assert_eq!(node.arguments["arguments"]["waitForCompletion"], true);
-    } else {
-        panic!("节点类型不符");
-    }
-    let saved = fixture.supervisor.tasks.revision(&id, 1).unwrap();
-    for action in [DefaultAction::CloseGame, DefaultAction::CloseToolSoftware] {
-        let close = fixture
-            .service
-            .default_workflow(
-                &schedule.entries[0].workflow,
-                action,
-                &fixture.supervisor.execution_tool_definitions(),
-            )
-            .unwrap();
-        let TaskNode::Tool(node) = &close.nodes[0] else {
-            panic!("关闭动作不是固定工具节点")
-        };
-        match action {
-            DefaultAction::CloseGame => assert_eq!(
-                node.arguments,
-                json!({"methodId":"bgi.exit_game","arguments":{}})
-            ),
-            DefaultAction::CloseToolSoftware => {
-                assert_eq!(node.tool.as_deref(), Some("bgi.host.close"));
-                assert_eq!(node.arguments, json!({}));
-            }
-        }
-    }
-    if let TaskNode::Tool(node) = &saved.nodes[0] {
-        assert!(node.arguments["arguments"]["waitForCompletion"].is_null());
-    }
-    let mut unsafe_revision = schedule.entries[0].workflow.clone();
-    if let TaskNode::Tool(node) = &mut unsafe_revision.nodes[0] {
-        node.arguments["methodId"] = json!("bgi.delete_local_resource");
+    let schedule = fixture.service.create(input(&fixture)).unwrap();
+    assert_eq!(schedule.entries.len(), 3);
+    let mut workflow = schedule.entries[0].workflow.clone();
+    if let TaskNode::Tool(node) = &mut workflow.nodes[0] {
+        node.tool = Some("fixture.dynamic".into());
+        node.arguments = json!({});
     }
     assert!(
         fixture
             .service
             .prepare_workflow(
-                &mut unsafe_revision,
+                &mut workflow,
                 &fixture.supervisor.execution_tool_definitions()
             )
-            .is_err()
+            .unwrap_err()
+            .user_message()
+            .contains("不支持无人值守")
     );
+    assert!(fixture.calls.lock().unwrap().is_empty());
 }
 
 fn catalog(supervisor: &Supervisor) -> task::ToolCatalog {

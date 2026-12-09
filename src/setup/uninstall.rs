@@ -15,7 +15,7 @@ pub fn uninstall(archive: &Archive, directory: &Path, progress: Progress) -> Res
     let fallback = crate::config::fallback_directory();
     validate_installation(archive, directory, fallback.as_deref())?;
     progress(0.0, "正在移除文件…");
-    // 运行中的程序与 BetterGI 加载的桥都锁着自己的文件，动手之前先查一遍。
+    // 运行中的程序及其加载的原生组件锁着自己的文件，删除前先查占用。
     let mut programs = removals(archive, directory);
     cached_programs(&directory.join("bridge-cache"), &mut programs);
     if let Some(busy) = busy_program(&programs) {

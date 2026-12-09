@@ -74,9 +74,7 @@ try {
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.addInitScript(() =>
-    localStorage.setItem("pudding-locale", "zh"),
-  );
+  await page.addInitScript(() => localStorage.setItem("pudding-locale", "zh"));
   await page.route("**/ipc", async (route) => {
     const request = route.request().postDataJSON();
     calls.push(request);

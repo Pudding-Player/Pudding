@@ -48,9 +48,6 @@ fn batch(requests: Vec<Value>, concurrency: usize, completion: &str) -> ToolCall
         "order":if concurrency==1 {"sequential"} else {"parallel"},"completion":completion}),
     }
 }
-fn bridge(supervisor: &Supervisor) -> host::bridge::Bridge {
-    host::bridge::Bridge::new(supervisor.config.read().unwrap().bridge.clone()).unwrap()
-}
 struct Active(Arc<AtomicUsize>);
 impl Drop for Active {
     fn drop(&mut self) {
@@ -95,13 +92,7 @@ async fn unordered_search_refills_without_waiting_for_the_slowest_and_respects_l
     );
     let value = tokio::time::timeout(
         Duration::from_secs(3),
-        supervisor.search_batch(
-            &run,
-            &call,
-            &bridge(&supervisor),
-            &CancellationToken::new(),
-            &mut HashSet::new(),
-        ),
+        supervisor.search_batch(&run, &call, &CancellationToken::new(), &mut HashSet::new()),
     )
     .await
     .unwrap()
@@ -161,7 +152,6 @@ async fn dependencies_wait_for_all_results_and_distinguish_empty_from_failure() 
                 2,
                 "all",
             ),
-            &bridge(&supervisor),
             &CancellationToken::new(),
             &mut HashSet::new(),
         )
@@ -218,7 +208,6 @@ async fn first_hit_returns_without_slowest_and_cancels_unfinished_work() {
                 2,
                 "firstHit",
             ),
-            &bridge(&supervisor),
             &CancellationToken::new(),
             &mut HashSet::new(),
         )
@@ -262,13 +251,7 @@ async fn invalid_batch_is_rejected_before_any_request_and_sequential_order_is_pr
     bad.arguments["concurrency"] = json!(5);
     assert!(
         supervisor
-            .search_batch(
-                &run,
-                &bad,
-                &bridge(&supervisor),
-                &CancellationToken::new(),
-                &mut HashSet::new()
-            )
+            .search_batch(&run, &bad, &CancellationToken::new(), &mut HashSet::new())
             .await
             .is_err()
     );
@@ -276,13 +259,7 @@ async fn invalid_batch_is_rejected_before_any_request_and_sequential_order_is_pr
     bad.arguments["requests"][1]["tool"] = json!("workspace.write");
     assert!(
         supervisor
-            .search_batch(
-                &run,
-                &bad,
-                &bridge(&supervisor),
-                &CancellationToken::new(),
-                &mut HashSet::new()
-            )
+            .search_batch(&run, &bad, &CancellationToken::new(), &mut HashSet::new())
             .await
             .is_err()
     );
@@ -290,13 +267,7 @@ async fn invalid_batch_is_rejected_before_any_request_and_sequential_order_is_pr
     bad.arguments["requests"][0]["after"] = json!(["b"]);
     assert!(
         supervisor
-            .search_batch(
-                &run,
-                &bad,
-                &bridge(&supervisor),
-                &CancellationToken::new(),
-                &mut HashSet::new()
-            )
+            .search_batch(&run, &bad, &CancellationToken::new(), &mut HashSet::new())
             .await
             .is_err()
     );
@@ -304,13 +275,7 @@ async fn invalid_batch_is_rejected_before_any_request_and_sequential_order_is_pr
     bad.arguments["requests"][1]["arguments"] = json!({"unknown":1});
     assert!(
         supervisor
-            .search_batch(
-                &run,
-                &bad,
-                &bridge(&supervisor),
-                &CancellationToken::new(),
-                &mut HashSet::new()
-            )
+            .search_batch(&run, &bad, &CancellationToken::new(), &mut HashSet::new())
             .await
             .is_err()
     );
@@ -323,13 +288,7 @@ async fn invalid_batch_is_rejected_before_any_request_and_sequential_order_is_pr
     );
     assert!(
         supervisor
-            .search_batch(
-                &run,
-                &bad,
-                &bridge(&supervisor),
-                &CancellationToken::new(),
-                &mut HashSet::new()
-            )
+            .search_batch(&run, &bad, &CancellationToken::new(), &mut HashSet::new())
             .await
             .is_err()
     );
@@ -337,24 +296,12 @@ async fn invalid_batch_is_rejected_before_any_request_and_sequential_order_is_pr
     bad.arguments["requests"][1]["tool"] = json!("search.batch");
     assert!(
         supervisor
-            .search_batch(
-                &run,
-                &bad,
-                &bridge(&supervisor),
-                &CancellationToken::new(),
-                &mut HashSet::new()
-            )
+            .search_batch(&run, &bad, &CancellationToken::new(), &mut HashSet::new())
             .await
             .is_err()
     );
     supervisor
-        .search_batch(
-            &run,
-            &good,
-            &bridge(&supervisor),
-            &CancellationToken::new(),
-            &mut HashSet::new(),
-        )
+        .search_batch(&run, &good, &CancellationToken::new(), &mut HashSet::new())
         .await
         .unwrap();
     assert_eq!(*calls.lock().unwrap(), vec![json!(0), json!(1)]);
@@ -392,10 +339,9 @@ async fn cancelling_a_search_batch_drops_inflight_waits_without_launching_the_qu
         abort.cancel();
     };
     let call = batch(vec![request("first", 0), request("queued", 1)], 1, "all");
-    let native = bridge(&supervisor);
     let mut exposed = HashSet::new();
     let (value, _) = tokio::join!(
-        supervisor.search_batch(&run, &call, &native, &token, &mut exposed),
+        supervisor.search_batch(&run, &call, &token, &mut exposed),
         finish
     );
     assert!(matches!(value, Err(Error::Cancelled)));
@@ -428,13 +374,7 @@ async fn timeout_is_an_unfinished_barrier_not_an_empty_result() {
     let mut call = batch(vec![request("slow", 0), request("queued", 1)], 1, "all");
     call.arguments["timeoutMs"] = json!(1000);
     let value = supervisor
-        .search_batch(
-            &run,
-            &call,
-            &bridge(&supervisor),
-            &CancellationToken::new(),
-            &mut HashSet::new(),
-        )
+        .search_batch(&run, &call, &CancellationToken::new(), &mut HashSet::new())
         .await
         .unwrap();
     assert_eq!(value["allSettled"], false);

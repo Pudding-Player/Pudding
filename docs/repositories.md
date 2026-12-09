@@ -8,7 +8,7 @@ Pudding 主仓维护主程序、Android 工程、通用插件与组装入口。W
 | --- | --- | --- |
 | Pudding | 工程根目录 | 主程序、Android UI、通用插件、公共协议生成器与安装组装 |
 | Pudding-UI | packages/ui/ | React 组件、图标、动效及独立 Moduloom 预览 |
-| Pudding-BGI-Bridge | `bridges/bgi/` | `bgi-bridge/`、`plugins/bgi/` |
+| Pudding-BGI-Bridge | `bridges/bgi/` | `bgi-bridge/`、`plugins/bgi/`（提供者源码 `provider/`、原生件 `bridge/`） |
 | Pudding-March7th-Bridge | `bridges/march7th/` | `plugins/march7th/` |
 | Pudding-ZZZ-Bridge | `bridges/zzz/` | `plugins/zzz/` |
 | Pudding-MAAEnd-Bridge | `bridges/maaend/` | `plugins/maaend/` |
@@ -35,7 +35,7 @@ pnpm run dist
 
 GitHub Actions 与显式 `--locked` 构建使用锁定 SHA；拒绝未提交的桥源码。主仓只跟踪四个仓库的明确提交，不在发布时取分支最新值。私有桥仓需要在主仓配置仅能读取这些仓库的 Actions secret `BRIDGE_READ_TOKEN`；脚本只在 Git 子进程环境中使用，不写入 URL、文件或凭据配置。公开桥仓不需要该 secret。
 
-构建顺序：获取 UI 子模块与桥源码 → 编译启用的桥 → 构建 @pudding/ui → 构建主仓 Web → Rust 编译并嵌入 target/ui → 按清单组装 target/setup/staging → 生成载荷和安装包。当前仅 BGI 桥随安装包分发，插件位于 plugins/bgi，原生组件位于 bridge/。三月七、ZZZ、MAAEnd 在锁定清单中设置 enabled=false、bundled=false，暂不获取、构建、加载或分发；恢复时重新启用对应条目。
+构建顺序：获取 UI 子模块与桥源码 → 编译启用的桥 → 构建 @pudding/ui → 构建主仓 Web → Rust 编译并嵌入 target/ui → 按清单组装 target/setup/staging → 生成载荷和安装包。当前仅 BGI 桥随安装包分发：主程序按 schemaVersion 2 插件清单启动外置 stdio 提供者执行 BGI，提供者 `pudding-bgi-provider.exe` 位于插件目录 plugins/bgi 根，桥 native files 与空示例位于其 bridge/ 下；主程序只为提供者进程提供通用的 `PUDDING_PLUGIN_DATA_DIR`。三月七、ZZZ、MAAEnd 在锁定清单中设置 enabled=false、bundled=false，暂不获取、构建、加载或分发；恢复时重新启用对应条目。
 
 主仓 `packages/bridge-disclosure/` 是公共协议生成输入的唯一维护位置。生成器把协议与各桥清单编译成桥仓内的 generated 头文件；更新需在对应桥仓分别提交。桥仓生产构建只使用已提交的生成结果，不向主仓反向获取代码。
 

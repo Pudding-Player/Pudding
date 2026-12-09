@@ -269,7 +269,8 @@ const zh = {
     copy: "复制访问链接",
     copied: "已复制访问链接",
     accessTitle: "打开 Pudding 的访问链接",
-    accessHint: "在电脑端的设置中开启「局域网控制」，复制访问链接，再用此设备打开。",
+    accessHint:
+      "在电脑端的设置中开启「局域网控制」，复制访问链接，再用此设备打开。",
     expired: "访问链接或会话已失效，请从电脑重新复制链接。",
     offline: "无法连接电脑，请确认 Pudding 正在运行且两台设备连接同一网络。",
     updateOnDesktop: "请在电脑端安装更新",
@@ -280,7 +281,7 @@ const zh = {
     exit: "退出设置",
     general: "通用",
     models: "模型",
-    bettergi: "BetterGI",
+    connections: "连接",
     sponsor: "赞助作者",
     about: "关于",
     theme: "主题",
@@ -348,13 +349,16 @@ const zh = {
     done: "完成",
     dismiss: "跳过引导",
     sidebar: "收起或展开侧栏",
-    sidebarText: "点击左上角的图标可收起或展开侧栏。收起后，原位置会显示侧栏开关。",
-    sidebarSwipeText: "点左上角的按钮或向右滑动展开侧栏，向左滑动或点侧栏外部收起。",
+    sidebarText:
+      "点击左上角的图标可收起或展开侧栏。收起后，原位置会显示侧栏开关。",
+    sidebarSwipeText:
+      "点左上角的按钮或向右滑动展开侧栏，向左滑动或点侧栏外部收起。",
     tasksText: "把常用操作保存为快捷任务，需要时从这里运行。",
     schedulesText: "给快捷任务指定日期或设置重复时间，到点自动运行。",
     extensions: "技能与插件",
     extensionsText: "在「工具与扩展」查看和管理技能与插件。",
-    settingsText: "点击左下角的账户按钮，再打开「设置」。主题、模型和其他偏好都在这里调整。",
+    settingsText:
+      "点击左下角的账户按钮，再打开「设置」。主题、模型和其他偏好都在这里调整。",
   },
 
   aiSetup: {
@@ -455,15 +459,15 @@ const zh = {
 
   bridge: {
     connecting: "正在连接",
-    connectingNote: "正在连接 BetterGI。",
-    bgRunning: "BetterGI 正在运行。",
-    bgNotRunning: "BetterGI 未运行，连接时会自动启动它。",
-    bgNotRunningManual: "请先打开 BetterGI，再连接。",
-    connectButton: "连接 BetterGI",
+    connectingNote: "正在连接软件。",
+    bgRunning: "软件正在运行。",
+    bgNotRunning: "软件未运行，连接时会自动启动它。",
+    bgNotRunningManual: "请先打开软件，再连接。",
+    connectButton: "连接软件",
     reconnect: "重新连接",
     connectingShort: "连接中…",
     launchBehavior: "自启动",
-    launchBehaviorHint: "打开软件时自动启动BetterGI",
+    launchBehaviorHint: "打开 Pudding 时自动启动软件",
     launchSilent: "后台启动",
     launchOff: "关闭",
     launchVisible: "显示窗口",
@@ -489,17 +493,17 @@ const zh = {
     backupItemsCount: (n: number) => `等 ${n} 项`,
     actionBackup: "操作前的备份",
     configBackup: "配置备份",
-    configRestored: "配置已恢复。请重新启动 BetterGI。",
+    configRestored: "配置已恢复。请重新启动软件。",
     restoreConfig: "恢复配置",
     confirmRestore: "确认恢复",
     restoring: "恢复中…",
     addrLabel: "地址",
     recoveryHeading: "配置恢复",
     recoveryDesc: "还原之前的配置",
-    recoveryNotice: "请先退出 BetterGI，再恢复配置。",
+    recoveryNotice: "请先退出软件，再恢复配置。",
     restoreAction: "恢复",
     recoveryEmpty: "还没有可恢复的备份。",
-    recoveryNote: "把 BetterGI 的配置恢复到这次备份。当前配置会另存一份。",
+    recoveryNote: "把软件的配置恢复到这次备份。当前配置会另存一份。",
   },
 
   bridgeRecovery: {
@@ -513,7 +517,7 @@ const zh = {
     off: "关闭",
     restoreUnconfirmed: "恢复结果尚未确认，请刷新后核对。",
     restoredOnline: "所选设置已恢复并生效，其他设置保留。",
-    restoredOffline: "配置已恢复，重新启动 BetterGI 后生效。",
+    restoredOffline: "配置已恢复，重新启动软件后生效。",
     loadingShort: "正在读取",
     refreshRecords: "刷新记录",
     viewUndoRestore: "查看并撤销本次恢复",
@@ -540,7 +544,7 @@ const zh = {
     modeFull: "完整配置",
     restoreTo: (path: string) => `恢复到：${path}`,
     fullWarning:
-      "将替换整份配置，不恢复脚本、路线或配置组。恢复前请退出 BetterGI。",
+      "将用这次备份替换整份配置，当前配置会被覆盖。恢复前请退出软件。",
     noChange: "无变化",
     relatedChange: "联动设置",
     willOverwriteLater: "将覆盖后续修改",
@@ -548,6 +552,17 @@ const zh = {
     currentValue: "当前值",
     restoreValue: "恢复为",
     refreshPreview: "刷新预览",
+  },
+
+  connection: {
+    title: "软件连接",
+    pick: "选择软件",
+    connect: "连接",
+    disconnect: "断开连接",
+    disconnecting: "断开中…",
+    connectedDetail: "软件已连接。",
+    disconnectedDetail: "软件未连接。",
+    none: "还没有可以在这里管理连接的软件。",
   },
 
   apiExplorer: {
@@ -883,7 +898,8 @@ const en: Dict = {
 
   lan: {
     title: "LAN control",
-    description: "When enabled, devices on the same network can open Pudding at the configured address.",
+    description:
+      "When enabled, devices on the same network can open Pudding at the configured address.",
     address: "LAN web address",
     editAddress: "Edit LAN web address",
     saveAddress: "Save LAN web address",
@@ -892,9 +908,12 @@ const en: Dict = {
     copy: "Copy access link",
     copied: "Access link copied",
     accessTitle: "Open a Pudding access link",
-    accessHint: "Enable LAN control in Settings on your computer. Copy the access link and open it on this device.",
-    expired: "The access link or session has expired. Copy the link again from your computer.",
-    offline: "Cannot reach your computer. Check that Pudding is running and both devices are on the same network.",
+    accessHint:
+      "Enable LAN control in Settings on your computer. Copy the access link and open it on this device.",
+    expired:
+      "The access link or session has expired. Copy the link again from your computer.",
+    offline:
+      "Cannot reach your computer. Check that Pudding is running and both devices are on the same network.",
     updateOnDesktop: "Install updates on your computer",
   },
 
@@ -903,7 +922,7 @@ const en: Dict = {
     exit: "Exit settings",
     general: "General",
     models: "Models",
-    bettergi: "BetterGI",
+    connections: "Connections",
     sponsor: "Support the author",
     about: "About",
     theme: "Theme",
@@ -975,13 +994,18 @@ const en: Dict = {
     done: "Finish",
     dismiss: "Skip tour",
     sidebar: "Show or hide the sidebar",
-    sidebarText: "Select the icon in the top-left corner to show or hide the sidebar. When hidden, the same spot shows the sidebar control.",
-    sidebarSwipeText: "Tap the button at the top left or swipe right to open the sidebar. Swipe left or tap outside it to close it.",
-    tasksText: "Save common actions as quick tasks and run them here when you need them.",
-    schedulesText: "Choose a date or repeat interval to run a quick task automatically.",
+    sidebarText:
+      "Select the icon in the top-left corner to show or hide the sidebar. When hidden, the same spot shows the sidebar control.",
+    sidebarSwipeText:
+      "Tap the button at the top left or swipe right to open the sidebar. Swipe left or tap outside it to close it.",
+    tasksText:
+      "Save common actions as quick tasks and run them here when you need them.",
+    schedulesText:
+      "Choose a date or repeat interval to run a quick task automatically.",
     extensions: "Skills and plugins",
     extensionsText: "Open Tools and Extensions to manage skills and plugins.",
-    settingsText: "Select the account button in the lower-left corner, then open Settings to change themes, models, and other preferences.",
+    settingsText:
+      "Select the account button in the lower-left corner, then open Settings to change themes, models, and other preferences.",
   },
 
   aiSetup: {
@@ -1085,15 +1109,15 @@ const en: Dict = {
 
   bridge: {
     connecting: "Connecting",
-    connectingNote: "Connecting to BetterGI.",
-    bgRunning: "BetterGI is running.",
-    bgNotRunning: "BetterGI is not running; connecting will start it.",
-    bgNotRunningManual: "Open BetterGI before connecting.",
-    connectButton: "Connect BetterGI",
+    connectingNote: "Connecting to the software.",
+    bgRunning: "The software is running.",
+    bgNotRunning: "The software is not running; connecting will start it.",
+    bgNotRunningManual: "Open the software before connecting.",
+    connectButton: "Connect software",
     reconnect: "Reconnect",
     connectingShort: "Connecting…",
     launchBehavior: "Automatic launch",
-    launchBehaviorHint: "Start BetterGI when opening the app",
+    launchBehaviorHint: "Start the software when opening Pudding",
     launchSilent: "Start in background",
     launchOff: "Off",
     launchVisible: "Show window",
@@ -1119,18 +1143,18 @@ const en: Dict = {
     backupItemsCount: (n: number) => `+ ${n} more`,
     actionBackup: "Pre-action backup",
     configBackup: "Config backup",
-    configRestored: "Config restored. Please restart BetterGI.",
+    configRestored: "Config restored. Please restart the software.",
     restoreConfig: "Restore config",
     confirmRestore: "Confirm restore",
     restoring: "Restoring…",
     addrLabel: "Address",
     recoveryHeading: "Config recovery",
     recoveryDesc: "Restore an earlier configuration",
-    recoveryNotice: "Quit BetterGI before restoring the config.",
+    recoveryNotice: "Quit the software before restoring the config.",
     restoreAction: "Restore",
     recoveryEmpty: "No restorable backups yet.",
     recoveryNote:
-      "Restores BetterGI's config to this backup. The current config is saved aside first.",
+      "Restores the software's config to this backup. The current config is saved aside first.",
   },
 
   bridgeRecovery: {
@@ -1146,7 +1170,8 @@ const en: Dict = {
       "The restore result is unconfirmed. Refresh and check again.",
     restoredOnline:
       "The selected settings are restored and active; other settings are kept.",
-    restoredOffline: "Config restored. Restart BetterGI for it to take effect.",
+    restoredOffline:
+      "Config restored. Restart the software for it to take effect.",
     loadingShort: "Reading",
     refreshRecords: "Refresh records",
     viewUndoRestore: "View and undo this restore",
@@ -1175,7 +1200,7 @@ const en: Dict = {
     modeFull: "Full config",
     restoreTo: (path: string) => `Restore to: ${path}`,
     fullWarning:
-      "Replaces the entire config. Scripts, routes, and config groups are not restored. Quit BetterGI first.",
+      "Replaces the entire config with this backup. The current config will be overwritten. Quit the software first.",
     noChange: "No change",
     relatedChange: "Linked setting",
     willOverwriteLater: "Will overwrite later changes",
@@ -1183,6 +1208,17 @@ const en: Dict = {
     currentValue: "Current",
     restoreValue: "Restore to",
     refreshPreview: "Refresh preview",
+  },
+
+  connection: {
+    title: "Software connections",
+    pick: "Select software",
+    connect: "Connect",
+    disconnect: "Disconnect",
+    disconnecting: "Disconnecting…",
+    connectedDetail: "The software is connected.",
+    disconnectedDetail: "The software is not connected.",
+    none: "No software can be managed here yet.",
   },
 
   apiExplorer: {

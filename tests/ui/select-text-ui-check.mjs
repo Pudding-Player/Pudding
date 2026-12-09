@@ -12,7 +12,10 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import { chromium } from "playwright";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const root = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../..",
+);
 const tempRoot = path.join(root, "target", ".tmp", "select-text");
 fs.mkdirSync(tempRoot, { recursive: true });
 process.env.TEMP = tempRoot;
@@ -102,14 +105,14 @@ try {
         .locator(".model-form [data-ui='select-trigger']")
         .first()
         .click();
-      await page
-        .getByRole("option", { name: "智谱 GLM", exact: true })
-        .click();
+      await page.getByRole("option", { name: "智谱 GLM", exact: true }).click();
       await page.waitForTimeout(150);
       // 假密钥只为过表单必填校验；model.list 由 fake IPC 返回，不出网。
       await page.locator(".key-field input").fill("fixture-key");
       await page.getByRole("button", { name: "获取模型", exact: true }).click();
-      const modelSelect = page.locator(".model-pick [data-ui='select-trigger']");
+      const modelSelect = page.locator(
+        ".model-pick [data-ui='select-trigger']",
+      );
       await modelSelect.waitFor();
       assert.equal(
         (await modelSelect.locator("span").textContent()).trim(),
@@ -119,26 +122,29 @@ try {
 
       // 墨迹测量：Canvas 上下伸 + DOM 文本行盒 vs 元素盒，均要求有正余量。
       const measure = (selector) =>
-        page.locator(selector).first().evaluate((el) => {
-          const cs = getComputedStyle(el);
-          const ctx = document.createElement("canvas").getContext("2d");
-          ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
-          const m = ctx.measureText(el.textContent);
-          const range = document.createRange();
-          range.selectNodeContents(el);
-          const text = range.getBoundingClientRect();
-          const box = el.getBoundingClientRect();
-          return {
-            canvasInk: m.actualBoundingBoxAscent + m.actualBoundingBoxDescent,
-            boxHeight: box.height,
-            marginTop: text.top - box.top,
-            marginBottom: box.bottom - text.bottom,
-            overflowX: el.scrollWidth - el.clientWidth,
-            textOverflow: cs.textOverflow,
-            lineHeight: cs.lineHeight,
-            fontSizePx: parseFloat(cs.fontSize),
-          };
-        });
+        page
+          .locator(selector)
+          .first()
+          .evaluate((el) => {
+            const cs = getComputedStyle(el);
+            const ctx = document.createElement("canvas").getContext("2d");
+            ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+            const m = ctx.measureText(el.textContent);
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            const text = range.getBoundingClientRect();
+            const box = el.getBoundingClientRect();
+            return {
+              canvasInk: m.actualBoundingBoxAscent + m.actualBoundingBoxDescent,
+              boxHeight: box.height,
+              marginTop: text.top - box.top,
+              marginBottom: box.bottom - text.bottom,
+              overflowX: el.scrollWidth - el.clientWidth,
+              textOverflow: cs.textOverflow,
+              lineHeight: cs.lineHeight,
+              fontSizePx: parseFloat(cs.fontSize),
+            };
+          });
       const checkVertical = (info, label) => {
         assert.ok(
           info.boxHeight + 0.5 >= info.canvasInk,
@@ -154,7 +160,11 @@ try {
         await measure(".model-pick [data-ui='select-trigger'] > span"),
         `dsf${dsf}/${theme} trigger`,
       );
-      assert.equal(triggerInfo.textOverflow, "ellipsis", "trigger 保留横向省略");
+      assert.equal(
+        triggerInfo.textOverflow,
+        "ellipsis",
+        "trigger 保留横向省略",
+      );
 
       // 打开菜单：选项文字同样不裁（strong 承载模型名）。
       await modelSelect.click();
@@ -205,7 +215,9 @@ try {
         dsf,
         theme,
         triggerLineHeight: triggerInfo.lineHeight,
-        triggerBoxVsInk: +(triggerInfo.boxHeight - triggerInfo.canvasInk).toFixed(2),
+        triggerBoxVsInk: +(
+          triggerInfo.boxHeight - triggerInfo.canvasInk
+        ).toFixed(2),
         optionMarginBottom: +optionInfo.marginBottom.toFixed(2),
         longNameOverflowX: longInfo.overflowX,
         keyboardPick: "glm-4.7",

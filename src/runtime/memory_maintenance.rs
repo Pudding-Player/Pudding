@@ -156,11 +156,17 @@ impl crate::runtime::Supervisor {
         self.config.read().unwrap().runtime.memory_enabled
     }
 
-    pub(crate) fn update_memory_enabled(&self, enabled: bool) -> Result<()> {
+    pub(crate) fn update_memory_enabled(
+        &self,
+        enabled: bool,
+        persist: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        // 开关值与持久化一致才算生效：任一步失败都不改内存状态。
         if self.memory_enabled() == enabled {
-            return Ok(());
+            return persist();
         }
         self.memory.invalidate_contexts()?;
+        persist()?;
         self.config.write().unwrap().runtime.memory_enabled = enabled;
         if !enabled && let Some(control) = self.memory_learning.lock().unwrap().as_ref() {
             control.cancel.cancel();

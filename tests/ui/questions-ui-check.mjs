@@ -357,9 +357,7 @@ try {
       /^WebSocket connection to 'ws:\/\/127\.0\.0\.1[:/]/.test(text);
     if (!isViteHmrNoise) consoleErrors.push(text);
   });
-  await page.addInitScript(() =>
-    localStorage.setItem("pudding-locale", "zh"),
-  );
+  await page.addInitScript(() => localStorage.setItem("pudding-locale", "zh"));
   const answerCalls = () =>
     calls.filter((call) => call.method === "run.question.answer");
   const cardCount = () => page.locator(".pending-request-card").count();

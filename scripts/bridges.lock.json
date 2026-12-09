@@ -5,7 +5,8 @@
       "id": "bgi",
       "repository": "https://github.com/Pudding-Player/Pudding-BGI-Bridge.git",
       "path": "bridges/bgi",
-      "revision": "4a52631913eff698f69ac10fec6088d36adeed6f",
+      "build": "bgi-bridge/build.cmd",
+      "revision": "88ec9674800a82d2deb103c8a0b3a92eda0c4abd",
       "bundled": true,
       "binaries": [
         "BgiBridge.Injector.exe",
@@ -16,8 +17,14 @@
         "BgiBridge.Recovery.exe",
         "BgiBridge.Recovery.dll",
         "BgiBridge.Recovery.runtimeconfig.json",
-        "BgiBridge.Recovery.deps.json"
-      ]
+        "BgiBridge.Recovery.deps.json",
+        "pudding-bgi-provider.exe"
+      ],
+      "provider": {
+        "build": "plugins/bgi/provider/build.cmd",
+        "executable": "pudding-bgi-provider.exe",
+        "template": "bgi-bridge/bridge.config.example.json"
+      }
     },
     {
       "id": "march7th",
@@ -25,10 +32,7 @@
       "path": "bridges/march7th",
       "revision": "baa6a32ddb3316187b657379b5fc47b98fcb21ba",
       "bundled": false,
-      "binaries": [
-        "march7th_bridge.dll",
-        "march7th_injector.exe"
-      ],
+      "binaries": ["march7th_bridge.dll", "march7th_injector.exe"],
       "enabled": false
     },
     {
@@ -37,10 +41,7 @@
       "path": "bridges/zzz",
       "revision": "d0dee43d4d0476cd43f2db7f6e6d207a71e706ec",
       "bundled": false,
-      "binaries": [
-        "zzz_bridge.dll",
-        "zzz_injector.exe"
-      ],
+      "binaries": ["zzz_bridge.dll", "zzz_injector.exe"],
       "enabled": false
     },
     {
@@ -49,9 +50,7 @@
       "path": "bridges/maaend",
       "revision": "c40821152fc67366dd109f9dac8377ada8c905e8",
       "bundled": false,
-      "binaries": [
-        "maaend-bridge.exe"
-      ],
+      "binaries": ["maaend-bridge.exe"],
       "enabled": false
     }
   ]

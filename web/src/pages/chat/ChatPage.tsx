@@ -32,7 +32,11 @@ import {
   taskLabels,
   useSession,
 } from "../../session";
-import { ErrorDetailsButton, useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
+import {
+  ErrorDetailsButton,
+  useErrorMessage,
+  useMessage,
+} from "@pudding/ui/overlay/Message";
 import type {
   Bootstrap,
   QuestionAnswers,
@@ -180,9 +184,10 @@ export function ChatPage({
     [bootstrap.tools, bootstrap.runtimeToolLabels],
   );
   const message = useMessage();
-  const runProblem = task && !busy && ["failed", "partial", "blocked"].includes(task.state)
-    ? task.error || task.result || taskLabels[task.state]
-    : undefined;
+  const runProblem =
+    task && !busy && ["failed", "partial", "blocked"].includes(task.state)
+      ? task.error || task.result || taskLabels[task.state]
+      : undefined;
   useErrorMessage(runProblem, task?.id);
   useErrorMessage(data.error, conversationId);
   const [now, setNow] = useState(Date.now());
@@ -351,8 +356,7 @@ export function ChatPage({
     } catch {
       /* 存的内容不是合法 JSON。 */
     }
-    const clientKey =
-      pending?.prompt === value ? pending.key : createId();
+    const clientKey = pending?.prompt === value ? pending.key : createId();
     const attempt = JSON.stringify({ key: clientKey, prompt: value });
     sessionStorage.setItem(retryKey, attempt);
     const submission = { edited: false };
@@ -392,10 +396,7 @@ export function ChatPage({
         if (!origin && ownsDraft) {
           const latest = localStorage.getItem(draftKey) ?? "";
           if (latest !== "") {
-            localStorage.setItem(
-              `pudding-draft:${run.conversationId}`,
-              latest,
-            );
+            localStorage.setItem(`pudding-draft:${run.conversationId}`, latest);
             // 迁移完成清掉 new 键，同一段草稿不在下次新建对话时重现。
             localStorage.removeItem(draftKey);
             notifyDraftChange();
@@ -474,7 +475,9 @@ export function ChatPage({
   const canStopTask = busy || task?.state === "blocked";
   // 运行中有可发送的草稿时，发送与停止共用同一个按钮位。
   const composerAction =
-    interrupting || (!sending && canStopTask && !canSendDraft) ? "stop" : "send";
+    interrupting || (!sending && canStopTask && !canSendDraft)
+      ? "stop"
+      : "send";
   const actionLabel =
     composerAction === "send"
       ? t.chat.send
@@ -483,7 +486,7 @@ export function ChatPage({
         : waitingForUser
           ? t.chat.cancelTask
           : t.chat.stop;
-  // 问答按真实剩余空间伸展，保留输入框和至少 112px 历史；不再固定卡死 320px。
+  // 问答按真实剩余空间伸展，保留输入框和至少 112px 历史。
   // 仅观察工作区/输入框高度，避免问答面板自身尺寸反馈造成抖动。
   useLayoutEffect(() => {
     const ws = workspace.current;
@@ -667,7 +670,11 @@ export function ChatPage({
             // 任意运行/等待态都保持可编辑：草稿随时可写，发送会打断上一轮。
             placeholder={t.chat.composerPlaceholderNew}
             value={prompt}
-            enterKeyHint={localStorage.getItem("pudding-send-key") === "modifier" ? "enter" : "send"}
+            enterKeyHint={
+              localStorage.getItem("pudding-send-key") === "modifier"
+                ? "enter"
+                : "send"
+            }
             highlightTerms={invocableSkills.flatMap((skill) => [
               `$${skill.name}`,
               `$${skillCommandName(skill)}`,
@@ -780,7 +787,11 @@ export function ChatPage({
             <div className="composer-submit">
               {runProblem && <ErrorDetailsButton error={runProblem} />}
               {task?.state === "blocked" && (
-                <IconButton aria-label={t.common.retry} title={t.common.retry} onClick={() => void act(() => api.resumeTask(task.id))}>
+                <IconButton
+                  aria-label={t.common.retry}
+                  title={t.common.retry}
+                  onClick={() => void act(() => api.resumeTask(task.id))}
+                >
                   <RefreshIcon className="button-icon" />
                 </IconButton>
               )}
@@ -828,7 +839,9 @@ export function ChatPage({
                     : actionLabel
                 }
                 disabled={composerAction === "send" && !canSendDraft}
-                onClick={composerAction === "stop" ? stopTask : () => void send()}
+                onClick={
+                  composerAction === "stop" ? stopTask : () => void send()
+                }
               />
             </div>
           </div>

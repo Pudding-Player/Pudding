@@ -94,7 +94,8 @@
 }
 
 :is(.driver-active, :root:has(.sd-dialog-layer))
-  .title-bar-controls .title-bar-button:not(:hover) {
+  .title-bar-controls
+  .title-bar-button:not(:hover) {
   color: var(--text);
 }
 

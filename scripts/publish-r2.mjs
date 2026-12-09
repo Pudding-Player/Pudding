@@ -19,7 +19,13 @@ if (![account, bucket, access, secret].every(Boolean))
   throw Error("缺少 R2 发布凭据或桶配置");
 const host = `${account}.r2.cloudflarestorage.com`;
 
-async function s3(method, objectKey, body = Buffer.alloc(0), extra = {}, query = {}) {
+async function s3(
+  method,
+  objectKey,
+  body = Buffer.alloc(0),
+  extra = {},
+  query = {},
+) {
   const path =
     "/" + [bucket, ...objectKey.split("/")].map(encodeURIComponent).join("/");
   const timestamp = new Date().toISOString().replace(/[:-]|\.\d{3}/g, "");
@@ -32,8 +38,15 @@ async function s3(method, objectKey, body = Buffer.alloc(0), extra = {}, query =
   };
   const names = Object.keys(headers).sort();
   const signed = names.join(";");
-  const encode = value => encodeURIComponent(value).replace(/[!'()*]/g, char => "%" + char.charCodeAt(0).toString(16).toUpperCase());
-  const canonicalQuery = Object.entries(query).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${encode(key)}=${encode(value)}`).join("&");
+  const encode = (value) =>
+    encodeURIComponent(value).replace(
+      /[!'()*]/g,
+      (char) => "%" + char.charCodeAt(0).toString(16).toUpperCase(),
+    );
+  const canonicalQuery = Object.entries(query)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${encode(key)}=${encode(value)}`)
+    .join("&");
   const canonical = [
     method,
     path,
@@ -51,23 +64,41 @@ async function s3(method, objectKey, body = Buffer.alloc(0), extra = {}, query =
     .update(`AWS4-HMAC-SHA256\n${timestamp}\n${scope}\n${hash(canonical)}`)
     .digest("hex");
   headers.Authorization = `AWS4-HMAC-SHA256 Credential=${access}/${scope}, SignedHeaders=${signed}, Signature=${signature}`;
-  return fetch(`https://${host}${path}${canonicalQuery ? "?" + canonicalQuery : ""}`, {
-    method,
-    headers,
-    ...(method === "PUT" ? { body } : {}),
-    signal: AbortSignal.timeout(120000),
-  });
+  return fetch(
+    `https://${host}${path}${canonicalQuery ? "?" + canonicalQuery : ""}`,
+    {
+      method,
+      headers,
+      ...(method === "PUT" ? { body } : {}),
+      signal: AbortSignal.timeout(120000),
+    },
+  );
 }
 
 async function bucketObjects() {
-  const objects = []; let token; const seen = new Set();
+  const objects = [];
+  let token;
+  const seen = new Set();
   do {
-    const response = await requireSuccess(await s3("GET", "", Buffer.alloc(0), {}, {
-      "list-type": "2", "max-keys": "1000", ...(token ? { "continuation-token": token } : {}),
-    }), "读取容量清单");
+    const response = await requireSuccess(
+      await s3(
+        "GET",
+        "",
+        Buffer.alloc(0),
+        {},
+        {
+          "list-type": "2",
+          "max-keys": "1000",
+          ...(token ? { "continuation-token": token } : {}),
+        },
+      ),
+      "读取容量清单",
+    );
     const page = parseListing(await response.text());
-    objects.push(...page.objects); token = page.next;
-    if (objects.length > 10000 || (token && seen.has(token))) throw Error("R2 对象或分页超出安全范围，停止发布");
+    objects.push(...page.objects);
+    token = page.next;
+    if (objects.length > 10000 || (token && seen.has(token)))
+      throw Error("R2 对象或分页超出安全范围，停止发布");
     if (token) seen.add(token);
   } while (token);
   return objects;
@@ -84,7 +115,8 @@ async function requireSuccess(response, operation) {
 }
 
 const size = (await stat(file)).size;
-if (size > 256 * 1024 * 1024) throw Error("安装包超出客户端支持的 256 MiB 上限，停止发布");
+if (size > 256 * 1024 * 1024)
+  throw Error("安装包超出客户端支持的 256 MiB 上限，停止发布");
 const bytes = await readFile(file);
 const digest = hash(bytes);
 const notes = await readFile(
@@ -106,11 +138,14 @@ const manifest = {
 const manifestBytes = Buffer.from(JSON.stringify(manifest));
 if (manifestBytes.length > 65536) throw Error("版本清单超出 64 KiB 安全上限");
 const budget = checkStorageBudget(objects, [
-  { key, size }, { key: `${key}.sha256`, size: Buffer.byteLength(`${digest}  ${name}\n`) },
+  { key, size },
+  { key: `${key}.sha256`, size: Buffer.byteLength(`${digest}  ${name}\n`) },
   { key: `releases/${version}/release.json`, size: manifestBytes.length },
   { key: `channels/${channel}.json`, size: manifestBytes.length },
 ]);
-console.log(`R2 容量检查通过：${budget.before} → ${budget.after} 字节，上限 ${budget.limit}`);
+console.log(
+  `R2 容量检查通过：${budget.before} → ${budget.after} 字节，上限 ${budget.limit}`,
+);
 // Reject channel rollback before GitHub publication, and re-check on promotion.
 const current = await s3("GET", `channels/${channel}.json`);
 if (current.ok) {
@@ -118,12 +153,14 @@ if (current.ok) {
   if (previous.channel !== channel) throw Error("通道清单与目标通道不一致");
   if (compareVersions(previous.version, version) > 0)
     throw Error("拒绝用旧版本覆盖更新通道");
-} else if (current.status !== 404) throw Error(`读取通道失败：HTTP ${current.status}`);
+} else if (current.status !== 404)
+  throw Error(`读取通道失败：HTTP ${current.status}`);
 const archived = await s3("GET", `releases/${version}/release.json`);
 if (archived.ok) {
   if ((await archived.json()).channel !== channel)
     throw Error("此版本已用于另一发布通道，请使用新的版本号");
-} else if (archived.status !== 404) throw Error(`读取历史版本失败：HTTP ${archived.status}`);
+} else if (archived.status !== 404)
+  throw Error(`读取历史版本失败：HTTP ${archived.status}`);
 await writeFile(`${file}.sha256`, `${digest}  ${name}\n`);
 await writeFile(
   `dist/Pudding-${version}-release.json`,
@@ -139,7 +176,11 @@ if (process.argv.includes("--promote")) {
       "PUT",
       `channels/${channel}.json`,
       Buffer.from(JSON.stringify(manifest)),
-      { "content-type": "application/json", "cache-control": "no-store", "x-amz-storage-class": "STANDARD" },
+      {
+        "content-type": "application/json",
+        "cache-control": "no-store",
+        "x-amz-storage-class": "STANDARD",
+      },
     ),
     "切换更新通道",
   );

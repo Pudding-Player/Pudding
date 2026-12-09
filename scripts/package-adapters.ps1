@@ -1,23 +1,27 @@
 ﻿[CmdletBinding()]
 param(
     [ValidateSet('Build', 'Check')][string]$Action = 'Check',
-    [ValidateSet('march7th', 'maaend', 'zzz')][string[]]$Plugin = @()
+    [string[]]$Plugin = @()
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $output = Join-Path $root 'dist\plugins'
 $pluginManifestPath = '.pudding-plugin/manifest.json'
 $utf8 = [Text.UTF8Encoding]::new($false)
-$binaries = @{
-    march7th = @('march7th_bridge.dll', 'march7th_injector.exe')
-    maaend = @('maaend-bridge.exe')
-    zzz = @('zzz_bridge.dll', 'zzz_injector.exe')
-}
+$lock = Get-Content -LiteralPath (Join-Path $root 'scripts/bridges.lock.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+# Standalone adapters are the lock entries delivered outside the installer (bundled = false).
+# Any of them may already be in dist\plugins; only the enabled ones are built or shipped now.
+$standalone = @($lock.bridges | Where-Object { $_.bundled -eq $false })
+$shippable = @($standalone | Where-Object { $_.enabled -ne $false })
+$binaries = @{}
+foreach ($bridge in $standalone) { $binaries[$bridge.id] = @($bridge.binaries) }
 $ports = @{march7th=23111; maaend=23121; zzz=23101}
 $tokenNames = @{march7th='MARCH7TH_BRIDGE_TOKEN'; maaend='MAAEND_BRIDGE_TOKEN'; zzz='ZZZ_BRIDGE_TOKEN'}
 if (-not $Plugin.Count) {
-    $lock = Get-Content -LiteralPath (Join-Path $root 'scripts/bridges.lock.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $Plugin = @($lock.bridges | Where-Object { $_.id -ne 'bgi' -and $_.enabled -ne $false } | ForEach-Object { $_.id })
+    $Plugin = @($shippable | ForEach-Object { $_.id })
+}
+foreach ($id in $Plugin) {
+    if ($id -notin @($shippable | ForEach-Object { $_.id })) { throw "Not an enabled standalone adapter: $id" }
 }
 
 function Get-Sha256([string]$Path) {
@@ -80,7 +84,9 @@ function Assert-Package([string]$Directory, [string]$Id) {
         ($mcpServers -and @($mcpServers.Value).Count) -or ($adapters -and @($adapters.Value).Count)) {
         throw "Adapter manifest mismatch: $Directory"
     }
-    foreach ($name in $binaries[$Id]) {
+    $expectedBinaries = @($binaries[$Id])
+    if (-not $expectedBinaries.Count) { throw "Unknown adapter package: $Id" }
+    foreach ($name in $expectedBinaries) {
         $path = Join-Path $Directory "bridge\$name"
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing adapter binary: $path" }
         $hash = (Get-Content -LiteralPath "$path.sha256" -Raw).Split(' ')[0]

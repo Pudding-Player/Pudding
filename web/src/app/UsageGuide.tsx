@@ -29,7 +29,9 @@ export function UsageGuide({
       id: "sidebar",
       element: '[data-usage-guide="sidebar"]',
       title: t.usageGuide.sidebar,
-      description: swipeSidebar ? t.usageGuide.sidebarSwipeText : t.usageGuide.sidebarText,
+      description: swipeSidebar
+        ? t.usageGuide.sidebarSwipeText
+        : t.usageGuide.sidebarText,
       interactive: interactiveSidebar,
       side,
     },

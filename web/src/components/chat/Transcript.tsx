@@ -32,7 +32,6 @@ const emptyToolActivities: ReadonlyMap<string, ToolActivity> = new Map();
 interface Activity extends Call {
   result?: string;
   displayLabel?: string;
-  displaySubject?: string;
 }
 type Part =
   | {
@@ -66,15 +65,7 @@ function isVisibleTool(name: string) {
 }
 
 /** 参数里最能说明「动了哪个对象」的那个值。 */
-const subjectKeys = [
-  "path",
-  "name",
-  "query",
-  "command",
-  "methodId",
-  "folderName",
-  "id",
-];
+const subjectKeys = ["path", "name", "query", "command", "folderName", "id"];
 
 function subjectOf(args: unknown) {
   if (!args || typeof args !== "object") return "";
@@ -86,33 +77,6 @@ function subjectOf(args: unknown) {
     return text.length > 56 ? `${text.slice(0, 55)}…` : text;
   }
   return "";
-}
-
-/** Use actual BetterGI contract titles; never infer an action from a method ID. */
-function bgiActivityLabel(value: string | undefined) {
-  return value &&
-    value.length <= 80 &&
-    !/宿主|注入|反射|程序集|桥接|原生构造器|(?:bgi|cmd)\./.test(value)
-    ? value
-    : undefined;
-}
-function bgiActivitySubject(call: Call) {
-  if (call.name === "bgi.api.describe") return "";
-  if (call.name !== "bgi.api.invoke") return subjectOf(call.arguments);
-  const args = call.arguments as Record<string, unknown> | undefined;
-  const target = args?.arguments as Record<string, unknown> | undefined;
-  if (!target || typeof target !== "object") return "";
-  const groups = target.groupNames;
-  if (
-    Array.isArray(groups) &&
-    groups.every((name) => typeof name === "string")
-  ) {
-    return subjectOf({ name: groups.join("、") });
-  }
-  return subjectOf({
-    name: target.groupName ?? target.scriptGroupName ?? target.name,
-    path: target.path ?? target.relativePath,
-  });
 }
 
 /** 把消息组装成对话轮次。 */
@@ -131,23 +95,6 @@ export function buildTurns(
       .filter((message) => message.role === "tool")
       .map((message) => [message.toolCallId, message.content]),
   );
-  const bgiLabels = new Map<string, string>();
-  for (const message of messages) {
-    for (const call of message.toolCalls ?? []) {
-      if (call.name !== "bgi.api.describe") continue;
-      try {
-        const detail = JSON.parse(results.get(call.id) ?? "null");
-        const name = bgiActivityLabel(
-          detail?.ok === true ? detail.value?.displayName : undefined,
-        );
-        const method = (call.arguments as Record<string, unknown>)?.methodId;
-        if (name && typeof method === "string")
-          bgiLabels.set(`${message.runId ?? ""}:${method}`, name);
-      } catch {
-        /* Missing or incomplete metadata keeps the ordinary tool label. */
-      }
-    }
-  }
   const turns: Turn[] = [];
   const counts = new Map<string, number>();
   const keyFor = (role: string, owner: string) => {
@@ -205,17 +152,8 @@ export function buildTurns(
         turn.parts.push(part);
       }
       if (part?.kind === "activities" || part?.kind === "memory") {
-        const method = (call.arguments as Record<string, unknown>)?.methodId;
-        const displayLabel =
-          call.name === "bgi.api.invoke" && typeof method === "string"
-            ? bgiLabels.get(`${message.runId ?? ""}:${method}`)
-            : undefined;
         part.activities.push({
           ...call,
-          ...(displayLabel ? { displayLabel } : {}),
-          ...(call.name.startsWith("bgi.")
-            ? { displaySubject: bgiActivitySubject(call) }
-            : {}),
           ...(results.has(call.id) ? { result: results.get(call.id)! } : {}),
         });
       }
@@ -327,7 +265,7 @@ function ActivityDetails({
         const result = outcome(activity);
         const label =
           activity.displayLabel ?? labels[activity.name] ?? activity.name;
-        const subject = activity.displaySubject ?? bgiActivitySubject(activity);
+        const subject = subjectOf(activity.arguments);
         const status =
           result === "failed" || state === "failed"
             ? t.transcript.callFailed
@@ -592,11 +530,14 @@ function CopyButton({ text }: { text: string }) {
       title={copied ? t.common.copied : t.common.copy}
       onClick={(event) => {
         event.stopPropagation();
-        void copyText(text).then(() => {
-          setCopied(true);
-          window.clearTimeout(timer.current);
-          timer.current = window.setTimeout(() => setCopied(false), 1600);
-        }, () => message.error(t.contextMenu.clipboardFailed));
+        void copyText(text).then(
+          () => {
+            setCopied(true);
+            window.clearTimeout(timer.current);
+            timer.current = window.setTimeout(() => setCopied(false), 1600);
+          },
+          () => message.error(t.contextMenu.clipboardFailed),
+        );
       }}
     >
       {copied ? (
@@ -744,9 +685,7 @@ export const Transcript = memo(function Transcript({
           : compacting
             ? t.context.compacting
             : (phase ?? t.transcript.thinkingRunning);
-        const subject =
-          runningTool &&
-          (knownTool?.displaySubject ?? bgiActivitySubject(runningTool));
+        const subject = runningTool && subjectOf(runningTool.arguments);
         const elapsed = isRunLast[index]
           ? elapsedLabel(turn, task, t)
           : undefined;

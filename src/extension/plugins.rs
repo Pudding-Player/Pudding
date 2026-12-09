@@ -164,6 +164,17 @@ pub struct PluginManifest {
     pub adapters: Vec<AdapterManifest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_library: Option<super::native::NativeLibraryManifest>,
+    /// 插件为定时任务提供的收尾动作，键是它自己的工具所属的软件；工具归属、
+    /// 契约与无人值守准入在执行前另行校验。
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub schedule_defaults: HashMap<
+        crate::scheduler::model::DefaultAction,
+        crate::runtime::operation::shortcuts::ShortcutCall,
+    >,
+    /// 桌面界面直接调用的控制操作，键是操作名，值是本插件注册的完整 v2 工具名。
+    /// 这些工具不进入模型与计划的工具清单，只能经插件管理器按操作名调用。
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub controls: HashMap<String, String>,
 }
 
 pub const MANIFEST_PATH: &str = ".pudding-plugin/manifest.json";
@@ -182,6 +193,14 @@ pub fn read_manifest<T: DeserializeOwned>(directory: &Path) -> Result<Option<T>>
 }
 
 impl PluginManifest {
+    /// 声明了 status 与 connect 两个控制操作的合法插件才进入软件支持；与是否启用无关，
+    /// 启用与否只决定这些控制操作当前能不能调用。
+    pub(crate) fn supports_connection(&self) -> bool {
+        is_path_component(&self.id)
+            && self.controls.contains_key("status")
+            && self.controls.contains_key("connect")
+    }
+
     pub(crate) fn unified_entry(&self) -> Result<Option<PluginEntry>> {
         match self.schema_version {
             1 if self.entry.is_none() => Ok(None),
@@ -235,6 +254,30 @@ pub struct PluginStatus {
     pub state: PluginState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// 插件目录自带的 PNG 图标（data URI）；停用的插件同样读取，缺失或无效时为空。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+const ICON_PATH: &str = ".pudding-plugin/icon.png";
+const MAX_ICON_BYTES: u64 = 64 * 1024;
+const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+
+/// 只读插件目录内、与清单同目录的 icon.png：最多读 64 KiB，超限、不是 PNG
+/// 或读不到都按没有图标处理。
+fn plugin_icon(directory: &Path) -> Option<String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::Read;
+
+    let path = super::plugin_entry::bundled_file(directory, Path::new(ICON_PATH)).ok()?;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MAX_ICON_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_ICON_BYTES && bytes.starts_with(&PNG_SIGNATURE))
+        .then(|| format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
 }
 
 #[derive(Default)]
@@ -245,11 +288,32 @@ pub struct PluginManager {
     mcp_servers: HashMap<String, crate::extension::mcp_server::RegistryServer>,
     adapters: Vec<std::sync::Arc<AdapterClient>>,
     broker_specs: Vec<(String, Vec<PathBuf>)>,
+    data_root: Option<PathBuf>,
+    /// 各插件声明的控制工具，与给模型的工具清单分开保存。
+    controls: ToolRegistry,
+}
+
+/// 插件 id 必须是单一路径组件，才能安全拼进数据目录。
+fn is_path_component(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && !id.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+        })
 }
 
 impl PluginManager {
     pub(crate) fn override_connection(&mut self, id: &str, directory: PathBuf) {
         self.connection_overrides.insert(id.into(), directory);
+    }
+    pub(crate) fn set_data_root(&mut self, root: PathBuf) {
+        self.data_root = Some(root);
+    }
+    /// 本插件独占的数据目录；id 不能作为单一路径组件时不给目录。
+    fn plugin_data_dir(&self, id: &str) -> Option<PathBuf> {
+        let root = self.data_root.as_ref()?;
+        is_path_component(id).then(|| root.join(id))
     }
     pub fn provide_mcp(&mut self, id: &str, server: crate::extension::mcp_server::RegistryServer) {
         self.mcp_servers.insert(id.into(), server);
@@ -286,6 +350,7 @@ impl PluginManager {
                             manifest: failed_manifest(&directory),
                             state: PluginState::Failed,
                             error: Some(error.to_string()),
+                            icon: plugin_icon(&directory),
                         });
                         continue;
                     }
@@ -303,11 +368,12 @@ impl PluginManager {
                 if !providers::bridge_available(&manifest.id) {
                     continue;
                 }
-                if manifest.id.is_empty() || ids.contains(&manifest.id) {
+                if !is_path_component(&manifest.id) || ids.contains(&manifest.id) {
                     self.plugins.push(PluginStatus {
                         manifest,
                         state: PluginState::Failed,
-                        error: Some("插件 ID 为空或重复".into()),
+                        error: Some("插件 ID 无效或重复".into()),
+                        icon: plugin_icon(&directory),
                     });
                     continue;
                 }
@@ -318,6 +384,7 @@ impl PluginManager {
                             manifest,
                             state: PluginState::Failed,
                             error: Some(error.to_string()),
+                            icon: plugin_icon(&directory),
                         });
                         continue;
                     }
@@ -329,6 +396,7 @@ impl PluginManager {
                         manifest,
                         state: PluginState::Disabled,
                         error: None,
+                        icon: plugin_icon(&directory),
                     });
                     continue;
                 }
@@ -375,6 +443,7 @@ impl PluginManager {
                         PluginState::Failed
                     },
                     error,
+                    icon: plugin_icon(&directory),
                 });
             }
         }
@@ -442,16 +511,34 @@ impl PluginManager {
                 McpClient::in_process(server, implementation.clone())?
             } else if let Some(entry) = runner {
                 let executable = entry.packaged_file(directory)?;
-                McpClient::start_at(server, Some(directory), executable.as_deref())?
+                McpClient::start_at(
+                    server,
+                    Some(directory),
+                    executable.as_deref(),
+                    self.plugin_data_dir(&manifest.id).as_deref(),
+                )?
             } else {
-                McpClient::start(server)?
+                McpClient::start_at(
+                    server,
+                    None,
+                    None,
+                    self.plugin_data_dir(&manifest.id).as_deref(),
+                )?
             };
             if let Some(instructions) = client.instructions() {
                 skills.load_mcp_instructions(&manifest.id, &server.id, &instructions)?;
             }
-            tools.register_mcp(&manifest.id, &server.id, client.clone());
             let entry_tools = if entry_service.is_some() {
-                client.list_entry_tools(&manifest.id, &manifest.version, &server.tool_execution)?
+                client.list_entry_tools(
+                    &manifest.id,
+                    &manifest.version,
+                    &server.tool_execution,
+                    &manifest
+                        .entry
+                        .as_ref()
+                        .map(|entry| entry.tool_aliases().clone())
+                        .unwrap_or_default(),
+                )?
             } else {
                 client.list_tools(
                     &manifest.id,
@@ -548,7 +635,63 @@ impl PluginManager {
         if let Some(library) = library {
             super::native::register(directory, library, manifest, tools)?;
         }
+        self.take_controls(manifest, tools)?;
         Ok(())
+    }
+
+    /// 把清单声明的控制工具从待启用的工具表移到管理器自己的表里。全部核对通过后才
+    /// 移动，任何一个不合规都使本插件加载失败。
+    fn take_controls(&mut self, manifest: &PluginManifest, tools: &mut ToolRegistry) -> Result<()> {
+        let prefix = format!("plugin:{}:", manifest.id);
+        let mut actions = manifest.controls.iter().collect::<Vec<_>>();
+        actions.sort();
+        let mut taken = std::collections::HashSet::new();
+        for (action, name) in actions {
+            if action.trim().is_empty() {
+                return Err(Error::Config("插件声明的控制操作名不能为空".into()));
+            }
+            let tool = tools.tool(name).ok_or_else(|| {
+                Error::Config(format!(
+                    "插件控制操作 {action} 引用的工具 {name} 未由本插件注册"
+                ))
+            })?;
+            if !tool
+                .definition()
+                .source
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| !rest.is_empty())
+            {
+                return Err(Error::Config(format!(
+                    "插件控制操作 {action} 引用的工具 {name} 不属于本插件"
+                )));
+            }
+            if !taken.insert(name.as_str()) || self.controls.tool(name).is_some() {
+                return Err(Error::Config(format!(
+                    "插件控制操作 {action} 重复引用工具 {name}"
+                )));
+            }
+        }
+        for name in manifest.controls.values() {
+            self.controls.register_shared(
+                tools
+                    .take(name)
+                    .map_err(|error| Error::Config(format!("取出插件控制工具失败：{error}")))?,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// 已启用插件声明的控制操作。返回工具表的副本，调用方在扩展锁之外执行，
+    /// 不让一次插件调用占住全部扩展。
+    pub fn control(&self, id: &str, action: &str) -> Option<(ToolRegistry, String)> {
+        let plugin = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.manifest.id == id && plugin.state == PluginState::Enabled)?;
+        let name = plugin.manifest.controls.get(action)?;
+        self.controls
+            .tool(name)
+            .map(|_| (self.controls.clone(), name.clone()))
     }
 
     pub fn list(&self) -> &[PluginStatus] {
@@ -686,6 +829,8 @@ fn failed_manifest(directory: &Path) -> PluginManifest {
         mcp_servers: vec![],
         adapters: vec![],
         native_library: None,
+        schedule_defaults: HashMap::new(),
+        controls: HashMap::new(),
     }
 }
 

@@ -42,7 +42,7 @@ export function watchBridgeStatus({
       const value = await read();
       if (!stopped && started === generation()) publish(value);
     } catch {
-      // IPC 暂时不可用不冒充 BGI 断开；下一轮重试，后台状态会携带真实连接错误。
+      // IPC 暂时不可用不冒充软件断开；下一轮重试，后台状态会携带真实连接错误。
     } finally {
       pending = false;
       if (!stopped) timer = setTimeout(() => void refresh(), interval);

@@ -34,13 +34,32 @@ pub struct Scheduler {
     stop: CancellationToken,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     mutation: Mutex<()>,
-    allowed_calls: Mutex<HashSet<(String, String)>>,
     pub(super) default_actions: Mutex<
         std::collections::HashMap<
             (String, DefaultAction),
             crate::runtime::operation::shortcuts::ShortcutCall,
         >,
     >,
+}
+
+/// 所有插件共用的无人值守准入：不依赖提供方登记，只看工具自身声明的执行性质。
+pub(super) fn admits_unattended(name: &str, tool: &crate::extension::ToolDefinition) -> Result<()> {
+    use crate::extension::{ModelUsage, ToolEffect, UnattendedPolicy};
+    if name.starts_with("scheduler.") {
+        return Err(Error::Config("定时任务不能再次调用定时任务".into()));
+    }
+    if tool.execution.model_usage != ModelUsage::None
+        || tool.execution.effect_is_dynamic
+        || tool.execution.effect == ToolEffect::Unknown
+        || tool.execution.unattended != UnattendedPolicy::Allowed
+        || tool.execution.risk == crate::extension::RiskLevel::Irreversible
+    {
+        return Err(Error::Config(format!(
+            "动作「{}」不支持无人值守执行",
+            tool.label
+        )));
+    }
+    Ok(())
 }
 
 impl Scheduler {
@@ -54,7 +73,6 @@ impl Scheduler {
             stop: CancellationToken::new(),
             worker: Mutex::new(None),
             mutation: Mutex::new(()),
-            allowed_calls: Mutex::new(HashSet::new()),
             default_actions: Mutex::new(Default::default()),
         }))
     }
@@ -63,27 +81,11 @@ impl Scheduler {
         super::tools::server(self.clone())
     }
 
-    /// 应用提供方登记准入；该接口不通过 MCP、IPC 或插件清单暴露给模型。
-    pub fn register_action(&self, name: &str, source: &str) -> Result<()> {
-        if name.is_empty() || source.is_empty() || name.starts_with("scheduler.") {
-            return Err(Error::Config("定时动作登记无效".into()));
-        }
-        self.allowed_calls
-            .lock()
-            .unwrap()
-            .insert((name.into(), source.into()));
-        Ok(())
-    }
-
     fn prepare_workflow(
         &self,
         workflow: &mut crate::runtime::operation::task::WorkflowRevision,
         definitions: &[crate::extension::ToolDefinition],
     ) -> Result<()> {
-        crate::bridge::scheduled::normalize_legacy_commands(
-            workflow,
-            self.supervisor()?.bridge_config(),
-        )?;
         for node in &mut workflow.nodes {
             if let TaskNode::Wait(wait) = node {
                 if wait.seconds.is_none() || wait.until.is_some() || wait.probe.is_some() {
@@ -109,40 +111,7 @@ impl Scheduler {
                 .iter()
                 .find(|tool| tool.name == name)
                 .ok_or_else(|| Error::Config("目标工具尚未启用".into()))?;
-            let bgi = name.starts_with("bgi.")
-                && crate::extension::providers::is_bgi_source(&tool.source);
-            let registered = self
-                .allowed_calls
-                .lock()
-                .unwrap()
-                .contains(&(name.into(), tool.source.clone()));
-            if name.starts_with("scheduler.") || (!bgi && !registered) {
-                return Err(Error::Config("此动作尚未登记为可定时执行的动作".into()));
-            }
-            let native = if crate::bridge::scheduled::command_plan_mode(node).is_some() {
-                crate::bridge::scheduled::bind_command_plan(
-                    node,
-                    self.supervisor()?.bridge_config(),
-                )?;
-                true
-            } else {
-                crate::bridge::scheduled::prepare(node, || Ok(self.supervisor()?.bridge_config()))?
-            };
-            if !native
-                && (tool.execution.model_usage != ModelUsage::None
-                    || tool.execution.effect_is_dynamic
-                    || tool.execution.effect == crate::extension::ToolEffect::Unknown
-                    || tool.execution.unattended != crate::extension::UnattendedPolicy::Allowed
-                    || tool.execution.risk == crate::extension::RiskLevel::Irreversible)
-            {
-                return Err(Error::Config(format!(
-                    "动作「{}」不支持无人值守执行",
-                    tool.label
-                )));
-            }
-            if native && let Some(policy) = node.execution.as_mut() {
-                policy.model_usage = ModelUsage::None;
-            }
+            admits_unattended(name, tool)?;
         }
         workflow.model_usage = ModelUsage::None;
         workflow.validation.model_usage = ModelUsage::None;
@@ -576,7 +545,7 @@ impl Scheduler {
         occurrence: &mut Occurrence,
         entry: &BoundEntry,
     ) -> Result<EntryResult> {
-        let requires_desktop=entry.workflow.nodes.iter().any(|node|matches!(node,TaskNode::Tool(tool) if tool.tool.as_deref()==Some("bgi.api.invoke") || tool.execution.as_ref().is_some_and(|policy|policy.effect==crate::extension::ToolEffect::GameWrite || policy.concurrency==crate::extension::ConcurrencyMode::GameExclusive)));
+        let requires_desktop=entry.workflow.nodes.iter().any(|node|matches!(node,TaskNode::Tool(tool) if tool.execution.as_ref().is_some_and(|policy|policy.effect==crate::extension::ToolEffect::GameWrite || policy.concurrency==crate::extension::ConcurrencyMode::GameExclusive)));
         if requires_desktop && !self.backend.desktop_available() {
             return Err(Error::Conflict("当前桌面不可交互".into()));
         }

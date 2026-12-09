@@ -311,7 +311,6 @@ fn registry(input: &Value, wire: Arc<Wire>, workspace: &Path) -> Result<Arc<Tool
         &mut native,
         Arc::new(pudding::runtime::workspace::Workspace::from_config(
             &workspace.join("config.json"),
-            None,
         )),
     )?;
     let mut roots = vec![workspace.canonicalize()?];

@@ -422,9 +422,9 @@ fn memory_review_respects_disabled_cancelled_and_fixed_workflows_but_keeps_faile
         "review-guards",
         RunState::Failed,
     );
-    supervisor.update_memory_enabled(false).unwrap();
+    supervisor.update_memory_enabled(false, || Ok(())).unwrap();
     assert!(!supervisor.enqueue_experience_learning(&run).unwrap());
-    supervisor.update_memory_enabled(true).unwrap();
+    supervisor.update_memory_enabled(true, || Ok(())).unwrap();
     let mut cancelled = run.clone();
     cancelled.state = RunState::Cancelled;
     assert!(!supervisor.enqueue_experience_learning(&cancelled).unwrap());
@@ -500,15 +500,6 @@ async fn live_memory_review_replays_latest_real_implementation_without_manual_re
         config.models[0] = model;
         config.runtime.memory_enabled = true;
     }
-    let mut tools = ToolRegistry::default();
-    crate::bridge::register_tools(
-        &mut tools,
-        Arc::new(crate::bridge::BgiClient::new(
-            serde_json::from_value(raw["bridge"].clone()).unwrap(),
-        )),
-    )
-    .unwrap();
-    supervisor.extensions.write().unwrap().tools = Arc::new(tools);
     let mut run = supervisor
         .journal
         .create(&human, "live-memory", "live-memory", 600, None)

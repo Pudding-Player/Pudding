@@ -6,7 +6,7 @@ Pudding 通过技能（Skill）与插件（Plugin）扩展模型能力。技能�
 
 仓库里有以下可参考实例：
 
-- [`bridges/bgi/plugins/bgi/`](../bridges/bgi/plugins/bgi/)：随产品分发的 BetterGI 领域插件。
+- [`plugins/bgi/`](https://github.com/Pudding-Player/Pudding-BGI-Bridge/tree/main/plugins/bgi)：BGI 桥仓维护、随产品分发的 BetterGI 领域插件，通过包内外置 stdio 提供者提供 BGI 服务。
 - [`plugins/windows-scheduler/`](../plugins/windows-scheduler/)：随产品分发、默认关闭的定时任务插件，含独立页面、受限 MCP 接口及 AI 问答、时间解释、操作与结果判定技能。
 - [`plugins/web-search/`](../plugins/web-search/)：随产品分发、默认启用的网络搜索插件，提供原生搜索和网页读取；在插件页启停，不作为独立技能或手动命令展示。
 - [`plugins/example-weather/`](../plugins/example-weather/)：直接通过 DLL 提供天气查询工具的开发示例，默认停用。
@@ -60,7 +60,7 @@ tags: bgi, route
 | 用户技能 | `agent.skillDirectories` 配置的目录，含配置文件旁的 `skills/` | 界面上逐个开关 |
 | 插件技能 | 插件清单 `skills` 字段引入 | 随插件装载，插件停用后一并消失，界面上不单独列出 |
 
-产品自带的领域说明挂在 `bridges/bgi/plugins/bgi` 下，属于插件技能。
+BGI 的领域说明位于 BGI 桥仓的 `plugins/bgi/skills` 下，属于插件技能。
 
 ## Plugin 清单
 
@@ -82,6 +82,7 @@ tags: bgi, route
 | `id`、`name`、`version` | 插件标识、展示名称和插件版本 |
 | `skills` | 插件附带的技能目录 |
 | `entry` | 插件的运行入口。只有技能或资源的包可省略 |
+| `controls` | 插件声明的本机控制入口（如连接、状态）。只登记在插件管理器的专表中，经本机 IPC `plugins.control` 调用，不进入模型工具清单；设置「连接」页按它展示 |
 
 | `entry.run` 示例 | Pudding 的操作 | 可选入口字段 |
 | --- | --- | --- |
@@ -92,6 +93,53 @@ tags: bgi, route
 
 包内程序使用 `./` 或目录前缀，外部程序使用命令名或绝对路径。新版进程入口的初始工作目录为安装后的插件目录，参数逐项写入 `args`。一个入口可以提供多个工具。外部服务和 DLL 的工具统一注册为 `plugin.<插件 ID>.<工具名>`。
 
+调用方还依赖旧工具名时，服务入口（进程、HTTP 或内置）可以在 `entry.toolAliases` 里声明兼容名。键是服务端原始工具名，值是旧的完整工具名，必须属于本插件的 `plugin.<插件 ID>.` 命名空间；原始的 `plugin.<id>.*` 工具照常保留。
+
+```json
+{
+  "schemaVersion": 2,
+  "id": "sample",
+  "name": "Sample",
+  "version": "1.0.0",
+  "entry": {
+    "run": "https://example.com/mcp",
+    "toolAliases": {"item.run": "plugin.sample.item.run"}
+  }
+}
+```
+
+- 兼容名与原工具共用同一份契约、来源和执行策略，参数原样转发；旧名按需发现，不提升插件能力。
+- 键指向入口未提供的工具，或值与其他工具重名时，插件加载失败并给出具体名称。
+- DLL 入口没有工具目录，不接受该字段。
+
+### 控制入口的数据约定
+
+界面把控制入口返回的数据当作该插件自己的形状，不按其他插件的习惯补全或推断。约定如下：
+
+- 标准显示字段：`label`、`reason`、`createdAt`、`differences`（含 `path`、`label`、`current`、`restore`、`changed`）等由插件直接给出可读内容，界面原样显示；`kind` 一类的分类字段决定条目归入哪个标签页，列表由插件自己去重，界面不按路径数量或摘要值重新归类。
+- 不透明键：`statusKey` 一类字段是插件定义的标识，界面不做解析、不拼接，只在查询状态时原样传入，并与返回值做等值比较。
+- `arguments`：预览一类的入口在可执行时返回 `restoreArguments` 一类的参数对象，界面不读取其内容，提交时原样交回插件；缺少该对象时界面不允许确认执行，计划是否有效始终由插件校验。
+
+插件可以在清单里声明定时任务的收尾动作，让定时任务在结束时关闭对应的游戏或工具软件：
+
+```json
+{
+  "schemaVersion": 2,
+  "id": "my-plugin",
+  "name": "My Plugin",
+  "version": "1.0.0",
+  "entry": {"run": "./my_plugin.dll"},
+  "scheduleDefaults": {
+    "closeGame": {"tool": "plugin.my-plugin.close_game", "arguments": {}},
+    "closeToolSoftware": {"tool": "plugin.my-plugin.exit", "arguments": {}}
+  }
+}
+```
+
+- 键只有 `closeGame` 和 `closeToolSoftware`，`tool` 填该插件自己的工具名，`arguments` 必须是对象。
+- 声明只在插件启用并成功加载后生效；停用插件后随之下线。
+- 执行时仍会检查：工具已加载、属于前一个任务涉及的软件、参数符合当前契约且允许无人值守。任一项不满足时该收尾动作不会执行。普通定时任务不要求包含收尾动作。
+
 既有 `schemaVersion: 1` 清单的 `nativeLibrary`、`mcpServers`、`httpTools` 和 `adapters` 继续兼容，工具名沿用原注册规则。迁移到版本 2 时把运行入口写入 `entry`，调用方按新版工具名更新引用。直接登记普通 HTTP 接口的旧插件可以继续使用版本 1，或由一个服务入口提供工具目录和调用能力。
 
 ## 安装与启用
@@ -101,7 +149,7 @@ tags: bgi, route
 - 更新插件前必须先停用；移除和替换把旧文件留在插件目录的 `.retired/` 下。
 - 配置目录旁的 `plugins/`（`plugins.directories` 引入）是用户自己装的插件；产品自带的插件放在安装目录的 `plugins/`，由配置里的 `../plugins` 引入。
 - 产品插件默认开启，关闭它要把 ID 写进 `plugins.disabled`：仅列进 `plugins.enabled` 不会重新打开已被显式停用的插件。这类插件无法移除，界面上没有对应入口。
-- `bgi` 的工具和领域说明都由插件清单装载；其 MCP 服务实现随程序分发。
+- `bgi` 的工具和领域说明都由插件清单装载；MCP 服务由包内的 stdio 提供者 `pudding-bgi-provider.exe` 提供。
 
 ## 执行策略
 
@@ -153,23 +201,15 @@ Pudding 根据 `entry.run` 选择传输。HTTP 连接支持 JSON 或 SSE 响应�
 - 返回 `structuredContent` 时按 `outputSchema` 校验后作为工具值返回；纯内容或带图片、音频、资源的混合结果保留整个标准结果，避免丢失 `content`。`isError` 保留服务端错误说明。
 - 远端 `annotations` 和 `_meta` 是提示，不授予只读、并行或免审批权限；这些策略由本地 `toolExecution` 明确声明。
 - 取消或超时会发送标准取消通知，并将未确认的执行结果报告为未知。后台游戏任务仍需领域停止工具和终态核验。
+- 进程入口启动时，主仓在清空环境变量之外只为插件子进程提供通用的 `PUDDING_PLUGIN_DATA_DIR`，指向该插件的数据目录；目录内文件与具体字段由插件自己解释。
 
 ### BGI 服务
 
-`bridges/bgi/plugins/bgi` 清单引用应用内 `bgi` 服务。模型工具保留 `bgi.*` 原名及原执行策略，按标准 MCP 结构化结果往返；运行内核的原生请求和 Job 事件也通过该 MCP 连接到 BGI 提供方，再访问宿主桥。宿主来源检查、授权、实例和目录版本、幂等提交、就绪闸门及业务核验仍保留。
+BGI 桥仓的 `plugins/bgi` 清单使用 schemaVersion 2，`entry.run` 指向包内根目录的 `pudding-bgi-provider.exe`。主程序把它作为外置 stdio MCP 服务启动，模型侧登记为 `plugin.bgi.*`，按标准 MCP 结构化结果往返；提供者内部再访问宿主桥。主仓不解析 BGI 的组配置、配队或其他具体字段，也不内置 BGI 服务实现。实现与契约见 [Pudding-BGI-Bridge 的插件目录](https://github.com/Pudding-Player/Pudding-BGI-Bridge/tree/main/plugins/bgi)。
 
-`io.pudding/execution`、`io.pudding/error`、`io.pudding/internal` 是 MCP `_meta` 中的产品扩展。只有应用内服务可提供可信的执行策略与内部连接；内部连接不进入模型工具注册表。标准客户端可忽略这些扩展。
+`io.pudding/execution`、`io.pudding/error`、`io.pudding/internal` 是 MCP `_meta` 中的产品扩展。应用内服务可提供可信的执行策略与内部连接；标准客户端可忽略这些扩展。
 
-其他 MCP 客户端也可通过 stdio 使用 BGI 服务：
-
-```json
-{
-  "command": "<安装目录>/pudding.exe",
-  "args": ["--mcp-bgi", "--config", "<已有用户目录>/config.json"]
-}
-```
-
-该模式只提供 MCP，不创建窗口、Agent 数据库或模型会话；要求已有配置启用 BGI 插件与连接，不会自动启动 BetterGI。标准输出仅承载 MCP，错误写入标准错误。开发入口 `pudding-dev` 支持同样参数。此服务使用配置中的宿主连接权限；外部客户端负责自己的用户授权与结果核验。
+其他 MCP 客户端也可以 stdio 方式直接连接该提供者程序；启动参数与前提见 BGI 桥仓说明。连接权限、宿主状态与用户授权由使用方自行负责，Pudding 不为其自动启动 BetterGI。
 
 ## 独立宿主桥
 
@@ -420,4 +460,4 @@ OpenAI Chat、Responses 与 Gemini 按各自协议约束指定函数；Anthropic
 | 文档 | 内容 |
 | --- | --- |
 | [配置与数据存放](./configuration.md) | `plugins` 配置段、密钥与环境变量 |
-| [运行内核](./internals.md) | Adapter 与事务、审批与执行预算 |
+| [运行内核](./internals.md) | 提供方与事务、审批与执行预算 |

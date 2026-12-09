@@ -10,7 +10,7 @@ Windows 使用 Rust stable、Node.js 22.18+、.NET 8 SDK 和 Visual Studio 2022 
 
 ## 修改边界
 
-- 通用 Agent 与 Harness 放在 `src/runtime/`、`src/model/`、`src/extension/`；BGI 适配放在 `src/bridge/`、`bridges/bgi/bgi-bridge/` 和 `bridges/bgi/plugins/bgi/`。
+- 通用 Agent 与 Harness 放在 `src/runtime/`、`src/model/`、`src/extension/`；BGI 适配放在 BGI 桥仓的 `plugins/bgi/`（提供者源码 `provider/`、原生件 `bridge/`）与 `bgi-bridge/`，由桥仓自行构建与发行；主仓 `src/` 只放通用主程序，不放宿主专有逻辑。
 - 共用 React 组件放在 `packages/ui/`，产品页面放在 `web/`；不复制组件到另一套页面。
 - 运行数据、截图、测试数据库与工具临时文件只使用规定的 `target/` 子目录。`dist/` 只放最终安装包及对应校验文件和清单。
 - 配置模板使用空凭据或环境变量引用，不提交真实配置、数据库、模型请求记录、私钥或用户资源。
@@ -20,7 +20,7 @@ Windows 使用 Rust stable、Node.js 22.18+、.NET 8 SDK 和 Visual Studio 2022 
 
 一个提交围绕一个可解释的功能或修复；重构、行为修改和生成数据更新尽量分别说明。提交说明写清问题、最终行为和实际验证范围。
 
-先运行 `pnpm run check:repo`。前端修改执行 `pnpm run build`，分发与发布脚本修改执行 `npm test`。Rust 修改执行 `cargo fmt --all -- --check`、`cargo check`、`cargo check --no-default-features`、`cargo clippy --all-targets --no-default-features -- -D warnings`，再选择相关测试；完整命令与人工验证要求见开发文档。BGI 索引修改另执行 `python bridges/bgi/bgi-bridge/dev/feature-guide-builder.py --check`。
+先运行 `pnpm run check:repo`。前端修改执行 `pnpm run build`，分发与发布脚本修改执行 `npm test`。Rust 修改执行 `cargo fmt --all -- --check`、`cargo check`、`cargo check --no-default-features`、`cargo clippy --all-targets --no-default-features -- -D warnings`，再选择相关测试；完整命令与人工验证要求见开发文档。桥仓内的索引与生成文件检查按各桥 `bgi-bridge/README` 的说明执行。
 
 真实模型、Windows 桌面与游戏验证需要明确环境并手动选择，不因提交自动执行。编译通过、模拟测试通过、真实宿主调用与游戏任务完成分别报告。修改用户数据、运行游戏和发布线上资产需要符合任务授权。
 

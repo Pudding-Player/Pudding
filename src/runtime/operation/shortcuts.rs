@@ -73,7 +73,7 @@ pub fn schema_for_tools(names: impl IntoIterator<Item = String>) -> Value {
 
 fn missing_tool(tool: &str) -> Error {
     Error::Config(format!(
-        "入口绑定工具未登记：{tool}。请从当前工具目录选择 canonical 工具名，应用接口标识放在该工具的参数中；这不是连接或游戏就绪错误。尚未保存，也未执行目标。"
+        "入口绑定工具未登记：{tool}。请从当前工具目录选择 canonical 工具名，应用接口标识放在该工具的参数中。尚未保存，也未执行目标。"
     ))
 }
 
@@ -199,8 +199,8 @@ fn action_node(
     let contract = catalog
         .get(&call.tool)
         .ok_or_else(|| missing_tool(&call.tool))?;
-    // 保存时按目录真实 input_schema 校验参数形状；扁平化的宿主参数
-    // （如丢失 methodId/内层 arguments 的 bgi.api.invoke）在此拒绝。
+    // 保存时按目录登记的 input_schema 校验参数；缺必填字段、含契约外的键
+    // 或内层参数不合规在此拒绝。
     validate_against_schema(&call.tool, &call.arguments, &contract.input_schema)?;
     nodes.push(tool_node(id, title, call));
     Ok(())
@@ -317,75 +317,85 @@ mod tests {
         }
     }
 
-    /// 用生产 BgiClient 登记的真实目录校验：扁平化或缺失分层的宿主参数
-    /// 在保存时必须被拒，合法的单组／多组绑定保持通过。
+    /// 按目录登记的明确契约校验：扁平化或缺失分层的参数在保存时必须被拒，
+    /// 合法的单个／多个目标绑定保持通过。
     #[test]
-    fn bindings_validate_against_production_catalog_schemas() {
-        use crate::bridge::{BgiClient, register_tools};
-        let mut registry = crate::extension::ToolRegistry::default();
-        let client = BgiClient::new(crate::config::BridgeConfig {
-            enabled: false,
-            base_url: "http://127.0.0.1:0".into(),
-            token: None,
-            instance_id: None,
-            timeout_ms: 1000,
-            host_install_path: None,
-            auto_start: true,
-            launch_silently: false,
-        });
-        register_tools(&mut registry, std::sync::Arc::new(client)).unwrap();
+    fn bindings_validate_against_catalog_schemas() {
         let mut catalog = ToolCatalog::new();
-        for definition in registry.definitions() {
-            if definition.name == "bgi.api.invoke" || definition.name == "bgi.api.describe" {
-                catalog.insert(
-                    &definition.name,
-                    ToolContract {
-                        execution: definition.execution.clone(),
-                        provider_version: definition.provider_version.clone(),
-                        input_schema: definition.input_schema.clone(),
+        catalog.insert(
+            "plugin.invoke",
+            ToolContract {
+                execution: ToolExecution::default(),
+                provider_version: None,
+                input_schema: json!({
+                    "type":"object",
+                    "required":["methodId","arguments"],
+                    "properties":{
+                        "methodId":{"type":"string"},
+                        "arguments":{"type":"object"}
                     },
-                );
-            }
-        }
+                    "additionalProperties":false
+                }),
+            },
+        );
+        catalog.insert(
+            "plugin.describe",
+            ToolContract {
+                execution: ToolExecution {
+                    effect: ToolEffect::ReadOnly,
+                    ..ToolExecution::default()
+                },
+                provider_version: None,
+                input_schema: json!({
+                    "type":"object",
+                    "required":["methodId"],
+                    "properties":{"methodId":{"type":"string"}},
+                    "additionalProperties":false
+                }),
+            },
+        );
         let base = |action_arguments: Value| ShortcutBinding {
             action: Some(ShortcutCall {
-                tool: "bgi.api.invoke".into(),
+                tool: "plugin.invoke".into(),
                 arguments: action_arguments,
             }),
             steps: vec![],
             prepare: vec![ShortcutCall {
-                tool: "bgi.api.describe".into(),
-                arguments: json!({"methodId":"bgi.run_script_groups"}),
+                tool: "plugin.describe".into(),
+                arguments: json!({"methodId":"fixture.run_items"}),
             }],
-            target_name: "挖矿讨伐".into(),
-            application_name: "BetterGI".into(),
+            target_name: "已有目标".into(),
+            application_name: "Fixture".into(),
         };
-        // 正例：单组与多组都按契约分层。
+        // 正例：单个与多个目标都按契约分层。
         let single = base(json!({
-            "methodId":"bgi.run_script_group",
-            "arguments":{"groupName":"挖矿讨伐","waitForCompletion":false}
+            "methodId":"fixture.run_item",
+            "arguments":{"name":"已有目标","waitForCompletion":false}
         }));
-        assert!(nodes(&single, &catalog).is_ok(), "单组分层绑定应通过");
+        assert!(nodes(&single, &catalog).is_ok(), "单目标分层绑定应通过");
         let multi = base(json!({
-            "methodId":"bgi.run_script_groups",
-            "arguments":{"groupNames":["挖矿讨伐","兽怪暴徒"],"closeGameAfter":true,"waitForCompletion":false}
+            "methodId":"fixture.run_items",
+            "arguments":{"names":["已有目标","另一目标"],"closeAfter":true,"waitForCompletion":false}
         }));
-        assert!(nodes(&multi, &catalog).is_ok(), "多组分层绑定应通过");
-        // 负例：扁平化宿主参数（丢失 methodId 与内层 arguments）。
-        let flat = base(json!({"groupName":"挖矿讨伐","waitForCompletion":false}));
+        assert!(nodes(&multi, &catalog).is_ok(), "多目标分层绑定应通过");
+        // 负例：扁平化参数（丢失 methodId 与内层 arguments）。
+        let flat = base(json!({"name":"已有目标","waitForCompletion":false}));
         assert!(nodes(&flat, &catalog).is_err(), "扁平参数必须被拒");
         // 负例：缺 methodId。
-        let missing_method = base(json!({"arguments":{"groupName":"挖矿讨伐"}}));
+        let missing_method = base(json!({"arguments":{"name":"已有目标"}}));
         assert!(
             nodes(&missing_method, &catalog).is_err(),
             "缺 methodId 必须被拒"
         );
         // 负例：缺内层 arguments。
-        let missing_inner = base(json!({"methodId":"bgi.run_script_group"}));
+        let missing_inner = base(json!({"methodId":"fixture.run_item"}));
         assert!(
             nodes(&missing_inner, &catalog).is_err(),
             "缺内层 arguments 必须被拒"
         );
+        // 负例：methodId 放错到内层。
+        let misplaced = base(json!({"arguments":{"methodId":"fixture.run_item"}}));
+        assert!(nodes(&misplaced, &catalog).is_err(), "错层必须被拒");
     }
 
     #[test]

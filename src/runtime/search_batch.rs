@@ -246,7 +246,6 @@ impl Supervisor {
         &'a self,
         run: &'a Run,
         call: &'a ToolCall,
-        bridge: &'a host::bridge::Bridge,
         cancel: &'a CancellationToken,
         exposed: &'a mut HashSet<String>,
     ) -> BoxFuture<'a, Result<Value>> {
@@ -340,7 +339,6 @@ impl Supervisor {
                                 Box::pin(self.tool(
                                     &mut local_run,
                                     &child,
-                                    bridge,
                                     policy,
                                     &request_token,
                                     &mut local_exposed,

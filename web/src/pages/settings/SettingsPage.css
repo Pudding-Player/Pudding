@@ -1,6 +1,9 @@
 .settings-layout {
   --settings-gutter-pair: clamp(60px, 6vw, 88px);
-  --settings-content-width: min(calc(100cqi - var(--settings-gutter-pair)), 920px);
+  --settings-content-width: min(
+    calc(100cqi - var(--settings-gutter-pair)),
+    920px
+  );
   container-type: inline-size;
   display: flex;
   flex-direction: column;
@@ -242,7 +245,8 @@
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
-  transition: grid-template-rows var(--motion-base) var(--ease-enter),
+  transition:
+    grid-template-rows var(--motion-base) var(--ease-enter),
     opacity var(--motion-fast) var(--ease-standard);
 }
 

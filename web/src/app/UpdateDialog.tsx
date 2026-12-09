@@ -1,10 +1,4 @@
-import {
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Button } from "@pudding/ui";
@@ -152,12 +146,14 @@ export function UpdateDialog({
               remarkPlugins={[remarkGfm]}
               components={{
                 a({ node: _node, href, ...props }) {
-                  const destination =
-                    /^(guide|faq|changelog[^/?#]*)\.md$/.exec(href ?? "")?.[1];
+                  const destination = /^(guide|faq|changelog[^/?#]*)\.md$/.exec(
+                    href ?? "",
+                  )?.[1];
                   if (!destination) return <a {...props} href={href} />;
-                  const key = destination === "guide" || destination === "faq"
-                    ? destination
-                    : "changelog";
+                  const key =
+                    destination === "guide" || destination === "faq"
+                      ? destination
+                      : "changelog";
                   return (
                     <button
                       className="update-dialog-link"

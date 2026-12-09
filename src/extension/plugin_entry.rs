@@ -28,6 +28,9 @@ pub struct PluginEntryManifest {
     timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     tool_execution: HashMap<String, ToolExecution>,
+    /// 服务端原始工具名到旧完整工具名；别名只换名，参数原样转发。
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    tool_aliases: HashMap<String, String>,
 }
 
 pub(crate) enum PluginEntry {
@@ -43,6 +46,10 @@ pub(super) fn tool_prefix(plugin: &str) -> String {
 }
 
 impl PluginEntryManifest {
+    pub(crate) fn tool_aliases(&self) -> &HashMap<String, String> {
+        &self.tool_aliases
+    }
+
     pub(crate) fn resolve(&self) -> Result<PluginEntry> {
         if self.run.trim().is_empty() || self.run.contains('\0') {
             return Err(Error::Config("插件运行入口无效".into()));
@@ -68,6 +75,7 @@ impl PluginEntryManifest {
                     || !self.headers.is_empty()
                     || self.timeout_ms.is_some()
                     || !self.tool_execution.is_empty()
+                    || !self.tool_aliases.is_empty()
                 {
                     return Err(Error::Config(
                         "DLL 入口的附加配置应在 settings 中提供".into(),

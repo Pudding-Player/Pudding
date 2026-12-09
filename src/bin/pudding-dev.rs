@@ -30,9 +30,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if pudding::scheduler::run_cli_if_requested()? {
         return Ok(());
     }
-    if pudding::bridge::mcp::run_stdio_if_requested()? {
-        return Ok(());
-    }
     if let Some(argument) = env::args_os().nth(1) {
         match argument.to_string_lossy().as_ref() {
             "-h" | "--help" => {

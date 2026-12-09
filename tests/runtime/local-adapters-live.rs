@@ -333,15 +333,12 @@ async fn plugin_rejected_submission_is_distinct_from_unknown_write() {
             name: "receiptfixture.http.task.start".into(),
             arguments: json!({}),
         };
-        let bridge =
-            host::bridge::Bridge::new(supervisor.config.read().unwrap().bridge.clone()).unwrap();
         let runtime = supervisor.config.read().unwrap().runtime.clone();
         let mut exposed = HashSet::from([call.name.clone()]);
         let outcome = supervisor
             .tool(
                 &mut run,
                 &call,
-                &bridge,
                 &runtime,
                 &CancellationToken::new(),
                 &mut exposed,
@@ -364,7 +361,6 @@ async fn plugin_rejected_submission_is_distinct_from_unknown_write() {
                 .tool(
                     &mut run,
                     &duplicate,
-                    &bridge,
                     &runtime,
                     &CancellationToken::new(),
                     &mut exposed,
@@ -386,7 +382,6 @@ async fn plugin_rejected_submission_is_distinct_from_unknown_write() {
                     .tool(
                         &mut run,
                         &changed,
-                        &bridge,
                         &runtime,
                         &CancellationToken::new(),
                         &mut exposed

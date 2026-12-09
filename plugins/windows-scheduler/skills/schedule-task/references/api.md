@@ -31,7 +31,7 @@ clock 使用本机 Windows 时区转换；周期时间也跟随本机时区。�
 
 每项只允许 binding 和可选 entryId；快捷任务 binding 只允许 kind=shortcut、shortcutId、expectedPublishedRevision≥1。创建不填 entryId；更新保留原项的真实 entryId，新项不填。不能根据重复的 shortcutId 合并执行项。
 
-内置收尾项的 binding 仅为 `{"kind":"closeGame"}` 或 `{"kind":"closeToolSoftware"}`，不能增加目标字段。它们使用前面最近一个快捷任务的真实软件归属；连续两项收尾均关联该任务。没有前置任务、归属不唯一或软件未登记对应关闭能力时拒绝保存。重新排序后重新关联，运行时再检查源任务及关闭接口契约。可重复添加；不修改源快捷任务。每项错误后仍继续后面的项。
+内置收尾项的 binding 仅为 `{"kind":"closeGame"}` 或 `{"kind":"closeToolSoftware"}`，不能增加目标字段。它们使用前面最近一个快捷任务的真实软件归属；连续两项收尾均关联该任务。是否可用由该软件插件清单的 scheduleDefaults 决定，对应工具须已启用、属于该软件并通过同一无人值守准入；没有前置任务、归属不唯一或该软件没有声明对应动作时拒绝保存。重新排序后重新关联，运行时再检查源任务及关闭接口契约。可重复添加；不修改源快捷任务。每项错误后仍继续后面的项。
 
 | trigger | 完整结构 |
 | --- | --- |
@@ -68,23 +68,12 @@ Schedule 字段：id、revision、name、trigger、entries、enabled、registrat
 
 Occurrence：id、schedule（安排快照）、state、results、createdAt、error。results 含 entryId/title/state/runId/error，可附 stopState（requested/confirmed/unknown）。轮次常见状态 queued/running/cancelling/succeeded/partial/failed/timeout/unknown/cancelled；必须读实际值，不能只凭 results 非空推断完成。cancelling 只表示已请求停止；控制流取消但仍有未确认外部调用时返回 unknown，不能称为已经停止。停止使用 Occurrence.id，不是 Schedule.id 或 runId；终态再次停止可返回 cancelRequested=false。历史查询核对真实运行和调用证据，不修改历史存储。source 修订、工具契约或资源失效可能使某项失败，后面仍尝试执行；历史保留每次重复项的独立结果，后台执行不进入最近对话列表。
 
-## 执行时解析的原生命令计划
+## 绑定与准入
 
-旧入口若仅含固定 cmd. 命令、固定等待及简单参数，绑定时会按当前契约转换并只读校验，通过才列入可定时任务库。含原生对象、界面上下文、选择或弹窗参数的入口不会自动转换；先用 bgi.api.describe 读取以下当前契约并修复封装：
+快捷任务可定时须同时满足：已发布；无需模型；每个工具节点绑定当前已启用插件提供的工具，参数为确定值且不含 `{{` 模板；等待节点只有固定时长；没有循环或动态分支。工具自身的执行声明须为无模型、效果明确且非动态、允许无人值守、非不可逆风险。`scheduler.*` 不能作为执行项。
 
-- bgi.validate_command_plan：通过 bgi.api.read，参数 {mode:"host"或"game",plan:{steps:[…]}}，只读校验，不调用命令、不构造窗口或兑换，返回 valid、executed=false、contractHash、requiresGameReady 和真实命令作用范围。
-- bgi.run_host_command_plan：无游戏动作的固定计划；作为快捷绑定 action 的 bgi.api.invoke methodId，arguments 是 plan。
-- bgi.run_game_command_plan：仅在用户确已授权游戏/兑换操作，且真实目录至少一个命令 requiresGameReady 时使用；沿用游戏就绪和执行锁。
+actions.list 不返回未通过上述条件的任务；preview、create、update 对不适配的项返回实际原因，例如目标工具尚未启用、动作不支持无人值守执行、只支持已发布且无需模型的快捷任务、绑定任务已变化。
 
-steps 最多16项；命令步骤为 command（当前目录的完整 cmd. ID）、title（用户可读名称）、可选 argument 或 resolveArgument 二选一；等待步骤为 waitSeconds，累计最多3600秒。只使用已审查、无弹窗、非破坏性且可等待的游戏命令。resolveArgument 的 collection 是当前命令所属 ViewModel 的公开集合，filters 最多8条，支持 equals/contains/notEmpty/todayOrLater/notBeforeNow/notBeforeNowOrUnknown/notAfterNow；orderBy/descending 必须明确，排序并列仍拒绝，不猜选。fromStep 使用0开始的前置步骤索引，仅接受本次步骤创建或更新的数据。每集合最多512项，不持久化 objectId/contextId，也不接受自由模板。
+保存的执行项固定源任务的发布修订和工具契约指纹。运行前重新核对，源任务被重新发布、工具契约或准入声明变化时该项失败并记入历史，后面的项继续执行；原快捷任务不被改写。
 
-数据步骤可加 observe，结构同选择器，并用 fromStep 指向本次已执行的命令；成功只核验 runtimeData 范围的“本次取回”，不证明新发布、有效期或兑换。创建/重绑时 Scheduler 调用只读校验，并在独立运行快照固定 expectedContractHash；未来命令/桥实现或作用范围变化则拒绝，原快捷任务不被改写。
-
-仅打开并实时获取时，按本次目录发现的命令和字段建立两步：先打开数据入口，再执行刷新并配置 observe。选择器以刷新步骤为 fromStep，核对本次更新、代码非空；条目名称、集合与时间字段从本次真实目录及数据读取，不沿用版本示例。使用 mode=host 与 run_host_command_plan。获取时间只证明本次抓取，不是发布时间。
-
-若人类明确授权实际兑换，才在刷新之后追加本次发现的兑换命令，用 resolveArgument 选择相同的本次数据，改用 mode=game 与 run_game_command_plan。不能仅因之前聊过兑换就自行追加。已知有效期过期会跳过，未知有效期仍可按明确授权尝试。日期只有年月日时截止比较按当天结束，有时分则按具体时刻；确有发布时间才用 notAfterNow 排除未发布条目。
-
-原生异步命令可能吞异常，不能从处理函数返回推断成功。适配器从调用前文件游标、当前进程及调用时间范围关联逐码日志，完整成功/失败才给对应结论；缺证、别进程或不完整保持 unknown。取消仅请求当前命令支持的取消，不可取消的命令须等其真实结束，期间不得放开锁或执行下一项。
-新契约不存在时先核对已安装软件与当前驻留桥的能力。普通 enable 在旧桥仍响应时可能复用它；更新后先停用旧桥再连接并确认新目录，若重注入失败或新接口仍不存在，再重启 BetterGI 后连接。不要声称普通重连必然热更新，也不能把旧桥缺能力说成目标永远做不到。
-
-归属和结果补充：新上下文只在命令实际进入 UI 线程后、首个异步等待之前原子捕获，不用异步期间的全局差集认领窗口；否则只复用计划开始时唯一上下文。observe 从目标集合取本次 fromStep 更新的数据，返回限定范围的 runtimeData 成功；game 计划仍须真实业务回执。配置为仅拉取时不能附加兑换命令。游戏计划使用当前异步执行的身份请求它支持的取消，不对全局取消上下文发停止；不支持取消的当前命令须等其真实异步工作结束，Job/执行锁在此之前不可确认为释放。
+工具缺失、契约变化或修订不符时返回的 error 是该项的真实原因；每项失败后继续后面的项。

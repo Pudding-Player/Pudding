@@ -1,6 +1,6 @@
 # BGI 当前渐进式披露链路
 
-本文按当前仓库源码整理，核对日期：2026-10-25。描述现有实现，节点说明只保留用途、披露内容和去向。
+本文按主仓与 BGI 桥仓当前工作区源码整理。描述现有实现，节点说明只保留用途、披露内容和去向；工具数量、文件名和技能清单以当前提供者为准。
 
 阅读时区分三件事：**本地已登记、模型本轮可见、当前允许执行**。插件可以已登记全部工具和索引，而模型只看到其中一部分；发现工具也不扩大用户授权。
 
@@ -40,13 +40,13 @@ flowchart TD
 
 | 节点 | 简化说明 | 产出 / 下一步 |
 | --- | --- | --- |
-| 插件清单 | 读取 BGI 的技能目录和 MCP 服务配置。 | `bridges/bgi/plugins/bgi/.pudding-plugin/plugin.json`。 |
-| 进程内 MCP 服务 | 在应用内提供 BGI 工具服务。 | 服务 ID 为 `bridge`，提供方为 `bgi`。 |
+| 插件清单 | 读取 BGI 的技能目录和运行入口。 | BGI 桥仓 `plugins/bgi/.pudding-plugin/` 清单，schemaVersion 2，`entry.run` 指向包内 stdio 提供者。 |
+| stdio 提供者 | 主程序启动包内根目录的 `pudding-bgi-provider.exe`，经标准 MCP 提供工具。 | 主程序只注入通用的 `PUDDING_PLUGIN_DATA_DIR`；组配置等具体字段由提供者解释。 |
 | MCP 初始化说明 | 取得服务的简短操作规则。 | 登记为 `mcp-bgi-bridge` 技能。 |
-| MCP 工具清单 | 分页读取 `tools/list`，取得完整工具契约。 | 当前登记 21 个 BGI 模型工具。 |
-| 内部连接工具 | 为执行器提供请求和事件通道。 | `bgi.host.request/events` 不进入模型工具清单。 |
-| 技能登记 | 读取三个文件技能的目录信息及正文。 | 本地可查，正文按条件送给模型。 |
-| 功能索引 | 加载随程序编译的离线功能卡。 | 搜索只输出少量摘要。 |
+| MCP 工具清单 | 分页读取 `tools/list`，取得完整工具契约。 | 工具数量与契约以当前提供者为准。 |
+| 控制入口 | 清单 `controls` 声明的工具登记在本机控制表，经 IPC `plugins.control` 调用。 | 不进入模型工具清单；设置「连接」页按插件声明展示。 |
+| 技能登记 | 读取各文件技能的目录信息及正文。 | 本地可查，正文按条件送给模型。 |
+| 功能索引 | 加载插件包内的离线功能卡。 | 搜索只输出少量摘要。 |
 
 BGI 的 MCP 工具是外层入口。大量宿主方法藏在 `bgi.api.read/invoke` 的 `methodId` 后面，并未变成成千上万个独立模型工具。
 
@@ -96,7 +96,9 @@ flowchart LR
 | 解锁粒度 | 当前按工具来源解锁，不是按单个资源、配置项或宿主方法解锁。 |
 | 显式发现 | 可直接发现后续读写工具，但执行时的权限、参数与资源版本检查仍要通过。 |
 
-### 4.1 当前 21 个 BGI 工具
+### 4.1 当前 BGI 工具
+
+下表按提供者原始工具名列出，模型侧注册名为 `plugin.bgi.<工具名>`；数量与披露条件以当前提供者契约为准。
 
 下面的 `Always` 表示允许规则中的入口类型，**不代表首轮自动把它展示给模型**；还需经过本轮可见筛选。所有工具也都可以经 `tools.search` 被发现。
 
@@ -151,7 +153,7 @@ flowchart LR
 
 ### 5.2 `bgi-assistant` 的参考节点
 
-路径均相对于 `bridges/bgi/plugins/bgi/skills/bgi-assistant/`。
+路径均相对于 BGI 桥仓的 `plugins/bgi/skills/bgi-assistant/`。
 
 | 参考文件 | 简化内容 |
 | --- | --- |
@@ -261,7 +263,7 @@ feature.search 对真实名称与说明做通用词项检索；保留中文词�
 | 外层工具检查 | 核对本轮允许调用的工具及参数结构。 |
 | 当前宿主契约 | 重新核对方法、参数、可用条件与效果类别。 |
 | 目标与授权检查 | 对照用户目标、计划、权限及资源版本。 |
-| 执行器 | 调用进程内 MCP 或原生桥；写操作按协议跟踪结果。 |
+| 执行器 | 经标准 MCP 调用插件提供者；写操作按协议跟踪结果。 |
 | 执行记录 | 保存工具调用与配对结果，供下一轮模型读取。 |
 | 大结果 | 需要时保存完整观测或产物；通过 `observation.read / artifact.read` 分页补读。 |
 | 下一轮资料 | 重新筛选工具和技能；相同资料版本不重复追加。 |
@@ -309,19 +311,17 @@ feature.search 对真实名称与说明做通用词项检索；保留中文词�
 
 | 位置 | 对应节点 |
 | --- | --- |
-| [插件清单](../../bridges/bgi/plugins/bgi/.pudding-plugin/plugin.json) | 技能目录、进程内 MCP 服务。 |
-| [应用初始化](../../src/app/mod.rs) | 注册 BGI 服务和加载插件。 |
-| [插件加载](../../src/extension/plugins.rs) / [MCP 客户端](../../src/extension/mcp.rs) | 握手、分页清单、本地工具登记。 |
-| [BGI MCP 服务](../../src/bridge/mcp.rs) | 服务说明和内部连接隔离。 |
-| [运行主循环](../../src/runtime/mod.rs) | 技能匹配、插件参与、工具发现及宿主分发。 |
+| [BGI 插件目录](https://github.com/Pudding-Player/Pudding-BGI-Bridge/tree/main/plugins/bgi)（桥仓） | 清单、技能、功能索引、stdio 提供者程序与原生件。 |
+| [提供者源码](https://github.com/Pudding-Player/Pudding-BGI-Bridge/tree/main/plugins/bgi/provider)（桥仓） | MCP 服务说明、工具定义与披露条件、功能卡、检索分流与资源定位。 |
+| [bgi-bridge](https://github.com/Pudding-Player/Pudding-BGI-Bridge/tree/main/bgi-bridge)（桥仓） | 托管桥宿主、当前契约、版本与宿主执行结果核对。 |
+| [应用初始化](../../src/app/mod.rs) | 装载插件并启动外置 stdio 提供者。 |
+| [插件加载](../../src/extension/plugins.rs) / [MCP 客户端](../../src/extension/mcp.rs) | 握手、分页清单、本地工具登记与 `PUDDING_PLUGIN_DATA_DIR`。 |
+| [运行主循环](../../src/runtime/mod.rs) | 技能匹配、插件参与、工具发现及提供方分发。 |
 | [工具发现](../../src/runtime/discovery.rs) / [工具筛选](../../src/runtime/tool_policy.rs) | 排序、发现集合与读写证据解锁。 |
 | [技能注册](../../src/extension/skills.rs) | 技能元数据、正文和参考文件读取。 |
 | [资料预算](../../src/runtime/host/attachments.rs) / [资料版本](../../src/runtime/working_context.rs) | 按预算装载和去重追加。 |
-| [BGI 工具定义](../../src/bridge/mod.rs) | 21 个入口及默认披露类型。 |
-| [功能卡](../../src/bridge/features.rs) / [功能索引](../../bridges/bgi/plugins/bgi/resources/feature-index.json) | 摘要搜索、单卡展开及现场分页。 |
-| [检索分流](../../src/bridge/retrieval.rs) / [资源定位](../../src/bridge/resolve.rs) | 接口与资源分流、本机及仓库定位。 |
-| [JS 契约入口](../../bridges/bgi/bgi-bridge/managed/Tools/ScriptApiTools.cs) | JS 绑定搜索与成员读取。 |
-| [桥执行器](../../src/runtime/host/bridge.rs) | 当前契约、版本与调用结果核对。 |
+| [功能索引](https://github.com/Pudding-Player/Pudding-BGI-Bridge/tree/main/plugins/bgi/resources)（桥仓） | 摘要搜索、单卡展开及现场分页。 |
+| [JS 契约入口](https://github.com/Pudding-Player/Pudding-BGI-Bridge/blob/main/bgi-bridge/managed/Tools/ScriptApiTools.cs) | JS 绑定搜索与成员读取。 |
 
 验证范围：源码与文档引用核对；本文没有启动模型、执行游戏任务或改变已安装程序。
 

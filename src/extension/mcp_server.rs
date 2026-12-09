@@ -16,7 +16,6 @@ use crate::error::Error;
 use crate::extension::{ToolEffect, ToolRegistry};
 
 pub(crate) const EXECUTION_META: &str = "io.pudding/execution";
-pub(crate) const INTERNAL_META: &str = "io.pudding/internal";
 pub(crate) const ERROR_META: &str = "io.pudding/error";
 
 pub(crate) fn encode_error(error: &Error) -> serde_json::Value {
@@ -50,14 +49,12 @@ pub(crate) fn decode_error(value: &serde_json::Value) -> Error {
 pub struct RegistryServer {
     registry: Arc<ToolRegistry>,
     info: ServerConfig,
-    internal: Arc<ToolRegistry>,
 }
 
 impl RegistryServer {
     pub fn new(registry: ToolRegistry, name: &str, instructions: &str) -> Self {
         Self {
             registry: Arc::new(registry),
-            internal: Arc::new(ToolRegistry::default()),
             info: ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
                 .with_protocol_version(ProtocolVersion::V_2025_11_25)
                 .with_server_info(Implementation::new(
@@ -68,30 +65,23 @@ impl RegistryServer {
         }
     }
 
-    pub(crate) fn with_internal(mut self, registry: ToolRegistry) -> Self {
-        self.internal = Arc::new(registry);
-        self
-    }
-
     fn tools(&self) -> Vec<Tool> {
-        let definitions = self
-            .registry
+        self.registry
             .definitions()
             .into_iter()
-            .map(|d| (d, false))
-            .chain(self.internal.definitions().into_iter().map(|d| (d, true)));
-        definitions.map(|(definition, internal)| {
-            // MCP 的 _meta 承载产品扩展；其他客户端仍可只按标准字段使用这些工具。
-            serde_json::from_value(json!({
-                "name": definition.name,
-                "title": definition.label,
-                "description": definition.description,
-                "inputSchema": definition.input_schema,
-                "outputSchema": definition.output_schema,
-                "annotations": {"readOnlyHint": definition.execution.effect == ToolEffect::ReadOnly},
-                "_meta": {EXECUTION_META: definition.execution, INTERNAL_META: internal},
-            })).expect("已注册工具可转换为 MCP 工具")
-        }).collect()
+            .map(|definition| {
+                // MCP 的 _meta 承载产品扩展；其他客户端仍可只按标准字段使用这些工具。
+                serde_json::from_value(json!({
+                    "name": definition.name,
+                    "title": definition.label,
+                    "description": definition.description,
+                    "inputSchema": definition.input_schema,
+                    "outputSchema": definition.output_schema,
+                    "annotations": {"readOnlyHint": definition.execution.effect == ToolEffect::ReadOnly},
+                    "_meta": {EXECUTION_META: definition.execution},
+                })).expect("已注册工具可转换为 MCP 工具")
+            })
+            .collect()
     }
 }
 
@@ -127,17 +117,8 @@ impl ServerHandler for RegistryServer {
             .arguments
             .map(serde_json::Value::Object)
             .unwrap_or_else(|| json!({}));
-        let registry = if self
-            .internal
-            .definitions()
-            .iter()
-            .any(|d| d.name == request.name)
-        {
-            &self.internal
-        } else {
-            &self.registry
-        };
-        let result = registry
+        let result = self
+            .registry
             .call_async(&request.name, &arguments, context.ct)
             .await;
         Ok(match result {

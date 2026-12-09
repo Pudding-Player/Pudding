@@ -265,17 +265,6 @@ pub fn is_uninstall_mode() -> bool {
     })
 }
 
-/// 清单里表示「桥配置」的路径。放在根下还是 `bridge\` 下、叫不叫 example 都装成同一份文件。
-pub(crate) fn is_bridge_config(path: &str) -> bool {
-    matches!(
-        path,
-        "bridge.config.json"
-            | "bridge.config.example.json"
-            | "bridge/bridge.config.json"
-            | "bridge/bridge.config.example.json"
-    )
-}
-
 /// 清掉旧版留在安装根下的 `skills\`。载荷自己还带 `skills\` 时不动。
 pub(crate) fn remove_retired_skills(archive: &Archive, directory: &Path) {
     if archive

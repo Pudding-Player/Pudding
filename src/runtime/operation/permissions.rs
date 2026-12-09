@@ -89,13 +89,13 @@ pub const LARGE_SCOPE_OBJECTS: usize = 3;
 /// 一次意图内的改动规模。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChangeScope {
-    /// 受影响的配置叶字段数量。
+    /// 值不同的叶字段数量。
     pub fields: usize,
-    /// 受影响的对象数量（配置组、脚本等）。
+    /// 受影响的对象数量：删除、整份替换、新建计 1，其余按契约声明的对象参数计数。
     pub objects: usize,
     /// 删除用户文件或目录。
     pub deletes: bool,
-    /// 整份替换或重置已有配置。
+    /// 整份替换或重置已有资源。
     pub replaces_whole: bool,
     /// 创建全新对象。
     pub creates: bool,
@@ -150,11 +150,11 @@ impl ChangeScope {
         })
     }
     pub fn accumulate(&mut self, other: Self) {
-        // 累计字段、对象与各项标记。
         self.fields += other.fields;
         self.objects += other.objects;
         self.deletes |= other.deletes;
         self.replaces_whole |= other.replaces_whole;
+        // 只有各次都是新建时，累计结果仍是新建。
         self.creates &= other.creates;
     }
     /// 是否达到需要确认的门限。

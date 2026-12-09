@@ -23,7 +23,7 @@ import {
   forgetSession,
 } from "../../session";
 import type { Bootstrap, ConversationInfo } from "../../ipc/types";
-import { hostPluginEnabled } from "../../ipc/providers";
+import { bridgeConnected, connectionPlugins } from "../../ipc/providers";
 import {
   HistoryIcon,
   BridgeIcon,
@@ -96,16 +96,16 @@ const SWIPE_FLICK_VELOCITY = 0.3;
 function hasBlockingSwipeOverlay(target: Element) {
   return Boolean(
     target.closest(
-      '.driver-popover, .app-context-menu, .task-menu, .app-account-menu',
+      ".driver-popover, .app-context-menu, .task-menu, .app-account-menu",
     ) ||
-      document.querySelector(
-        '.sd-dialog-layer[data-visible="true"], dialog[open], .driver-active, [data-ui="select-menu"]:not([inert])',
-      ),
+    document.querySelector(
+      '.sd-dialog-layer[data-visible="true"], dialog[open], .driver-active, [data-ui="select-menu"]:not([inert])',
+    ),
   );
 }
 
 const VERTICAL_SCROLL_VIEWPORTS =
-  '.app-main, .app-body, .app-view, .page-sheet, .sd-scroll-area, .sd-scroll-viewport, .list-page, .list-page-viewport, .settings-layout, .settings-column, .settings-panel, .chat-workspace, .chat-scroll, .schedule-list-region, .model-form-scroll';
+  ".app-main, .app-body, .app-view, .page-sheet, .sd-scroll-area, .sd-scroll-viewport, .list-page, .list-page-viewport, .settings-layout, .settings-column, .settings-panel, .chat-workspace, .chat-scroll, .schedule-list-region, .model-form-scroll";
 
 function hasHorizontallyScrollableAncestor(target: Element, boundary: Element) {
   let cursor: Element | null = target;
@@ -434,10 +434,16 @@ export function AppShell({
   const conversation = bootstrap.conversations.find(
     (entry) => entry.id === conversationId,
   );
-  const bridgeLabel =
-    bootstrap.bridge.enabled && bootstrap.bridge.connected
-      ? t.nav.connected
-      : t.nav.disconnected;
+  const bridgeLabel = bridgeConnected(bootstrap.bridge)
+    ? t.nav.connected
+    : t.nav.disconnected;
+  // 单个软件插件直接显示它的名字；多个时用汇总的连接标题。没有则收起入口。
+  const connectionTargets = useMemo(
+    () => connectionPlugins(bootstrap),
+    [bootstrap.plugins],
+  );
+  const connectionTarget =
+    connectionTargets.length === 1 ? connectionTargets[0] : undefined;
 
   const persistLayout = (next: GroupLayout) => {
     layoutRef.current = next;
@@ -744,7 +750,10 @@ export function AppShell({
 
   const detailsToggle = page === "chat";
   const detailsPane = detailsOpen && (page === "chat" || page === "tasks");
-  const detailsPresent = useCssPresence(detailsPane, compact ? detailsSlot : body);
+  const detailsPresent = useCssPresence(
+    detailsPane,
+    compact ? detailsSlot : body,
+  );
   const detailsVisible = detailsPane || detailsPresent;
   // 宽窗口未折叠时侧栏占布局列，其余情况靠左缘悬停唤出悬浮抽屉。
   const docked = wide && !collapsed;
@@ -753,7 +762,11 @@ export function AppShell({
   const collapseLabel = wide ? t.nav.collapseSidebar : t.nav.closeSidebar;
   const scrim = useRef<HTMLButtonElement>(null);
   const scrimOpen = !wide && (!collapsed || swiping);
-  const scrimPresent = usePresence(scrimOpen, scrim, { y: 0, scale: 1, duration: 180 });
+  const scrimPresent = usePresence(scrimOpen, scrim, {
+    y: 0,
+    scale: 1,
+    duration: 180,
+  });
   const showPeek = () => {
     window.clearTimeout(peekTimer.current);
     setPeek(true);
@@ -801,7 +814,9 @@ export function AppShell({
   };
   const revealSidebarForGuide = async () => {
     if (collapsed) flushSync(pinSidebar);
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve()),
+    );
     const sidebar = shell.current?.querySelector(".app-sidebar");
     await Promise.allSettled(
       (sidebar?.getAnimations() ?? []).map((animation) => animation.finished),
@@ -932,7 +947,10 @@ export function AppShell({
       frame = 0;
       const offset = -drawerWidth * (1 - pendingProgress);
       container.style.setProperty("--sidebar-drag-x", `${offset}px`);
-      container.style.setProperty("--sidebar-scrim-opacity", `${pendingProgress}`);
+      container.style.setProperty(
+        "--sidebar-scrim-opacity",
+        `${pendingProgress}`,
+      );
     };
 
     const resetSwipeDom = () => {
@@ -960,8 +978,11 @@ export function AppShell({
         finishSwipe(true);
         return;
       }
-      const { collapsed: isClosed, detailsPane: detailsOpenNow, dragging } =
-        swipeStateRef.current;
+      const {
+        collapsed: isClosed,
+        detailsPane: detailsOpenNow,
+        dragging,
+      } = swipeStateRef.current;
       if (dragging) return;
       const target = event.target;
       if (!(target instanceof Element)) return;
@@ -977,10 +998,7 @@ export function AppShell({
         }
         if (hasHorizontallyScrollableAncestor(target, container)) return;
       } else {
-        if (
-          !target.closest(".app-sidebar") &&
-          !target.closest(".app-scrim")
-        ) {
+        if (!target.closest(".app-sidebar") && !target.closest(".app-scrim")) {
           return;
         }
         if (
@@ -993,7 +1011,10 @@ export function AppShell({
       }
       const touch = event.touches[0]!;
       const asideNode = container.querySelector<HTMLElement>(".app-sidebar");
-      drawerWidth = Math.max(180, asideNode?.getBoundingClientRect().width ?? 276);
+      drawerWidth = Math.max(
+        180,
+        asideNode?.getBoundingClientRect().width ?? 276,
+      );
       activeId = touch.identifier;
       startX = touch.clientX;
       startY = touch.clientY;
@@ -1063,7 +1084,8 @@ export function AppShell({
       lock = null;
       if (!wasHorizontal) return;
       resetSwipeDom();
-      const releaseVelocity = performance.now() - lastTime < 100 ? velocityX : 0;
+      const releaseVelocity =
+        performance.now() - lastTime < 100 ? velocityX : 0;
       const shouldOpen = cancelled
         ? !opening
         : opening
@@ -1157,7 +1179,10 @@ export function AppShell({
           className="app-brand"
           onPointerDown={(event) => {
             if (!window.ipc || event.button !== 0) return;
-            if (event.target instanceof Element && event.target.closest("button"))
+            if (
+              event.target instanceof Element &&
+              event.target.closest("button")
+            )
               return;
             void api.windowDrag();
           }}
@@ -1280,11 +1305,26 @@ export function AppShell({
           ) : null}
         </ul>
       </div>
-      {hostPluginEnabled(bootstrap) && (
+      {connectionTargets.length > 0 && (
         <div className="app-sidebar-status">
-          <button className="app-connection" onClick={() => openSidebarPage("bridge")}>
-            <BridgeIcon className="app-nav-icon" />
-            <span>BetterGI</span>
+          <button
+            className="app-connection"
+            onClick={() => openSidebarPage("bridge")}
+          >
+            {connectionTarget?.icon ? (
+              <img
+                className="app-nav-icon"
+                src={connectionTarget.icon}
+                alt=""
+              />
+            ) : (
+              <BridgeIcon className="app-nav-icon" />
+            )}
+            <span>
+              {connectionTarget
+                ? connectionTarget.manifest.name
+                : t.connection.title}
+            </span>
             <small>{bridgeLabel}</small>
           </button>
         </div>
@@ -1400,7 +1440,10 @@ export function AppShell({
                 )}
                 <div className="app-header-actions">
                   {!mobileSettings && (
-                    <IconButton aria-label={t.nav.newChat} onClick={() => startNew(null)}>
+                    <IconButton
+                      aria-label={t.nav.newChat}
+                      onClick={() => startNew(null)}
+                    >
                       <PlusIcon className="button-icon" />
                     </IconButton>
                   )}
@@ -1419,7 +1462,9 @@ export function AppShell({
                       <IconButton
                         title={t.nav.expandSidebar}
                         aria-label={t.nav.expandSidebar}
-                        data-usage-guide={sidebarVisible ? undefined : "sidebar"}
+                        data-usage-guide={
+                          sidebarVisible ? undefined : "sidebar"
+                        }
                         onClick={pinSidebar}
                       >
                         <SidebarIcon className="button-icon" />
@@ -1443,7 +1488,9 @@ export function AppShell({
           </div>
 
           <div className="app-body" ref={body}>
-            <div className="app-view" inert={compact && detailsPane}>{children}</div>
+            <div className="app-view" inert={compact && detailsPane}>
+              {children}
+            </div>
             <div
               ref={detailsSlot}
               className="details-slot"
@@ -1696,15 +1743,15 @@ function GroupRow({
           </div>
         </div>
       )}
-        <GroupContextMenu
-          point={menu}
-          onRename={() => {
-            setEditing(true);
-            onRenaming(true);
-          }}
-          onDelete={remove}
-          onClose={() => setMenu(null)}
-        />
+      <GroupContextMenu
+        point={menu}
+        onRename={() => {
+          setEditing(true);
+          onRenaming(true);
+        }}
+        onDelete={remove}
+        onClose={() => setMenu(null)}
+      />
       {showBody && (
         <div
           className={`app-group-chats${group.collapsed ? " is-collapsed" : ""}`}

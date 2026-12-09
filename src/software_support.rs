@@ -21,7 +21,6 @@ use std::{
 const MAX_CATALOG: usize = 2 * 1024 * 1024;
 const MAX_ARCHIVE: u64 = 1024 * 1024 * 1024;
 const MAX_TREE: u64 = 4 * MAX_ARCHIVE;
-pub(crate) const APPS: [&str; 1] = ["bgi"];
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -53,7 +52,7 @@ struct SourceRelease {
     artifact: Artifact,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AppReleases {
     sources: Vec<SourceRelease>,
@@ -115,12 +114,31 @@ impl Support {
         }
     }
 
+    /// 软件标识会拼进本机路径：以 ASCII 小写字母或数字起始，其后允许小写字母、
+    /// 数字、`-`、`_`，最长 64，且不能是 Windows 保留设备名。
     pub(crate) fn validate_app(app: &str) -> Result<()> {
-        if APPS.contains(&app) {
+        let portable = app.len() <= 64
+            && app
+                .as_bytes()
+                .first()
+                .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            && app.bytes().skip(1).all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+            })
+            && !reserved_device_name(app);
+        if portable {
             Ok(())
         } else {
-            Err(Error::Tool("未知的软件。".into()))
+            Err(Error::Tool("软件标识无效。".into()))
         }
+    }
+
+    /// 已验签目录里该软件的全部条目；目录只解析一次。
+    fn app_releases(&self, app: &str) -> Result<AppReleases> {
+        Ok(self
+            .read_catalog()?
+            .and_then(|mut catalog| catalog.apps.remove(app))
+            .unwrap_or_default())
     }
 
     fn read_catalog(&self) -> Result<Option<Catalog>> {
@@ -167,10 +185,9 @@ impl Support {
         Self::validate_app(app)?;
         let connection = semver::Version::parse(connection).ok();
         let mut releases: Vec<_> = self
-            .read_catalog()?
-            .and_then(|mut catalog| catalog.apps.remove(app))
+            .app_releases(app)?
+            .sources
             .into_iter()
-            .flat_map(|entry| entry.sources.into_iter())
             .filter(|item| {
                 connection.as_ref().is_some_and(|version| {
                     semver::VersionReq::parse(&item.compatible_connections)
@@ -253,12 +270,10 @@ impl Support {
             return Ok(None);
         };
         let pudding = semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("product version");
-        let releases = self
-            .read_catalog()?
-            .and_then(|mut catalog| catalog.apps.remove(app));
-        Ok(releases
+        Ok(self
+            .app_releases(app)?
+            .connections
             .into_iter()
-            .flat_map(|app| app.connections)
             .filter_map(|release| {
                 let version = semver::Version::parse(&release.connection_version).ok()?;
                 let compatible = semver::VersionReq::parse(&release.pudding_compatibility)
@@ -278,30 +293,28 @@ impl Support {
             .map(|(_, release)| release))
     }
 
-    pub(crate) fn connection_path(&self, app: &str) -> Option<PathBuf> {
-        let index = self.root.join("connections").join(format!("{app}.json"));
-        let digest: String = serde_json::from_reader(File::open(index).ok()?).ok()?;
-        if !hex_digest(&digest, 64) {
-            return None;
-        }
-        let pudding = semver::Version::parse(env!("CARGO_PKG_VERSION")).ok()?;
-        let release = self
-            .read_catalog()
-            .ok()??
+    /// 启动时可覆盖内置插件的已安装连接组件：只认已验签目录里的合法键，目录解析一次。
+    pub(crate) fn installed_connections(&self) -> Vec<(String, PathBuf)> {
+        let Some(mut catalog) = self.read_catalog().ok().flatten() else {
+            return Vec::new();
+        };
+        let Ok(pudding) = semver::Version::parse(env!("CARGO_PKG_VERSION")) else {
+            return Vec::new();
+        };
+        catalog
             .apps
-            .remove(app)?
-            .connections
-            .into_iter()
-            .find(|release| {
-                release.artifact.sha256 == digest
-                    && release.platform == "windows-x64"
-                    && cfg!(all(windows, target_arch = "x86_64"))
-                    && semver::VersionReq::parse(&release.pudding_compatibility)
-                        .is_ok_and(|rule| rule.matches(&pudding))
-            })?;
-        let path = self.root.join("connections").join(digest).join("tree");
-        let manifest: Value = read_manifest(&path).ok()??;
-        (manifest["id"] == app && manifest["version"] == release.connection_version).then_some(path)
+            .drain()
+            .filter(|(app, _)| Self::validate_app(app).is_ok())
+            .filter_map(|(app, releases)| {
+                installed_connection(&self.root, &app, &releases, &pudding).map(|path| (app, path))
+            })
+            .collect()
+    }
+
+    pub(crate) fn connection_path(&self, app: &str) -> Option<PathBuf> {
+        Self::validate_app(app).ok()?;
+        let pudding = semver::Version::parse(env!("CARGO_PKG_VERSION")).ok()?;
+        installed_connection(&self.root, app, &self.app_releases(app).ok()?, &pudding)
     }
 
     pub(crate) fn install_connection(
@@ -346,20 +359,37 @@ impl Support {
             {
                 return Err(Error::Tool("连接组件缺少有效的基础技能目录。".into()));
             }
-            let binary_root = tree.join("bridge");
+            // 桥锁定清单登记了文件时逐个核对：提供方程序在插件根，其余在 bridge/。
+            // 未登记的第三方插件不需要改主仓，只凭已签名包与上面的清单、入口校验。
             let lock: Value = serde_json::from_str(include_str!("../scripts/bridges.lock.json"))?;
-            let binaries = lock["bridges"]
+            if let Some(item) = lock["bridges"]
                 .as_array()
-                .into_iter()
-                .flatten()
-                .find(|item| item["id"] == app)
-                .and_then(|item| item["binaries"].as_array())
-                .ok_or_else(|| Error::Tool("缺少连接组件文件清单。".into()))?;
-            if !binaries.iter().all(|item| {
-                item.as_str()
-                    .is_some_and(|name| binary_root.join(name).is_file())
-            }) {
-                return Err(Error::Tool("连接组件文件不完整。".into()));
+                .and_then(|items| items.iter().find(|item| item["id"] == app))
+            {
+                let executable = item["provider"]["executable"]
+                    .as_str()
+                    .filter(|name| !name.is_empty());
+                let binary_root = tree.join("bridge");
+                let present = |name: &str, base: &Path| {
+                    safe_relative(Path::new(name)) && base.join(name).is_file()
+                };
+                let complete = item["binaries"].as_array().is_some_and(|binaries| {
+                    binaries.iter().all(|name| {
+                        name.as_str().is_some_and(|name| {
+                            present(
+                                name,
+                                if Some(name) == executable {
+                                    tree
+                                } else {
+                                    &binary_root
+                                },
+                            )
+                        })
+                    })
+                }) && executable.is_none_or(|name| present(name, tree));
+                if !complete {
+                    return Err(Error::Tool("连接组件文件不完整。".into()));
+                }
             }
             Ok(())
         };
@@ -519,6 +549,31 @@ impl Support {
     }
 }
 
+/// 激活缓存的摘要必须仍被已验签目录承认为与本产品兼容的连接组件，且包内清单的
+/// 软件标识、版本与目录条目一致。
+fn installed_connection(
+    root: &Path,
+    app: &str,
+    releases: &AppReleases,
+    pudding: &semver::Version,
+) -> Option<PathBuf> {
+    let index = root.join("connections").join(format!("{app}.json"));
+    let digest: String = serde_json::from_reader(File::open(index).ok()?).ok()?;
+    if !hex_digest(&digest, 64) {
+        return None;
+    }
+    let release = releases.connections.iter().find(|release| {
+        release.artifact.sha256 == digest
+            && release.platform == "windows-x64"
+            && cfg!(all(windows, target_arch = "x86_64"))
+            && semver::VersionReq::parse(&release.pudding_compatibility)
+                .is_ok_and(|rule| rule.matches(pudding))
+    })?;
+    let path = root.join("connections").join(digest).join("tree");
+    let manifest: Value = read_manifest(&path).ok()??;
+    (manifest["id"] == app && manifest["version"] == release.connection_version).then_some(path)
+}
+
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Relaxed) {
         Err(Error::Cancelled)
@@ -584,7 +639,9 @@ fn decode_catalog(bytes: &[u8]) -> Result<(Catalog, Envelope)> {
     if catalog.schema_version != 1 || catalog.sequence == 0 {
         return Err(invalid());
     }
-    catalog.apps.retain(|app, _| APPS.contains(&app.as_str()));
+    catalog
+        .apps
+        .retain(|app, _| Support::validate_app(app).is_ok());
     for releases in catalog.apps.values() {
         for release in &releases.sources {
             let artifact = &release.artifact;
@@ -623,6 +680,16 @@ fn hex_digest(value: &str, length: usize) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn reserved_device_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|prefix| {
+            upper.strip_prefix(prefix).is_some_and(|rest| {
+                matches!(rest, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+            })
+        })
 }
 
 fn valid_date(value: &str) -> bool {

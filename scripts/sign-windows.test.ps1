@@ -6,7 +6,12 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $sign = Join-Path $PSScriptRoot 'sign-windows.ps1'
 $scratch = Join-Path $root 'target/.tmp/windows-signing'
-$fixture = Join-Path $root 'target/bridge/BgiBridge.Recovery.exe'
+# The fixture is an enabled package executable named by the lockfile, taken from that bridge's own output.
+$lock = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'bridges.lock.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$bridge = @($lock.bridges | Where-Object { $_.bundled -and $_.enabled -ne $false }) | Select-Object -First 1
+$binary = if ($bridge) { @($bridge.binaries | Where-Object { $_ -match '\.exe$' }) | Select-Object -First 1 }
+if (-not $binary) { throw 'The lockfile names no enabled package executable to sign' }
+$fixture = Join-Path $root "target/bridge/$($bridge.id)/$binary"
 $env:TEMP = Join-Path $root 'target/tmp'
 $env:TMP = $env:TEMP
 $env:TMPDIR = $env:TEMP

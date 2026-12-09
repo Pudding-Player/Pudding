@@ -10,7 +10,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, OnceLock},
+    sync::Arc,
     time::Duration,
 };
 
@@ -21,7 +21,6 @@ use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    bridge::BgiClient,
     error::{Error, Result},
     extension::{
         FunctionTool, RiskLevel, ScopeKind, Tool, ToolDefinition, ToolEffect, ToolExecution,
@@ -52,18 +51,14 @@ pub fn software_root(config_path: &Path) -> PathBuf {
 pub struct Workspace {
     root: PathBuf,
     config_path: PathBuf,
-    bridge: Option<Arc<BgiClient>>,
-    host_info: Arc<OnceLock<Value>>,
 }
 
 impl Workspace {
-    pub fn from_config(config_path: &Path, bridge: Option<Arc<BgiClient>>) -> Self {
+    pub fn from_config(config_path: &Path) -> Self {
         Self {
             root: software_root(config_path),
             config_path: std::path::absolute(config_path)
                 .unwrap_or_else(|_| config_path.to_path_buf()),
-            bridge,
-            host_info: Arc::new(OnceLock::new()),
         }
     }
 
@@ -83,23 +78,6 @@ impl Workspace {
             return Err(Error::Tool("本软件配置含连接凭据，请通过设置页管理；快捷任务请使用查找和读取入口的工具，不读取或覆盖内部配置文件。".into()));
         }
         Ok(())
-    }
-
-    /// 仅 environment 工具读一次宿主信息并缓存；read/list/search 不做桥 RPC。
-    fn host_directories(&self) -> Value {
-        let cached = self.host_info.get_or_init(|| {
-            self.bridge
-                .as_ref()
-                .and_then(|bridge| bridge.host().ok())
-                .unwrap_or_else(|| json!({}))
-        });
-        let mut dirs = json!({});
-        for key in ["installPath", "userPath", "logPath"] {
-            if let Some(path) = cached[key].as_str().filter(|path| !path.is_empty()) {
-                dirs[key] = json!(path);
-            }
-        }
-        dirs
     }
 
     fn write(&self, arguments: &Value) -> Result<Value> {
@@ -599,7 +577,7 @@ pub fn register_tools(registry: &mut ToolRegistry, workspace: Arc<Workspace>) ->
     registry.register(
         FunctionTool::new(
             "workspace.environment",
-            "只读环境信息：默认工作目录、软件根目录、PATH 上可用的常用可执行文件（PowerShell/node/python/py/git/jq 等）以及已连接宿主的安装/User/日志目录。",
+            "只读环境信息：默认工作目录、软件根目录、PATH 上可用的常用可执行文件（PowerShell/node/python/py/git/jq 等）。插件自己的目录由插件提供的工具说明。",
             json!({"type":"object","properties":{},"additionalProperties":false}),
             "core:workspace",
             move |_| {
@@ -608,7 +586,6 @@ pub fn register_tools(registry: &mut ToolRegistry, workspace: Arc<Workspace>) ->
                     "softwareRoot": files.root.to_string_lossy(),
                     "userDirectory": user_directory(),
                     "executables": common_executables(),
-                    "hostDirectories": files.host_directories(),
                     "builtInTools": ["workspace.list","workspace.search","workspace.read","workspace.read_many","workspace.read_json","workspace.inspect_file"],
                 }))
             },
@@ -629,16 +606,27 @@ pub fn register_tools(registry: &mut ToolRegistry, workspace: Arc<Workspace>) ->
 pub(crate) fn register_software_sources(
     registry: &mut ToolRegistry,
     support: Arc<crate::software_support::Support>,
-    bridge: Arc<BgiClient>,
+    plugins: Arc<crate::extension::plugins::PluginManager>,
     versions: std::collections::HashMap<String, String>,
 ) -> Result<()> {
+    // 入参枚举只收启用中的提供方标识，且必须能安全拼进本机路径。
+    let mut apps: Vec<String> = versions
+        .keys()
+        .filter(|app| crate::software_support::Support::validate_app(app).is_ok())
+        .cloned()
+        .collect();
+    apps.sort();
+    // 没有可用的提供方时三项都不注册。
+    if apps.is_empty() {
+        return Ok(());
+    }
     for (name, label, description, schema) in [
         (
             "software_source.list",
             "列出匹配源码",
             "列出当前软件构建已下载的源码目录。",
             json!({
-                "type":"object","properties":{"app":{"enum":crate::software_support::APPS},"path":{"type":"string"}},"required":["app"],"additionalProperties":false
+                "type":"object","properties":{"app":{"enum":&apps},"path":{"type":"string"}},"required":["app"],"additionalProperties":false
             }),
         ),
         (
@@ -646,7 +634,7 @@ pub(crate) fn register_software_sources(
             "搜索匹配源码",
             "在当前软件构建的只读源码中正则搜索。",
             json!({
-                "type":"object","properties":{"app":{"enum":crate::software_support::APPS},"path":{"type":"string"},"pattern":{"type":"string"}},
+                "type":"object","properties":{"app":{"enum":&apps},"path":{"type":"string"},"pattern":{"type":"string"}},
                 "required":["app","pattern"],"additionalProperties":false
             }),
         ),
@@ -655,13 +643,13 @@ pub(crate) fn register_software_sources(
             "读取匹配源码",
             "读取当前软件构建的源码文件，可指定起始行与行数。",
             json!({
-                "type":"object","properties":{"app":{"enum":crate::software_support::APPS},"path":{"type":"string"},"startLine":{"type":"integer","minimum":1},
+                "type":"object","properties":{"app":{"enum":&apps},"path":{"type":"string"},"startLine":{"type":"integer","minimum":1},
                 "maxLines":{"type":"integer","minimum":1,"maximum":400}},"required":["app","path"],"additionalProperties":false
             }),
         ),
     ] {
         let support = support.clone();
-        let bridge = bridge.clone();
+        let plugins = plugins.clone();
         let versions = versions.clone();
         registry.register(
             FunctionTool::new(
@@ -674,11 +662,20 @@ pub(crate) fn register_software_sources(
                     let connection = versions
                         .get(app)
                         .ok_or_else(|| Error::Tool("请先启用对应的软件连接组件。".into()))?;
-                    let info = bridge.info()?;
-                    crate::bridge::origin::require_info(&info)?;
-                    let build = info["hostBuildIdentity"]
+                    // 软件连接由该应用的插件提供；这里只认它声明的状态控制操作
+                    // 返回的通用构建身份，不查询宿主，也不假定具体应用的字段。
+                    let status = plugins
+                        .control(app, "status")
+                        .and_then(|(registry, name)| registry.tool(&name))
+                        .ok_or_else(|| Error::Tool("当前连接未提供可信的软件构建身份。".into()))?
+                        .call(&json!({}))?
+                        .get("value")
+                        .cloned()
+                        .ok_or_else(|| Error::Tool("当前连接未提供可信的软件构建身份。".into()))?;
+                    let build = status["buildIdentity"]
                         .as_str()
-                        .filter(|_| info["enabled"] != false)
+                        .filter(|build| !build.trim().is_empty())
+                        .filter(|_| status["connected"] == true)
                         .ok_or_else(|| Error::Tool("当前连接未提供可信的软件构建身份。".into()))?;
                     let root = support
                         .active_root(app, connection, build)?
@@ -1007,7 +1004,7 @@ mod tests {
 
     fn registry(root: &Path) -> ToolRegistry {
         let mut registry = ToolRegistry::default();
-        let workspace = Workspace::from_config(&root.join("user/config.json"), None);
+        let workspace = Workspace::from_config(&root.join("user/config.json"));
         register_tools(&mut registry, Arc::new(workspace)).expect("注册 workspace 工具");
         registry
     }
@@ -1144,7 +1141,7 @@ mod tests {
     }
 
     #[test]
-    fn environment_reports_roots_without_bridge() {
+    fn environment_reports_roots_without_host_directories() {
         let scratch = Scratch::new("environment");
         let registry = registry(scratch.path());
         let result = call(&registry, "workspace.environment", json!({}));
@@ -1158,7 +1155,7 @@ mod tests {
             "{result}"
         );
         assert!(value["executables"].is_object());
-        assert!(value["hostDirectories"].is_object());
+        assert!(value.get("hostDirectories").is_none(), "{result}");
     }
 
     #[cfg(windows)]

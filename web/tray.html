@@ -10,7 +10,7 @@
       // 不先定主题的话，:root 浅色默认把 HTML 背景刷成白色，深色用户看到白闪。
       document.documentElement.dataset.theme =
         ((window.__TRAY_STATE__ ?? {}).dark ??
-        (localStorage.getItem("pudding-theme") === "dark"))
+        localStorage.getItem("pudding-theme") === "dark")
           ? "dark"
           : "light";
     </script>

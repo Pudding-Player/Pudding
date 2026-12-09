@@ -15,12 +15,11 @@ import { providerOfTool } from "../../ipc/providers";
 import { useT } from "../../i18n";
 import { skillLabel } from "../../components/chat/SkillMenu";
 import { PageListBody } from "../../components/shell/PageListBody";
-import {
-  isSoftware,
-  software,
-  SoftwareSupportDialog,
-  type SoftwareId,
-} from "./SoftwareSupportDialog";
+import { SoftwareSupportDialog } from "./SoftwareSupportDialog";
+import type { PluginInfo } from "../../ipc/types";
+
+/** 后台随 PluginInfo 下发、尚未写进公共类型的两项。 */
+type SoftwareInfo = PluginInfo & { softwareSupport?: boolean; icon?: string };
 export function ExtensionsPage({
   bootstrap,
   reload,
@@ -43,7 +42,7 @@ export function ExtensionsPage({
   };
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState("");
-  const [softwareApp, setSoftwareApp] = useState<SoftwareId>();
+  const [softwareId, setSoftwareId] = useState("");
   const [softwareOpen, setSoftwareOpen] = useState(false);
   const [install, setInstall] = useState(false);
   const [path, setPath] = useState("");
@@ -88,15 +87,13 @@ export function ExtensionsPage({
           error: "",
           host: false,
           bundled: false,
+          icon: "",
+          softwareSupport: false,
         }))
       : bootstrap.plugins.map((plugin) => ({
           id: plugin.manifest.id,
-          name: isSoftware(plugin.manifest.id)
-            ? software[plugin.manifest.id].name
-            : plugin.manifest.name,
-          description: isSoftware(plugin.manifest.id)
-            ? software[plugin.manifest.id].description
-            : (plugin.manifest.description ?? ""),
+          name: plugin.manifest.name,
+          description: plugin.manifest.description ?? "",
           enabled: plugin.configuredEnabled ?? plugin.status === "enabled",
           available: plugin.status === "enabled",
           unavailableReason: plugin.error ?? "",
@@ -114,6 +111,8 @@ export function ExtensionsPage({
           error: plugin.error ?? "",
           host: plugin.host === true,
           bundled: plugin.bundled === true || plugin.host === true,
+          icon: (plugin as SoftwareInfo).icon ?? "",
+          softwareSupport: (plugin as SoftwareInfo).softwareSupport === true,
         }));
   const filtered = items.filter((item) =>
     (item.name + item.id + item.description)
@@ -163,6 +162,23 @@ export function ExtensionsPage({
     };
   }, [reload]);
   useErrorMessage(open && !install ? current?.error : undefined, current?.id);
+  const softwarePlugin = bootstrap.plugins.find(
+    (item) => item.manifest.id === softwareId,
+  ) as SoftwareInfo | undefined;
+  const software =
+    softwarePlugin?.softwareSupport === true
+      ? {
+          plugin: {
+            id: softwarePlugin.manifest.id,
+            name: softwarePlugin.manifest.name,
+            description: softwarePlugin.manifest.description,
+            ...(softwarePlugin.icon ? { icon: softwarePlugin.icon } : {}),
+          },
+          enabled:
+            softwarePlugin.configuredEnabled ??
+            softwarePlugin.status === "enabled",
+        }
+      : undefined;
   return (
     <div className="list-page extensions-page">
       <div className="page-title">
@@ -231,12 +247,8 @@ export function ExtensionsPage({
                   meta={item.meta}
                   description={item.description}
                   icon={
-                    currentTab === "plugins" && isSoftware(item.id) ? (
-                      <img
-                        className="software-icon"
-                        src={software[item.id].icon}
-                        alt=""
-                      />
+                    item.icon ? (
+                      <img className="software-icon" src={item.icon} alt="" />
                     ) : (
                       <PluginIcon />
                     )
@@ -252,8 +264,8 @@ export function ExtensionsPage({
                   }
                   disabled={toggling.has(`${currentTab}:${item.id}`)}
                   onOpen={() => {
-                    if (currentTab === "plugins" && isSoftware(item.id)) {
-                      setSoftwareApp(item.id);
+                    if (currentTab === "plugins" && item.softwareSupport) {
+                      setSoftwareId(item.id);
                       setSoftwareOpen(true);
                       return;
                     }
@@ -282,14 +294,12 @@ export function ExtensionsPage({
           )}
         </MotionSwitch>
       </PageListBody>
-      {softwareApp && (
+      {software && (
         <SoftwareSupportDialog
-          key={softwareApp}
-          app={softwareApp}
+          key={software.plugin.id}
+          plugin={software.plugin}
           open={softwareOpen}
-          enabled={
-            items.find((item) => item.id === softwareApp)?.enabled ?? false
-          }
+          enabled={software.enabled}
           onClose={() => setSoftwareOpen(false)}
           onRefresh={reload}
         />

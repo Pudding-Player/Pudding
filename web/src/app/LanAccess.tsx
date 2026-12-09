@@ -8,7 +8,9 @@ import "./LanAccess.css";
 /** 网页先建立浏览器会话，之后才挂载会读取应用数据的界面。 */
 export function LanAccess({ children }: { children: ReactNode }) {
   const t = useT();
-  const [access, setAccess] = useState<Awaited<ReturnType<typeof readLanAccess>> | "loading">("loading");
+  const [access, setAccess] = useState<
+    Awaited<ReturnType<typeof readLanAccess>> | "loading"
+  >("loading");
   const [attempt, retry] = useState(0);
 
   useEffect(() => {
@@ -48,15 +50,23 @@ export function LanAccess({ children }: { children: ReactNode }) {
         icon={<BrandIcon />}
         title={access === "loading" ? t.common.loading : t.lan.accessTitle}
         description={
-          access === "expired" ? t.lan.expired : access === "offline" ? t.lan.offline :
-            access === "link" ? t.lan.accessHint : undefined
+          access === "expired"
+            ? t.lan.expired
+            : access === "offline"
+              ? t.lan.offline
+              : access === "link"
+                ? t.lan.accessHint
+                : undefined
         }
       >
         {access === "offline" && (
-          <Button variant="primary" onClick={() => {
-            setAccess("loading");
-            retry((value) => value + 1);
-          }}>
+          <Button
+            variant="primary"
+            onClick={() => {
+              setAccess("loading");
+              retry((value) => value + 1);
+            }}
+          >
             {t.common.retry}
           </Button>
         )}

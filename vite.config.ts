@@ -3,6 +3,10 @@ import http from "node:http";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import {
+  IPC_PROXY_RESPONSE_MARGIN_MS,
+  MAX_IPC_TIMEOUT_MS,
+} from "./web/src/ipc/timeouts.ts";
 
 const IPC_PORT_FILE = fileURLToPath(
   new URL("./target/dev/ipc.port", import.meta.url),
@@ -36,7 +40,8 @@ function ipcProxy(): Plugin {
             path: url,
             method: req.method,
             headers: { ...req.headers, host: `127.0.0.1:${port}` },
-            timeout: 120_000,
+            // 与调用端共用同一张时限表：最大时限加有限余量，代理不在调用端预算之前断开。
+            timeout: MAX_IPC_TIMEOUT_MS + IPC_PROXY_RESPONSE_MARGIN_MS,
           },
           (incoming) => {
             res.writeHead(incoming.statusCode ?? 502, incoming.headers);
@@ -104,13 +109,23 @@ function preloadInterfaceFont(): Plugin {
     transformIndexHtml: {
       order: "post",
       handler(_html, ctx) {
-        const font = Object.keys(ctx.bundle ?? {}).find((file) => /(?:^|\/)noto-sans-sc-.+\.woff2$/.test(file));
+        const font = Object.keys(ctx.bundle ?? {}).find((file) =>
+          /(?:^|\/)noto-sans-sc-.+\.woff2$/.test(file),
+        );
         if (!font) return;
-        return [{
-          tag: "link",
-          attrs: { rel: "preload", as: "font", type: "font/woff2", crossorigin: "anonymous", href: "/" + font },
-          injectTo: "head-prepend",
-        }];
+        return [
+          {
+            tag: "link",
+            attrs: {
+              rel: "preload",
+              as: "font",
+              type: "font/woff2",
+              crossorigin: "anonymous",
+              href: "/" + font,
+            },
+            injectTo: "head-prepend",
+          },
+        ];
       },
     },
   };

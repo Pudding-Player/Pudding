@@ -41,6 +41,7 @@ jobs:
           dotnet-version: 8.0.x
       - run: pnpm install --frozen-lockfile
       - run: pnpm run check:repo
+      - run: pnpm run format:check
       - run: pnpm run build
       - run: pnpm test
       - run: cargo fmt --all -- --check

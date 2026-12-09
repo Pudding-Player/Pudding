@@ -12,15 +12,6 @@
     "disabledSkills": [],
     "fallbackModels": []
   },
-  "bridge": {
-    "enabled": true,
-    "baseUrl": "http://127.0.0.1:26101",
-    "token": "${ENV:BGI_BRIDGE_TOKEN}",
-    "instanceId": "",
-    "timeoutMs": 30000,
-    "hostInstallPath": null,
-    "launchSilently": false
-  },
   "plugins": {
     "directories": ["../plugins", "./plugins"],
     "enabled": [],

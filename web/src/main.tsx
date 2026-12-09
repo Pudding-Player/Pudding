@@ -10,7 +10,12 @@ import { initAnalytics } from "./app/analytics";
 import { LanAccess } from "./app/LanAccess";
 import { isLanPage } from "./ipc/lan";
 import { installTouchViewport } from "./appearance/touch-viewport";
-import { Button, EmptyState, MessageProvider, useErrorMessage } from "@pudding/ui";
+import {
+  Button,
+  EmptyState,
+  MessageProvider,
+  useErrorMessage,
+} from "@pudding/ui";
 import { AlertIcon } from "@pudding/ui/icons";
 import "@pudding/ui/styles.css";
 import "@pudding/ui/motion.css";
@@ -24,7 +29,9 @@ function RenderFailure({ error }: { error: Error }) {
   return (
     <main className="fatal-error">
       <EmptyState icon={<AlertIcon />} title="界面载入失败">
-        <Button variant="primary" onClick={() => window.location.reload()}>重试</Button>
+        <Button variant="primary" onClick={() => window.location.reload()}>
+          重试
+        </Button>
       </EmptyState>
     </main>
   );
@@ -58,7 +65,13 @@ createRoot(document.getElementById("root")!).render(
       <MessageProvider>
         {framelessWindow() && <WindowResizeHandles />}
         <ErrorBoundary>
-          {isLanPage() ? <LanAccess><App /></LanAccess> : <App />}
+          {isLanPage() ? (
+            <LanAccess>
+              <App />
+            </LanAccess>
+          ) : (
+            <App />
+          )}
         </ErrorBoundary>
         <ContextMenu />
         <DesktopReady />

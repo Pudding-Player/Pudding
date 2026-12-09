@@ -1,5 +1,14 @@
 use super::*;
 
+fn collect_strings(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) => out.push(text.clone()),
+        Value::Array(items) => items.iter().for_each(|item| collect_strings(item, out)),
+        Value::Object(map) => map.values().for_each(|item| collect_strings(item, out)),
+        _ => {}
+    }
+}
+
 impl Supervisor {
     /// Credentials belong to transport configuration, not model-visible context.
     /// Signed reasoning and tool calls cannot be rewritten safely: refuse such
@@ -11,9 +20,9 @@ impl Supervisor {
             .iter()
             .filter_map(|model| model.api_key.clone())
             .collect::<Vec<_>>();
-        if let Some(token) = &config.bridge.token {
-            secrets.push(token.clone());
-        }
+        // 历史根配置里已停用的连接段落不再被读取，但其中的值曾是凭据：
+        // 不认识具体键，按通用密钥办法把段落里的全部字符串一并屏蔽。
+        collect_strings(&config.legacy_bridge, &mut secrets);
         if let Some(search) = &config.runtime.web_search {
             secrets.push(search.api_key.clone());
         }

@@ -26,10 +26,6 @@ mod web_content;
 mod working_context;
 pub mod workspace;
 
-#[cfg(test)]
-use crate::bridge::task_semantics::{
-    group_launch_members, handoff_message, launch_handoff, mergeable_group_call,
-};
 use crate::{
     config::AppConfig,
     error::{Error, Result},
@@ -41,7 +37,6 @@ use context::message;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::Path,
     sync::{Arc, Mutex, OnceLock, RwLock},
     time::Duration,
 };
@@ -323,11 +318,22 @@ impl Supervisor {
         } else {
             capabilities.remove("web.search");
         }
-        // 领域说明随提供方开关：宿主插件停用时不再注入。
-        let mut providers = plugins.clone();
-        if crate::extension::providers::host_plugin_enabled(&config.plugins.disabled) {
-            providers.insert("bgi".into());
-        }
+        // 领域说明只跟随当前实际装载、且未被停用的插件提供方。
+        let mut providers = self
+            .tools()
+            .definitions()
+            .iter()
+            .map(|tool| tool.source.as_str())
+            .filter_map(|source| source.strip_prefix("plugin:"))
+            .map(|source| source.split(':').next().unwrap_or_default().to_owned())
+            .collect::<HashSet<_>>();
+        providers.extend(
+            self.skills()
+                .list()
+                .iter()
+                .filter_map(|skill| skill.source.plugin().map(str::to_owned)),
+        );
+        providers.retain(|id| !id.is_empty() && config.plugin_enabled(id));
         SkillEnvironment {
             plugins,
             capabilities,
@@ -994,10 +1000,6 @@ impl Supervisor {
             .collect()
     }
 
-    pub(crate) fn bridge_config(&self) -> crate::config::BridgeConfig {
-        self.config.read().unwrap().bridge.clone()
-    }
-
     /// 编译快捷任务所需的工具契约快照。
     pub fn tool_catalog(&self) -> operation::task::ToolCatalog {
         let mut catalog = operation::task::ToolCatalog::new();
@@ -1420,26 +1422,15 @@ impl Supervisor {
         }
         Ok(())
     }
-    async fn reconcile(
-        &self,
-        run: &mut Run,
-        bridge: &host::bridge::Bridge,
-        cancel: &CancellationToken,
-    ) -> Result<()> {
+    async fn reconcile(&self, run: &mut Run) -> Result<()> {
         let attempts = self.journal.attempts(&run.id)?;
         for mut a in attempts {
             if matches!(a.outcome.as_str(), "running" | "submitting" | "unknown") {
-                let info = bridge.get("/bridge/v1/info", cancel).await?;
-                if info["instanceId"] != a.instance_id {
-                    return Err(Error::Conflict(
-                        "无法确定旧调用结果；保留执行锁并等待核对".into(),
-                    ));
-                }
-                if a.job_id.is_none() {
-                    bridge.recover_ack(&self.journal, &mut a, cancel).await?;
-                }
-                self.journal.save(run, RunState::WaitingJob)?;
-                bridge.wait(&self.journal, run, &mut a, cancel).await?;
+                // 通用插件不向主仓提供可查询的终态回执：旧调用不重放、不改写
+                // 结果，也不释放结果不确定的执行锁，留给用户核对。
+                return Err(Error::Conflict(
+                    "无法确定旧调用结果；保留执行锁并等待核对".into(),
+                ));
             } else if a.outcome == "prepared" {
                 a.outcome = "notSubmitted".into();
                 self.journal.attempt(&a)?;
@@ -1466,9 +1457,6 @@ impl Supervisor {
                     reasoning: None,
                 },
             )?;
-        }
-        if attempts.iter().any(|a| a.outcome == "unknown") {
-            return Err(Error::Conflict("执行结果仍然未知".into()));
         }
         Ok(())
     }
@@ -1695,18 +1683,6 @@ impl Supervisor {
         }
         let initial = self.config.read().unwrap().clone();
         let policy = initial.runtime.clone();
-        let mut bridge = host::bridge::Bridge::new(initial.bridge.clone())?;
-        let bridge_connection = {
-            let extensions = self.extensions.read().unwrap();
-            extensions
-                .tools
-                .mcp_connection("bgi", "entry")
-                .filter(|client| client.is_in_process())
-                .or_else(|| extensions.tools.mcp_connection("bgi", "bridge"))
-        };
-        if let Some(client) = bridge_connection {
-            bridge = bridge.with_mcp(client);
-        }
         self.emit_lifecycle(
             host::hooks::HookEventKind::RunStarted,
             Some(&run.id),
@@ -1716,12 +1692,12 @@ impl Supervisor {
         )
         .await?;
         if run.state == RunState::Recovering {
-            self.reconcile(run, &bridge, cancel).await?;
+            self.reconcile(run).await?;
         }
         if matches!(run.source, RunSource::SavedStrategy { .. }) {
             let mut activity = trace::Trace::new(&self.journal, run)
                 .activity("strategy-executor", "执行已保存策略");
-            let result = self.run_saved_strategy(run, &bridge, &policy, cancel).await;
+            let result = self.run_saved_strategy(run, &policy, cancel).await;
             activity.finish(trace::run_outcome(&result, run.state), Value::Null);
             return result;
         }
@@ -1741,7 +1717,7 @@ impl Supervisor {
             let mut activity = trace::Trace::new(&self.journal, run)
                 .activity("workflow-executor", "执行绑定工作流");
             let result = self
-                .run_workflow_revision(run, &snapshot, &bridge, &policy, cancel)
+                .run_workflow_revision(run, &snapshot, &policy, cancel)
                 .await;
             activity.finish(trace::run_outcome(&result, run.state), Value::Null);
             return result;
@@ -1755,14 +1731,7 @@ impl Supervisor {
             let mut activity =
                 trace::Trace::new(&self.journal, run).activity("workflow-executor", "执行快捷任务");
             let result = self
-                .run_saved_workflow(
-                    run,
-                    &workflow_id,
-                    workflow_revision,
-                    &bridge,
-                    &policy,
-                    cancel,
-                )
+                .run_saved_workflow(run, &workflow_id, workflow_revision, &policy, cancel)
                 .await;
             activity.finish(trace::run_outcome(&result, run.state), Value::Null);
             return result;
@@ -3110,11 +3079,8 @@ impl Supervisor {
                 }
                 return Ok(());
             }
-            // 提供方可以声明批次具有归一化或交接顺序语义。
-            let ordered_batch = bridge.requires_order(&calls);
             if calls.len() > 1
                 && !reasoning_transition
-                && !ordered_batch
                 && !calls.iter().any(|call| {
                     self.definition(&call.name, &exposed)
                         .is_some_and(|d| d.execution.goal_observation.is_some())
@@ -3124,7 +3090,7 @@ impl Supervisor {
                         .is_some_and(|definition| definition.execution.can_run_concurrently())
                 })
             {
-                self.parallel_tools(run, &calls, &bridge, cancel, &mut exposed, &mut history)
+                self.parallel_tools(run, &calls, cancel, &mut exposed, &mut history)
                     .await?;
                 remember_discovered(run, &exposed);
                 for call in &deferred {
@@ -3145,11 +3111,10 @@ impl Supervisor {
                 self.journal.save(run, RunState::Deciding)?;
                 continue;
             }
-            let group_plan = bridge.prepare_batch(&calls, cancel, &mut exposed).await?;
             let mut handoff: Option<host::dispatch::Handoff> = None;
             let mut transport_completion: Option<String> = None;
             let mut pending_tasks = 0usize;
-            for (index, call) in calls.iter().enumerate() {
+            for call in &calls {
                 if transport_completion.is_some() {
                     let limit = self
                         .definition(&call.name, &exposed)
@@ -3161,60 +3126,6 @@ impl Supervisor {
                         limit,
                         &mut history,
                     )?;
-                    continue;
-                }
-                if let Some(plan) = &group_plan
-                    && plan.member_indexes.contains(&index)
-                {
-                    if plan.member_indexes[0] == index {
-                        run.tool_calls += 1;
-                        self.journal.save(run, RunState::Executing)?;
-                        self.journal.emit(run, "tool.started", json!(plan.merged))?;
-                        let result = self
-                            .tool(run, &plan.merged, &bridge, &policy, cancel, &mut exposed)
-                            .await;
-                        // 合并调用不在 assistant 轮里，历史配对落在原列出的调
-                        // 用上；事件流为合并调用补 completed，避免 started 悬空。
-                        let outcome = match &result {
-                            Ok(output) => {
-                                Ok(json!({"includedIn":plan.result_kind,"result":output}))
-                            }
-                            Err(error) => Err(format!(
-                                "合并后的批量启动调用失败：{}",
-                                error.user_message()
-                            )),
-                        };
-                        let merged_event = match &outcome {
-                            Ok(value) => json!({"callId":plan.merged.id,"result":value}),
-                            Err(message) => json!(
-                                {"callId":plan.merged.id,"result":{"ok":false,"error":message}}
-                            ),
-                        };
-                        self.journal.emit(run, "tool.completed", merged_event)?;
-                        for member_index in &plan.member_indexes {
-                            let member = &calls[*member_index];
-                            let member_result = outcome.clone().map_err(Error::Tool);
-                            let result_limit = self
-                                .definition(&member.name, &exposed)
-                                .map(|definition| definition.execution.max_result_chars)
-                                .unwrap_or(12_000);
-                            self.record_result(
-                                run,
-                                member,
-                                member_result,
-                                result_limit,
-                                &mut history,
-                            )?;
-                        }
-                        if result
-                            .as_ref()
-                            .is_ok_and(operation::executor::launch_submitted)
-                        {
-                            handoff = plan.handoff.as_ref().map(|h| host::dispatch::Handoff {
-                                summary: h.summary.clone(),
-                            });
-                        }
-                    }
                     continue;
                 }
                 if handoff.is_some() {
@@ -3271,31 +3182,19 @@ impl Supervisor {
                         .saturating_sub(run.context_tokens)
                         .saturating_mul(budget_scale as u64)
                         / 100;
-                    self.continue_retrieval(
-                        run,
-                        &call.arguments,
-                        &bridge,
-                        room,
-                        cancel,
-                        &mut exposed,
-                    )
-                    .await
+                    self.continue_retrieval(run, &call.arguments, room, cancel, &mut exposed)
+                        .await
                 } else if call.name == "retrieval.resolve" {
                     self.resolve_retrieval(run, &call.arguments)
                 } else if call.name == "reasoning.set" {
                     self.change_reasoning(run, &call.arguments, &mut active_reasoning)
                 } else {
-                    self.tool(run, call, &bridge, &policy, cancel, &mut exposed)
-                        .await
+                    self.tool(run, call, &policy, cancel, &mut exposed).await
                 };
                 transport_completion = result
                     .as_ref()
                     .ok()
                     .and_then(|value| self.tools().turn_completion(&call.name, value));
-                let launch = result
-                    .as_ref()
-                    .ok()
-                    .and_then(|output| bridge.task_handoff(call, run, output));
                 let proposal_ready = run.shortcut_configuration
                     && matches!(call.name.as_str(), "shortcut.save" | "task.save")
                     && result.is_ok();
@@ -3322,13 +3221,9 @@ impl Supervisor {
                         return Ok(());
                     }
                 }
-                if let Some(launch) = launch {
-                    handoff = Some(launch);
-                } else {
-                    remember_discovered(run, &exposed);
-                    if matches!(run.state, RunState::AwaitingUser | RunState::Verifying) {
-                        self.journal.save(run, RunState::Deciding)?;
-                    }
+                remember_discovered(run, &exposed);
+                if matches!(run.state, RunState::AwaitingUser | RunState::Verifying) {
+                    self.journal.save(run, RunState::Deciding)?;
                 }
             }
             for call in &deferred {
@@ -3434,7 +3329,6 @@ impl Supervisor {
     async fn run_saved_strategy(
         &self,
         run: &mut Run,
-        bridge: &host::bridge::Bridge,
         policy: &policy::RuntimeConfig,
         cancel: &CancellationToken,
     ) -> Result<()> {
@@ -3447,25 +3341,44 @@ impl Supervisor {
         if plan.steps.is_empty() || (policy.max_tools > 0 && plan.steps.len() > policy.max_tools) {
             return Err(Error::Conflict("保存的策略步骤数量无效".into()));
         }
+        // 保存的策略不经过工具发现：步骤引用的工具名即本次开放的范围。
+        let mut exposed: HashSet<String> = plan
+            .steps
+            .iter()
+            .filter_map(|step| step.tool.clone())
+            .collect();
         for step in &plan.steps {
             if !step.depends_on.iter().all(|id| seen.contains(id)) || !seen.insert(step.id.clone())
             {
                 return Err(Error::Conflict("保存的策略依赖已经失效".into()));
             }
-            let capability_id = step
-                .capability_id
-                .as_deref()
-                .ok_or_else(|| Error::Conflict("兼容策略缺少领域能力绑定".into()))?;
-            let (binding, _) = self.catalog.resolve(capability_id, &step.arguments)?;
-            let contract = bridge.describe(&binding.method_id, cancel).await?;
-            if contract["catalogVersion"] != binding.catalog_version
-                || contract["callable"] != true
-                || !crate::extension::validate(&step.arguments, &contract["inputSchema"], "$")
-                    .is_empty()
+            if step.capability_id.is_some() && step.tool.is_none() {
+                return Err(Error::Conflict(
+                    "保存的策略步骤仍绑定旧的 capabilityId，需要重新绑定当前可用的插件工具".into(),
+                ));
+            }
+            let definition = self
+                .definition(step.tool.as_deref().unwrap_or_default(), &exposed)
+                .ok_or_else(|| Error::Conflict("保存的策略引用了当前不可用的工具".into()))?;
+            if step
+                .provider_version
+                .as_ref()
+                .zip(definition.provider_version.as_ref())
+                .is_some_and(|(bound, current)| bound != current)
             {
-                return Err(Error::Conflict("保存的策略与当前 BGI 能力不兼容".into()));
+                return Err(Error::Conflict(
+                    "保存的策略依赖的工具契约已变化，需要重新保存".into(),
+                ));
+            }
+            if !crate::extension::validate(&step.arguments, &definition.input_schema, "$")
+                .is_empty()
+            {
+                return Err(Error::Conflict(
+                    "保存的策略步骤参数与当前工具契约不符".into(),
+                ));
             }
         }
+        let mut succeeded = 0usize;
         for step in &plan.steps {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
@@ -3473,18 +3386,25 @@ impl Supervisor {
             if unix_now() > run.deadline {
                 return Err(Error::Conflict("策略运行超过时限".into()));
             }
+            if policy.max_tools > 0 && run.tool_calls >= policy.max_tools {
+                return Err(Error::Conflict("策略运行达到工具上限".into()));
+            }
             let attempts = self.journal.attempts(&run.id)?;
-            if attempts
-                .iter()
-                .any(|a| a.request["stepId"] == step.id && a.outcome == "verifiedSucceeded")
-            {
+            if let Some(previous) = attempts.iter().find(|a| a.request["stepId"] == step.id) {
+                // 与确定性执行器同一口径：只有已核验成功的步骤复用结果，
+                // 其余已落库的尝试不重放。
+                if previous.outcome != "verifiedSucceeded" {
+                    return Err(Error::Conflict(
+                        "上一次执行的结果还没确认或未成功，暂未重复运行。".into(),
+                    ));
+                }
+                succeeded += 1;
                 continue;
             }
-            let capability_id = step
-                .capability_id
+            let tool_name = step
+                .tool
                 .as_deref()
-                .ok_or_else(|| Error::Conflict("兼容策略缺少领域能力绑定".into()))?;
-            let (binding, resources) = self.catalog.resolve(capability_id, &step.arguments)?;
+                .ok_or_else(|| Error::Conflict("保存的策略步骤没有绑定工具".into()))?;
             run.tool_calls += 1;
             self.journal.save(run, RunState::Executing)?;
             self.journal.emit(
@@ -3492,46 +3412,47 @@ impl Supervisor {
                 "step.started",
                 json!({"id":step.id,"title":step.title}),
             )?;
-            let result = bridge
-                .invoke(
-                    &self.journal,
+            let result = self
+                .tool(
                     run,
-                    host::bridge::Invocation {
-                        authorization: &self.config,
-                        call_id: &format!("strategy-{}-{}", run.id, step.id),
-                        binding: &binding,
-                        arguments: &step.arguments,
-                        resources,
-                        catalog: &self.catalog,
+                    &ToolCall {
+                        id: format!("strategy-{}-{}", run.id, step.id),
+                        name: tool_name.into(),
+                        arguments: step.arguments.clone(),
                     },
                     policy,
                     cancel,
+                    &mut exposed,
                 )
                 .await?;
+            let outcome = match result
+                .pointer("/verification/status")
+                .and_then(Value::as_str)
+            {
+                Some("succeeded") => "verifiedSucceeded",
+                Some("failed") => "verifiedFailed",
+                _ => "completed",
+            };
             self.journal.emit(
                 run,
                 "step.finished",
-                json!({"id":step.id,"outcome":result["outcome"]}),
+                json!({"id":step.id,"outcome":outcome}),
             )?;
-            if result["outcome"] != "verifiedSucceeded" {
+            if outcome == "verifiedFailed" {
                 break;
             }
+            succeeded += 1;
         }
-        let attempts = self.journal.attempts(&run.id)?;
-        let succeeded = attempts
-            .iter()
-            .filter(|a| a.outcome == "verifiedSucceeded")
-            .count();
         let next = if succeeded == plan.steps.len() {
             RunState::Succeeded
         } else if succeeded > 0 {
             RunState::Partial
-        } else if attempts.iter().any(|a| {
-            matches!(
-                a.outcome.as_str(),
-                "unknown" | "running" | "submitting" | "completed"
-            )
-        }) {
+        } else if self
+            .journal
+            .attempts(&run.id)?
+            .iter()
+            .any(|a| matches!(a.outcome.as_str(), "unknown" | "running" | "submitting"))
+        {
             RunState::NeedsReview
         } else {
             RunState::Failed
@@ -3551,12 +3472,11 @@ impl Supervisor {
         run: &mut Run,
         task_id: &str,
         revision: u64,
-        bridge: &host::bridge::Bridge,
         policy: &policy::RuntimeConfig,
         cancel: &CancellationToken,
     ) -> Result<()> {
         let revision = self.tasks.revision(task_id, revision)?;
-        self.run_workflow_revision(run, &revision, bridge, policy, cancel)
+        self.run_workflow_revision(run, &revision, policy, cancel)
             .await
     }
 
@@ -3564,7 +3484,6 @@ impl Supervisor {
         &self,
         run: &mut Run,
         revision: &operation::task::WorkflowRevision,
-        bridge: &host::bridge::Bridge,
         policy: &policy::RuntimeConfig,
         cancel: &CancellationToken,
     ) -> Result<()> {
@@ -3583,7 +3502,7 @@ impl Supervisor {
         }
         self.journal.save(run, RunState::Preflighting)?;
         let mut executor =
-            operation::executor::TaskExecutor::new(self, bridge, policy, cancel, revision, run);
+            operation::executor::TaskExecutor::new(self, policy, cancel, revision, run);
         if let Err(error) = executor.preflight().await {
             // 预检失败且未提交任何外部写入时进 blocked。
             let run = executor.run_mut();
@@ -3915,8 +3834,8 @@ impl Supervisor {
             (
                 "plan.update",
                 "更新计划",
-                "为两个以上相互依赖的写入或执行动作建立计划。纯查询、一次读取或单项修改不需要计划。每个步骤二选一绑定：宿主动作用 capabilityId（api.describe 的 methodId），内部动作用 tool（工具名）；arguments 严格符合对应契约。",
-                json!({"goal":{"type":"string"},"goalUnderstanding":execution_basis::understanding_schema(),"steps":{"type":"array","minItems":1,"items":{"type":"object","required":["id","title","arguments"],"properties":{"id":{"type":"string","description":"步骤标识，依赖引用它"},"title":{"type":"string"},"capabilityId":{"type":"string","description":"宿主接口 methodId；与 tool 二选一"},"tool":{"type":"string","description":"内部工具名；与 capabilityId 二选一"},"arguments":{"type":"object"},"dependsOn":{"type":"array","items":{"type":"string"},"description":"必须先完成的步骤 id"}}}}}),
+                "为两个以上相互依赖的写入或执行动作建立计划。纯查询、一次读取或单项修改不需要计划。每个步骤绑定一个 tool（已发现的工具名，宿主与插件工具相同）；arguments 严格符合该工具当前契约。旧计划里的 capabilityId 不再可用，需要重新绑定工具。",
+                json!({"goal":{"type":"string"},"goalUnderstanding":execution_basis::understanding_schema(),"steps":{"type":"array","minItems":1,"items":{"type":"object","required":["id","title","tool","arguments"],"properties":{"id":{"type":"string","description":"步骤标识，依赖引用它"},"title":{"type":"string"},"tool":{"type":"string","description":"已发现的工具名；宿主与插件工具都填工具名"},"arguments":{"type":"object"},"dependsOn":{"type":"array","items":{"type":"string"},"description":"必须先完成的步骤 id"}}}}}),
                 json!(["goal", "steps"]),
                 ToolExecution {
                     effect: ToolEffect::InternalState,
@@ -4062,7 +3981,7 @@ impl Supervisor {
             (
                 "task.schema",
                 "读取快捷任务定义",
-                "按需读取通用快捷任务的准确节点协议。kind 指定 tool、sequence、condition、forEach、repeat、wait 或 result；省略时返回完整保存协议。只读，不查询或运行 BGI 等领域目标。",
+                "按需读取通用快捷任务的准确节点协议。kind 指定 tool、sequence、condition、forEach、repeat、wait 或 result；省略时返回完整保存协议。只读，不查询或运行任务指向的目标。",
                 json!({"kind":{"type":"string","enum":["tool","sequence","condition","forEach","repeat","wait","result"]}}),
                 json!([]),
                 ToolExecution::read_only(),
@@ -4318,7 +4237,7 @@ impl Supervisor {
         cancel: &CancellationToken,
     ) -> Result<Value> {
         let mut previous = None;
-        if matches!(call.name.as_str(), "bgi.user.write" | "workspace.write")
+        if call.name == "workspace.write"
             && let (Some(reader), Some(target), Some(expected)) = (
                 definition.execution.scope_reader.as_deref(),
                 definition.execution.scope_target.as_deref(),
@@ -4407,7 +4326,6 @@ impl Supervisor {
         &self,
         run: &mut Run,
         call: &ToolCall,
-        bridge: &host::bridge::Bridge,
         policy: &policy::RuntimeConfig,
         cancel: &CancellationToken,
         exposed: &mut HashSet<String>,
@@ -4537,7 +4455,7 @@ impl Supervisor {
                 Ok(json!({"forgotten":true}))
             }
             "tools.search" => self.discover_tools(a, exposed, web_search),
-            "search.batch" => self.search_batch(run, call, bridge, cancel, exposed).await,
+            "search.batch" => self.search_batch(run, call, cancel, exposed).await,
             "web.search" | "web.fetch" => self.web_tool(run, call, cancel).await,
             "resource.search" => {
                 let query = a["query"].as_str().unwrap_or("").to_lowercase();
@@ -4728,303 +4646,6 @@ impl Supervisor {
                 }
                 Ok(json!({"content":skills.read_reference(name,a["path"].as_str().unwrap_or(""))?}))
             }
-            "bgi.state.get" => bridge
-                .get("/bridge/v1/state", cancel)
-                .await
-                .map(crate::bridge::guidance::state),
-            "bgi.api.search" => crate::bridge::retrieval::search_interface(a, bridge, cancel).await,
-            "bgi.feature.read" => {
-                let card = crate::bridge::features::FeatureIndex::bundled()?.read_page(
-                    a["id"].as_str().unwrap_or(""),
-                    a["memberOffset"].as_u64().unwrap_or(0) as usize,
-                    a["memberLimit"].as_u64().unwrap_or(8) as usize,
-                )?;
-                if a["live"] == true {
-                    let card = crate::bridge::features::inspect_live(
-                        card,
-                        a["methodOffset"].as_u64().unwrap_or(0) as usize,
-                        bridge,
-                        cancel,
-                    )
-                    .await?;
-                    if card["snapshotConsistent"] == true {
-                        for item in card["contracts"].as_array().into_iter().flatten() {
-                            if let (Some(id), Some(version)) = (
-                                item["methodId"].as_str(),
-                                item["contract"]["catalogVersion"].as_str(),
-                            ) {
-                                exposed.insert(format!("bridge-api:{id}:{version}"));
-                            }
-                        }
-                    }
-                    Ok(card)
-                } else {
-                    Ok(card)
-                }
-            }
-            "bgi.api.describe" => {
-                let id = a["methodId"].as_str().unwrap_or("");
-                let contract = bridge.describe(id, cancel).await?;
-                let version = contract["catalogVersion"]
-                    .as_str()
-                    .ok_or_else(|| Error::Tool("当前 BetterGI 连接缺少接口说明".into()))?;
-                if !contract["guide"].is_object() {
-                    return Err(Error::Tool("当前 BetterGI 连接缺少接口说明".into()));
-                }
-                exposed.insert(format!("bridge-api:{id}:{version}"));
-                Ok(contract)
-            }
-            "bgi.api.read" | "bgi.api.invoke" | "bgi.js_api.search" | "bgi.js_api.read" => {
-                let direct_js =
-                    matches!(call.name.as_str(), "bgi.js_api.search" | "bgi.js_api.read");
-                let id = if direct_js {
-                    &call.name
-                } else {
-                    a["methodId"].as_str().unwrap_or("")
-                };
-                if call.name == "bgi.api.read" && id == "bgi.api.describe" {
-                    return bridge
-                        .describe(a["arguments"]["methodId"].as_str().unwrap_or(""), cancel)
-                        .await;
-                }
-                if id.starts_with("bgi.clr.")
-                    && (run.shortcut_configuration || !matches!(run.source, RunSource::Agent))
-                {
-                    return Err(Error::NotSubmitted(
-                        "动态本体补足只用于本轮对话缺项，不保存或运行快捷／定时工作流。".into(),
-                    ));
-                }
-                crate::bridge::ui_policy::require(
-                    id,
-                    a,
-                    &self.journal.history(run)?,
-                    &self.journal.events(&run.conversation_id, 0)?,
-                    &run.id,
-                )?;
-                let contract = bridge.describe(id, cancel).await?;
-                if call.name == "bgi.api.invoke"
-                    && id == "bgi.run_script_group"
-                    && !contract["inputSchema"]["properties"]["waitForCompletion"].is_object()
-                {
-                    return Err(Error::Tool(
-                        "当前连接仍在使用旧版启动接口，请重启 BetterGI 后重试。这次没有启动脚本。"
-                            .into(),
-                    ));
-                }
-                if call.name == "bgi.api.invoke"
-                    && id == "bgi.run_script_groups"
-                    && !contract["inputSchema"]["properties"]["groupNames"].is_object()
-                {
-                    return Err(Error::Tool(
-                        "当前连接不支持批量配置组启动，请重启 BetterGI 后重试。这次没有启动脚本。"
-                            .into(),
-                    ));
-                }
-                let version = contract["catalogVersion"]
-                    .as_str()
-                    .ok_or_else(|| Error::Tool("当前 BetterGI 连接缺少接口说明".into()))?;
-                // 契约在本入口已实际取到：直接视为已读取，不再要求先经过
-                // bgi.api.describe——模型遗漏 describe 时按手中真实契约继续，
-                // 不产生一次可避免的失败往返。
-                exposed.insert(format!("bridge-api:{id}:{version}"));
-                if contract["callable"] != true {
-                    return Err(Error::Tool(
-                        contract["unavailableReason"]
-                            .as_str()
-                            .unwrap_or("接口当前不可调用")
-                            .into(),
-                    ));
-                }
-                // 保存的运行参数是明确语义：没有 waitForCompletion 就是默认的
-                // 启动交接，不再替保存工作流补 true。
-                let arguments = if direct_js { a } else { &a["arguments"] };
-                let issues = crate::extension::validate(arguments, &contract["inputSchema"], "$");
-                if !issues.is_empty() {
-                    return Err(Error::Tool(format!(
-                        "参数不符合接口契约：{}",
-                        json!(issues)
-                    )));
-                }
-                // 执行入口按契约元数据分发，与调用入口名无关：readOnly 能力
-                // 一律走只读语义（含实例一致性核验），写能力必须走授权执行。
-                let read_semantics = contract["effect"] == "readOnly";
-                if (call.name == "bgi.api.read" || direct_js) && !read_semantics {
-                    return Err(Error::Tool(
-                        "只读入口拒绝写接口；请使用需要授权的 bgi.api.invoke".into(),
-                    ));
-                }
-                if read_semantics {
-                    let info = bridge.get("/bridge/v1/info", cancel).await?;
-                    if info["catalogVersion"] != contract["catalogVersion"]
-                        || info["instanceId"] != contract["instanceId"]
-                    {
-                        return Err(Error::Tool("桥实例或接口契约已变化，请重新读取".into()));
-                    }
-                    let result = bridge.request("POST", "/bridge/v1/invoke", Some(&json!({
-                        "methodId":id,"arguments":arguments,"instanceId":info["instanceId"],"catalogVersion":version
-                    })), cancel).await?;
-                    if id == "bgi.js_api.search" && result["result"]["total"] == 0 {
-                        let mut result = result["result"].clone();
-                        let query = arguments["query"].as_str().unwrap_or_default();
-                        let candidates = crate::bridge::features::FeatureIndex::bundled()?.search(
-                            query,
-                            Some("scriptApi"),
-                            0,
-                            4,
-                        )?;
-                        result["sourceCandidates"] = candidates["items"].clone();
-                        for candidate in result["sourceCandidates"]
-                            .as_array_mut()
-                            .into_iter()
-                            .flatten()
-                        {
-                            if let Some((symbol, _)) =
-                                candidate["id"].as_str().unwrap_or_default().split_once('(')
-                                && let Some(symbol) = symbol
-                                    .strip_prefix("M:")
-                                    .or_else(|| symbol.strip_prefix("H:"))
-                            {
-                                candidate["readId"] = json!(symbol);
-                            }
-                        }
-                        result["next"] = json!(
-                            "本次词组未命中，只表示这一查询无结果。sourceCandidates 是离线候选；有 readId 的候选可直接用 bgi.js_api.read 核对本机。"
-                        );
-                        return Ok(result);
-                    }
-                    if id == "bgi.js_api.read" {
-                        let mut result = result["result"].clone();
-                        crate::bridge::features::FeatureIndex::bundled()?
-                            .attach_script_parameter_docs(&mut result);
-                        return Ok(result);
-                    }
-                    Ok(result["result"].clone())
-                } else {
-                    if self.execution_permission_mode(run)
-                        == operation::permissions::PermissionMode::PlanOnly
-                    {
-                        return Err(Error::Tool(
-                            "当前为只读规划模式，不能修改配置或执行命令".into(),
-                        ));
-                    }
-                    if id == "bgi.run_script_group" || id == "bgi.run_script_groups" {
-                        let host = bridge.get("/bridge/v1/host", cancel).await?;
-                        if let Some(root) = host["userPath"].as_str() {
-                            let groups: Vec<String> = if id == "bgi.run_script_groups" {
-                                arguments["groupNames"]
-                                    .as_array()
-                                    .map(|items| {
-                                        items
-                                            .iter()
-                                            .filter_map(|value| value.as_str().map(str::to_owned))
-                                            .collect()
-                                    })
-                                    .unwrap_or_default()
-                            } else {
-                                vec![
-                                    arguments["name"]
-                                        .as_str()
-                                        .or_else(|| arguments["groupName"].as_str())
-                                        .or_else(|| arguments["scriptGroupName"].as_str())
-                                        .unwrap_or("")
-                                        .to_owned(),
-                                ]
-                            };
-                            for group in &groups {
-                                if let Some(missing) =
-                                    crate::bridge::resolve::missing_paths_for_group(
-                                        Path::new(root),
-                                        group,
-                                    )
-                                    .filter(|missing| !missing.is_empty())
-                                {
-                                    return Err(Error::Tool(format!(
-                                        "配置组「{group}」引用的路径已经不在本机：{}。先更新或订阅这些路径，再执行。",
-                                        missing.join("、")
-                                    )));
-                                }
-                            }
-                        }
-                    }
-                    let mut catalog = self.catalog.clone();
-                    catalog.capabilities.insert(
-                        id.into(),
-                        host::catalog::Capability {
-                            id: id.into(),
-                            method_id: id.into(),
-                            description: contract["summary"].as_str().unwrap_or(id).into(),
-                            catalog_version: version.into(),
-                            aliases: vec![],
-                            resource_fields: vec![],
-                            postconditions: vec![],
-                        },
-                    );
-                    let (binding, resources) = catalog.resolve(id, arguments)?;
-                    bridge
-                        .invoke(
-                            &self.journal,
-                            run,
-                            host::bridge::Invocation {
-                                authorization: &self.config,
-                                call_id: &call.id,
-                                binding: &binding,
-                                arguments,
-                                resources,
-                                catalog: &catalog,
-                            },
-                            policy,
-                            cancel,
-                        )
-                        .await
-                }
-            }
-            "bgi.capability.search" => Ok(self.catalog.search(a["query"].as_str().unwrap_or(""))),
-            "bgi.capability.describe" => {
-                let id = a["methodId"].as_str().unwrap_or("");
-                let c = self
-                    .catalog
-                    .capabilities
-                    .get(id)
-                    .ok_or_else(|| Error::Tool("能力尚未建立语义绑定".into()))?;
-                let v = bridge.describe(&c.method_id, cancel).await?;
-                if v["catalogVersion"] != c.catalog_version {
-                    return Err(Error::Tool("能力绑定版本失效".into()));
-                }
-                exposed.insert(id.into());
-                Ok(json!({"semantic":c,"contract":v}))
-            }
-            "bgi.capability.invoke" => {
-                crate::bridge::ui_policy::require(
-                    a["methodId"].as_str().unwrap_or(""),
-                    a,
-                    &self.journal.history(run)?,
-                    &self.journal.events(&run.conversation_id, 0)?,
-                    &run.id,
-                )?;
-                let id = a["methodId"].as_str().unwrap_or("");
-                if !exposed.contains(id) {
-                    return Err(Error::Tool("请先读取该能力的完整契约".into()));
-                }
-                let (binding, resources) = self.catalog.resolve(id, &a["arguments"])?;
-                self.journal
-                    .emit(run, "resource.bound", resources.clone())?;
-                bridge
-                    .invoke(
-                        &self.journal,
-                        run,
-                        host::bridge::Invocation {
-                            authorization: &self.config,
-                            call_id: &call.id,
-                            binding: &binding,
-                            arguments: &a["arguments"],
-                            resources,
-                            catalog: &self.catalog,
-                        },
-                        policy,
-                        cancel,
-                    )
-                    .await
-            }
             "skills.search" => {
                 let skills = self.skills();
                 let environment = self.skill_environment_for_search(&current, web_search);
@@ -5209,21 +4830,10 @@ impl Supervisor {
                         ));
                     }
                     match (step.capability_id.as_deref(), step.tool.as_deref()) {
-                        (Some(capability_id), None) => {
-                            let (binding, _) =
-                                self.catalog.resolve(capability_id, &step.arguments)?;
-                            let d = bridge.describe(&binding.method_id, cancel).await?;
-                            if d["catalogVersion"] != binding.catalog_version
-                                || d["callable"] != true
-                                || !crate::extension::validate(
-                                    &step.arguments,
-                                    &d["inputSchema"],
-                                    "$",
-                                )
-                                .is_empty()
-                            {
-                                return Err(Error::Tool("计划包含无效领域能力或参数".into()));
-                            }
+                        (Some(_), None) => {
+                            return Err(Error::Tool(
+                                "此步骤仍绑定旧的 capabilityId；请改用当前可用插件的工具名（tool）重新绑定，主仓不代为转换".into(),
+                            ));
                         }
                         (None, Some(tool)) => {
                             let definition = self
@@ -5242,9 +4852,7 @@ impl Supervisor {
                             step.provider_version = definition.provider_version;
                         }
                         _ => {
-                            return Err(Error::Tool(
-                                "计划步骤必须且只能绑定 capabilityId 或 tool".into(),
-                            ));
+                            return Err(Error::Tool("计划步骤必须绑定 tool（工具名）".into()));
                         }
                     }
                 }
@@ -5300,44 +4908,22 @@ impl Supervisor {
                         "step.started",
                         json!({"id":step.id,"title":step.title}),
                     )?;
-                    let result = if let Some(capability_id) = step.capability_id.as_deref() {
-                        let (binding, resources) =
-                            self.catalog.resolve(capability_id, &step.arguments)?;
-                        bridge
-                            .invoke(
-                                &self.journal,
-                                run,
-                                host::bridge::Invocation {
-                                    authorization: &self.config,
-                                    call_id: &call_id,
-                                    binding: &binding,
-                                    arguments: &step.arguments,
-                                    resources,
-                                    catalog: &self.catalog,
-                                },
-                                policy,
-                                cancel,
-                            )
-                            .await?
-                    } else {
-                        let tool_name = step
-                            .tool
-                            .as_deref()
-                            .ok_or_else(|| Error::Tool("计划工具缺失".into()))?;
-                        Box::pin(self.tool(
-                            run,
-                            &ToolCall {
-                                id: call_id,
-                                name: tool_name.into(),
-                                arguments: step.arguments.clone(),
-                            },
-                            bridge,
-                            policy,
-                            cancel,
-                            exposed,
-                        ))
-                        .await?
-                    };
+                    let tool_name = step
+                        .tool
+                        .as_deref()
+                        .ok_or_else(|| Error::Tool("计划工具缺失".into()))?;
+                    let result = Box::pin(self.tool(
+                        run,
+                        &ToolCall {
+                            id: call_id,
+                            name: tool_name.into(),
+                            arguments: step.arguments.clone(),
+                        },
+                        policy,
+                        cancel,
+                        exposed,
+                    ))
+                    .await?;
                     let outcome = result
                         .pointer("/verification/status")
                         .and_then(Value::as_str)
@@ -5346,13 +4932,7 @@ impl Supervisor {
                             "failed" => "verifiedFailed",
                             _ => "unknown",
                         })
-                        .unwrap_or_else(|| {
-                            if step.capability_id.is_some() {
-                                result["outcome"].as_str().unwrap_or("unknown")
-                            } else {
-                                "completed"
-                            }
-                        });
+                        .unwrap_or("completed");
                     self.journal.emit(
                         run,
                         "step.finished",
@@ -5364,15 +4944,7 @@ impl Supervisor {
                 }
                 Ok(json!({"plan":plan,"attempts":self.journal.attempts(&run.id)?}))
             }
-            "bgi.user.list"
-            | "bgi.repo.search"
-            | "bgi.repo.read"
-            | "bgi.user.read"
-            | "bgi.user.inspect_script"
-            | "bgi.user.resolve"
-            | "bgi.feature.search"
-            | "bgi.symbols.inspect"
-            | "workspace.list"
+            "workspace.list"
             | "workspace.read"
             | "workspace.search"
             | "workspace.read_many"
@@ -5383,25 +4955,13 @@ impl Supervisor {
                 let call = call.clone();
                 self.journal.ensure_current_goal(run)?;
                 let invoked = registry.call_async(&call.name, &call.arguments, cancel.clone());
-                let node = if call.name.starts_with("workspace.") {
-                    "workspace-tools"
-                } else {
-                    "desktop-bridge"
-                };
+                let node = "workspace-tools";
                 trace::Trace::new(&self.journal, run)
                     .with_call(&call.id)
                     .observe(node, &call.name, invoked)
                     .await
             }
-            "bgi.job.get" => {
-                let registry = self.tools().clone();
-                let call = call.clone();
-                registry
-                    .call_async(&call.name, &call.arguments, cancel.clone())
-                    .await
-            }
-            "bgi.user.write" | "bgi.user.restore" | "bgi.job.cancel" | "workspace.write"
-            | "workspace.delete" | "workspace.shell" => {
+            "workspace.write" | "workspace.delete" | "workspace.shell" => {
                 let mut request = json!({"methodId":call.name,"arguments":a});
                 let scope = self.change_scope(call, definition, cancel).await;
                 let permission = operation::permissions::PermissionEngine::decide(
@@ -5497,9 +5057,7 @@ impl Supervisor {
                     .split(':')
                     .nth(1)
                     .ok_or_else(|| Error::Tool("无效插件来源".into()))?;
-                if !definition.source.starts_with("plugin:")
-                    || !current.plugins.enabled.iter().any(|p| p == plugin)
-                {
+                if !definition.source.starts_with("plugin:") || !current.plugin_enabled(plugin) {
                     return Err(Error::Tool("插件已停用或不可用".into()));
                 }
                 if definition.execution.effect == ToolEffect::ReadOnly {
@@ -5538,12 +5096,9 @@ impl Supervisor {
                             .as_deref()
                             .unwrap_or("serial")
                     )
-                } else if current.bridge.enabled {
-                    bridge.get("/bridge/v1/info", cancel).await?["instanceId"]
-                        .as_str()
-                        .ok_or_else(|| Error::Tool("缺少游戏实例标识".into()))?
-                        .to_owned()
                 } else {
+                    // 通用调用不向专有桥查询游戏实例标识；GameExclusive 与未声明作用域的
+                    // 工具共用这把公共互斥键，插件之间保持串行。
                     "plugins-global".into()
                 };
                 let attempts = self.journal.attempts(&run.id)?;
@@ -5667,15 +5222,7 @@ impl Supervisor {
                         operation::permissions::plan_only_blocked_message().into(),
                     ));
                 }
-                if !self
-                    .config
-                    .read()
-                    .unwrap()
-                    .plugins
-                    .enabled
-                    .iter()
-                    .any(|p| p == plugin)
-                {
+                if !self.config.read().unwrap().plugin_enabled(plugin) {
                     return Err(Error::Tool("插件已停用".into()));
                 }
                 let current_definition = self
@@ -5821,7 +5368,6 @@ fn tool_outcome(result: Result<Value>, observed: &str, name: &str) -> Result<Val
 #[cfg(test)]
 mod handoff_tests {
     use super::*;
-    use crate::model::ToolCall as ModelToolCall;
 
     #[test]
     fn cancel_terminal_state_is_not_shadowed_by_unknown_attempts() {
@@ -5843,154 +5389,6 @@ mod handoff_tests {
             Supervisor::terminal_state_on_error(&Error::Tool("x".into()), false),
             RunState::Failed
         );
-    }
-
-    fn invoke(method_id: &str, arguments: Value) -> ModelToolCall {
-        ModelToolCall {
-            id: "call_t".into(),
-            name: "bgi.api.invoke".into(),
-            arguments: json!({"methodId":method_id,"arguments":arguments}),
-        }
-    }
-
-    fn run_with(source: RunSource, shortcut_configuration: bool) -> Run {
-        serde_json::from_value(json!({
-            "id":"run-1","conversationId":"c1","prompt":"跑一下","state":"executing",
-            "revision":1,"createdAt":"2026-10-02T00:00:00Z","updatedAt":"2026-10-02T00:00:00Z",
-            "deadline":2147483000,"decisions":1,"toolCalls":0,
-            "inputTokens":0,"outputTokens":0,"usageEstimated":true,
-            "result":null,"error":null,
-            "source":source,"shortcutConfiguration":shortcut_configuration,
-        }))
-        .expect("run fixture")
-    }
-
-    fn launch_output(verification: &str) -> Value {
-        json!({
-            "jobId":"job-1","outcome":"verifiedSucceeded",
-            "evidence":{
-                "verification":{"status":"succeeded"},
-                "result":{
-                    "accepted":true,"executionMode":"launch","verificationScope":"launch",
-                    "verified":true,"verification":{"status":verification},
-                },
-            },
-        })
-    }
-
-    #[test]
-    fn handoff_only_for_agent_plain_launch_success() {
-        let output = launch_output("succeeded");
-        let call = invoke("bgi.run_script_groups", json!({"groupNames":["a","b"]}));
-        let run = run_with(RunSource::Agent, false);
-        assert!(launch_handoff(&call, &run, &output).is_some());
-        let one_dragon = invoke("bgi.run_one_dragon", json!({"waitForCompletion":false}));
-        assert!(launch_handoff(&one_dragon, &run, &output).is_some());
-        assert!(
-            launch_handoff(
-                &invoke("bgi.run_one_dragon", json!({"waitForCompletion":true})),
-                &run,
-                &output
-            )
-            .is_none()
-        );
-        // 入口封装运行不终结。
-        let shortcut = run_with(RunSource::Agent, true);
-        assert!(launch_handoff(&call, &shortcut, &output).is_none());
-        // 非 Agent 来源不终结。
-        let saved = run_with(
-            RunSource::SavedWorkflow {
-                workflow_id: "w".into(),
-                workflow_revision: 1,
-            },
-            false,
-        );
-        assert!(launch_handoff(&call, &saved, &output).is_none());
-        // 显式等待（completion）不终结。
-        let waiting = invoke(
-            "bgi.run_script_groups",
-            json!({"groupNames":["a"],"waitForCompletion":true}),
-        );
-        assert!(launch_handoff(&waiting, &run, &output).is_none());
-        // 失败与未知核验不终结。
-        for status in ["failed", "unknown"] {
-            assert!(launch_handoff(&call, &run, &launch_output(status)).is_none());
-        }
-        // 只认配置组启动方法：业务结果里恰好带 executionMode 的字段不算。
-        let other = invoke("bgi.get_status", json!({"executionMode":"launch"}));
-        assert!(launch_handoff(&other, &run, &output).is_none());
-    }
-
-    #[test]
-    fn members_merge_contiguous_groups_and_tail_exit() {
-        let groups_a = invoke(
-            "bgi.run_script_groups",
-            json!({"groupNames":["a"],"closeGameAfter":false}),
-        );
-        let groups_b = invoke("bgi.run_script_group", json!({"name":"b"}));
-        let exit = invoke("bgi.exit_game", json!({}));
-        let read = ModelToolCall {
-            id: "call_r".into(),
-            name: "bgi.api.read".into(),
-            arguments: json!({"methodId":"bgi.get_status","arguments":{}}),
-        };
-        // 连续两组 + 尾部无参 exit：全部并入，close 开启。
-        let (members, names, close, wait) = group_launch_members(&[
-            read.clone(),
-            groups_a.clone(),
-            groups_b.clone(),
-            exit.clone(),
-        ])
-        .expect("mergeable");
-        assert_eq!(members, vec![1, 2, 3]);
-        assert_eq!(names, vec!["a", "b"]);
-        assert!(close);
-        assert!(!wait);
-        // 前置只读调用不参与合并，但成员下标指向原批次。
-        // 单个组没有收尾：不归一，走单调用终结路径。
-        assert!(group_launch_members(std::slice::from_ref(&groups_a)).is_none());
-        // 中间夹着其它调用：不跨越合并。
-        assert!(
-            group_launch_members(&[groups_a.clone(), read.clone(), groups_b.clone()]).is_none()
-        );
-        // exit 不在批尾：不并入。
-        assert!(group_launch_members(&[groups_a.clone(), exit.clone(), read.clone()]).is_none());
-        // 带参数的 exit 语义不明：不并入。
-        let exit_with_args = invoke("bgi.exit_game", json!({"force":true}));
-        assert!(group_launch_members(&[groups_a.clone(), exit_with_args]).is_none());
-        // 任一显式等待：整体保持显式等待。
-        let waiting = invoke(
-            "bgi.run_script_groups",
-            json!({"groupNames":["c"],"waitForCompletion":true}),
-        );
-        let (_, _, _, wait) =
-            group_launch_members(&[groups_a, waiting]).expect("mergeable with wait");
-        assert!(wait);
-    }
-
-    #[test]
-    fn mergeable_group_call_rejects_unknown_shapes() {
-        assert!(
-            mergeable_group_call(&invoke("bgi.run_script_groups", json!({"groupNames":[]})))
-                .is_none()
-        );
-        assert!(mergeable_group_call(&invoke("bgi.run_script_groups", json!([]))).is_none());
-        let extra = invoke(
-            "bgi.run_script_group",
-            json!({"name":"a","unknownFlag":true}),
-        );
-        assert!(mergeable_group_call(&extra).is_none());
-    }
-
-    #[test]
-    fn handoff_message_states_scope_and_pending_tasks() {
-        let message = handoff_message(&["日常".into(), "挖矿".into()], true, 0);
-        assert!(message.contains("「日常」"));
-        assert!(message.contains("完成后会关闭原神"));
-        assert!(!message.contains("尚未执行"));
-        let pending = handoff_message(&["日常".into()], false, 2);
-        assert!(pending.contains("尚未执行"));
-        assert!(!pending.contains("工具结果"));
     }
 
     #[test]

@@ -21,43 +21,23 @@ const MAX_CONTENT_ITEMS = 40;
 /** 内容嵌套展开的最大深度，超出显式标注。 */
 const MAX_CONTENT_DEPTH = 8;
 
-/** 叶子中文标签；其余保留完整参数名，不假造中文。 */
+/** 平台自有参数的中文标签；其余保留完整参数名，不假造中文。 */
 const LEAF_LABELS: Record<string, string> = {
-  enableCombatTargeting: "战斗中持续索敌",
-  lockLostWaitTime: "脱锁等待时间（秒）",
-  fastCheckEnabled: "更快触发战斗结束检查",
-  fastCheckParams: "快速检查触发条件",
-  checkEndDelay: "检查战斗结束的延时",
-  beforeDetectDelay: "按键触发后检查延时",
-  blockCheckBeforeBattleSeconds: "战斗开始后禁止结束检查时长（秒）",
-  partyName: "队伍",
-  hurryAvatar: "赶路角色",
-  combatScriptName: "战斗策略",
   path: "目标文件",
-  groupName: "配置组",
-  groupNames: "配置组",
   name: "名称",
-  scriptGroupName: "任务",
-  folderName: "文件夹",
-  file: "文件",
   command: "命令",
   backup: "备份",
-  jobId: "任务",
   recursive: "包含子目录",
   cwd: "运行位置",
-  closeGameAfter: "完成后关闭游戏",
 };
 
+/** 平台自有方法会在正文列出的参数。 */
 const KNOWN_PARAM_KEYS = new Set([
   "path",
-  "groupName",
-  "groupNames",
   "command",
   "backup",
-  "jobId",
   "recursive",
   "cwd",
-  "closeGameAfter",
 ]);
 
 /** 敏感键名：secret/password/token/apiKey/privateKey/单独 key/cookie/authorization 等。
@@ -111,173 +91,55 @@ function sanitize(value: unknown, secret: boolean, depth: number): unknown {
   return secret ? "（已隐藏）" : value;
 }
 
-/** 后端 presentation 里出现这些内部实现词（宿主/原生构造器/深拷贝/CAS/
- *  pathingConfig/同名同类型/有效战斗策略等实现或策略面规约）时，说明它
- *  描述的是实现规约而非用户影响，title/summary/changes 整体回退到按真实
- *  操作重算，不做机械词替换，也不保留夹带内部词的旧行。 */
-const INTERNAL_JARGON =
-  /宿主|原生|同名同类型|有效战斗策略|策略面|深拷贝|\bCAS\b|pathingConfig/;
-
-/** 审批卡正文三件套：优先后端 presentation 的非空内容；空 title/summary/changes
- *  都回退到真实参数推导的可读文案，不做任何假 diff。
- *  binding.description 是给模型的接口说明，绝不进入用户 summary。 */
+/** 审批卡正文三件套：以 request.presentation 的 title/summary/changes 为展示契约，
+ *  由发起操作的插件或平台按自己的业务数据生成，前端只负责限长。
+ *  未提供（或为空）时：平台自有方法给出对应的真实说明，其余只做通用参数罗列，
+ *  不从方法名或参数字段推断业务；binding.description 不进入用户 summary。 */
 export function approvalPresentation(
   request: RunApproval["request"],
 ): ApprovalPresentation {
-  const { methodId, arguments: args } = unwrapInvoke(
-    request.methodId,
-    request.arguments,
-  );
+  const methodId =
+    typeof request.methodId === "string" ? request.methodId : undefined;
+  const args = request.arguments;
   const presentation = request.presentation;
-  const backendTitle = presentation?.title?.trim();
-  const backendSummary = presentation?.summary?.trim();
-  const jargonHit =
-    (!!backendTitle && INTERNAL_JARGON.test(backendTitle)) ||
-    (!!backendSummary && INTERNAL_JARGON.test(backendSummary));
-  if (jargonHit) {
-    // 任一端带内部规约词就整套重算，避免旧 generic 标题或英文参数行残留。
-    return {
-      title: fallbackTitle(methodId),
-      summary: describeEffect(methodId, args),
-      changes: changesFromArguments(args, methodId),
-    };
-  }
-  const title = backendTitle || fallbackTitle(methodId);
-  const summary = backendSummary || describeEffect(methodId, args);
-  const changes =
-    presentation?.changes?.length
+  return {
+    title: presentation?.title?.trim() || fallbackTitle(methodId),
+    summary: presentation?.summary?.trim() || describeEffect(methodId),
+    changes: presentation?.changes?.length
       ? presentation.changes.map((change) => ({
           label: limitValue(change.label),
           value: limitValue(change.value),
         }))
-      : changesFromArguments(args, methodId);
-  return { title, summary, changes };
+      : changesFromArguments(args, methodId),
+  };
 }
 
-/** bgi.api.invoke 包装：真实方法在 arguments.methodId/arguments.arguments 里；
- *  只读出来用，不修改 request 本身（详情面板仍展示原始 JSON）。 */
-function unwrapInvoke(
-  methodId: unknown,
-  args: unknown,
-): { methodId?: string; arguments: unknown } {
-  let id = typeof methodId === "string" ? methodId : undefined;
-  let current = args;
-  for (let depth = 0; depth < 3; depth += 1) {
-    if (id !== "bgi.api.invoke" || !isRecord(current)) break;
-    const innerId = current.methodId;
-    const innerArgs = current.arguments;
-    if (typeof innerId !== "string" || !isRecord(innerArgs)) break;
-    id = innerId;
-    current = innerArgs;
-  }
-  if (id === undefined) return { arguments: current };
-  return { methodId: id, arguments: current };
-}
-
-/** 按真实方法名精确匹配标题，不猜。 */
+/** 平台自有方法的标题；其余不暴露原始方法标识。 */
 function fallbackTitle(methodId?: string): string {
-  const id = methodId ?? "";
-  if (id === "bgi.user.write" || id === "workspace.write") return "修改配置文件";
-  if (id === "workspace.delete") return "删除文件";
-  if (id === "bgi.user.restore") return "恢复备份";
-  if (id === "workspace.shell") return "运行命令";
-  if (id === "bgi.job.cancel") return "停止任务";
-  if (id === "bgi.run_script_group" || id === "bgi.run_script_groups")
-    return "运行任务";
-  if (id === "bgi.prepare_pathing_group") return "创建路线任务";
-  if (id === "bgi.set_pathing_party") return "设置路线队伍";
-  if (id === "bgi.exit_game") return "关闭原神";
-  if (id === "bgi.start_game") return "启动原神";
-  if (id === "" || id === "unknown") return "执行操作";
+  if (methodId === "workspace.write") return "修改文件";
+  if (methodId === "workspace.delete") return "删除文件";
+  if (methodId === "workspace.shell") return "运行命令";
   return "执行操作";
 }
 
-/** 路线目录只展示 basename，完整 path 留给详情面板的原始 JSON。 */
+/** 写入类操作的目标只展示 basename，完整 path 留给详情面板的原始 JSON。 */
 function baseName(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts.at(-1) ?? path;
 }
 
-/** 无 presentation（或 presentation 含内部实现词）时的真实影响说明，
- *  按方法与真实参数精确生成，不写客套话，不虚报未提供的字段。 */
-function describeEffect(methodId: string | undefined, args: unknown): string {
-  const id = methodId ?? "";
-  if (isWriteMethod(id))
+/** 无 presentation 时的说明：平台自有方法写明真实影响，其余不猜测。 */
+function describeEffect(methodId: string | undefined): string {
+  if (methodId === "workspace.write")
     return "更新所选文件的内容；以下列出将写入的内容，未核对旧值。";
-  if (id === "workspace.delete") return "删除所列文件或目录。";
-  if (id === "bgi.user.restore") return "使用所列备份恢复目标文件。";
-  if (id === "workspace.shell") return "在所列位置运行以下命令。";
-  if (id === "bgi.prepare_pathing_group") {
-    const groupName = readString(args, ["groupName"]);
-    // 无显式名称时由 C# 按路线名称自动生成（GroupNaming.Default 还会清理
-    // 作者/日期等后缀），目录名本身不是精确任务名，不拿来冒充。
-    return groupName
-      ? `将所选路线保存为「${groupName}」任务，沿用 BetterGI 当前设置。`
-      : "将所选路线保存为新任务，名称按路线名称自动生成，沿用 BetterGI 当前设置。";
-  }
-  if (id === "bgi.set_pathing_party") {
-    const groupName = readString(args, ["groupName"]);
-    const partyName = readString(args, ["partyName"]);
-    // 未提供的字段不改已有值（已有赶路角色继续生效），只有显式空字符串
-    // 才表示不使用技能赶路；两者不能混为一谈。
-    const rawHurry = isRecord(args)
-      ? typeof args.hurryAvatar === "string"
-        ? args.hurryAvatar.trim()
-        : undefined
-      : undefined;
-    const target = groupName ? `「${groupName}」` : "该配置组";
-    const parts: string[] = [];
-    if (partyName) parts.push(`把${target}的队伍切换为「${partyName}」`);
-    if (rawHurry !== undefined) {
-      parts.push(rawHurry ? `赶路使用「${rawHurry}」的技能` : "不使用技能赶路");
-    }
-    if (parts.length === 0) return `没有为${target}提供可更改项，不做更改。`;
-    return `${parts.join("，")}。`;
-  }
-  if (id === "bgi.run_script_group") {
-    const name = readString(args, ["name", "groupName", "scriptGroupName"]);
-    return name ? `按顺序运行任务「${name}」。` : "按顺序运行所列任务。";
-  }
-  if (id === "bgi.run_script_groups") {
-    const names = readGroupNames(args);
-    if (names.length === 0) return "运行所选任务。";
-    const list = `：${names.join("、")}`;
-    // 只有显式 closeGameAfter=true 才说会关游戏；其余情况不附加否定句。
-    const close = isRecord(args) && args.closeGameAfter === true;
-    return close
-      ? `按顺序运行 ${names.length} 组任务${list}，全部成功后关闭原神。`
-      : `按顺序运行 ${names.length} 组任务${list}。`;
-  }
-  if (id === "bgi.exit_game") return "关闭原神。";
-  if (id === "bgi.start_game") return "启动原神。";
+  if (methodId === "workspace.delete") return "删除所列文件或目录。";
+  if (methodId === "workspace.shell") return "在所列位置运行以下命令。";
   return "执行以下操作。";
 }
 
-/** 未知方法不展示 binding.description，也不把 raw methodId 暴露给用户。 */
-function readString(args: unknown, keys: string[]): string | undefined {
-  if (!isRecord(args)) return undefined;
-  for (const key of keys) {
-    const value = args[key];
-    if (typeof value === "string" && value.trim() !== "") return value;
-  }
-  return undefined;
-}
-
-function readGroupNames(args: unknown): string[] {
-  if (!isRecord(args)) return [];
-  const value = args.groupNames ?? args.names;
-  if (Array.isArray(value)) {
-    return value.filter(
-      (item): item is string => typeof item === "string" && item.trim() !== "",
-    );
-  }
-  const single = readString(args, ["groupName", "name", "scriptGroupName"]);
-  return single ? [single] : [];
-}
-
-/** write 类方法才有"将替换该文件内容"；delete/shell/restore 只列目标文件，不谎称替换。 */
+/** 只有 write 才有"将更新该文件内容"；其余只列目标文件，不谎称替换。 */
 function isWriteMethod(methodId?: string): boolean {
-  return methodId === "bgi.user.write" || methodId === "workspace.write";
+  return methodId === "workspace.write";
 }
 
 function changesFromArguments(
@@ -285,12 +147,9 @@ function changesFromArguments(
   methodId?: string,
 ): ApprovalChange[] {
   if (!isRecord(args)) return [];
-  const specific = methodSpecificChanges(args, methodId);
-  if (specific) return specific;
   const out: ApprovalChange[] = [];
   if (typeof args.path === "string") {
-    // write 类正文只放目标 basename，完整路径留在详情原始 JSON；
-    // delete/restore 保留完整路径作为真实目标。
+    // write 正文只放目标 basename，完整路径留在详情原始 JSON；其余保留完整路径。
     const shownPath = isWriteMethod(methodId) ? baseName(args.path) : args.path;
     const note = isWriteMethod(methodId) ? "（将更新该文件内容）" : "";
     out.push({
@@ -310,7 +169,11 @@ function changesFromArguments(
     if (text !== null) out.push({ label, value: limitValue(text) });
   }
   const content = args.content;
-  if (typeof content === "string" || isRecord(content) || Array.isArray(content)) {
+  if (
+    typeof content === "string" ||
+    isRecord(content) ||
+    Array.isArray(content)
+  ) {
     const parsed = parseContent(content);
     if (parsed !== null) {
       out.push(...flattenContent(parsed));
@@ -318,7 +181,7 @@ function changesFromArguments(
       out.push(...contentLinesChange(content));
     }
   }
-  // 未命中已知参数时，把顶层原始参数逐项列出，保证真实参数可见；
+  // 未命中平台参数时，把顶层原始参数逐项列出，保证真实参数可见；
   // 疑似代码/长文本（含换行或超长字符串）不进正文，细节留在详情的原始 JSON；
   // 无中文映射的英文原始字段不进普通正文，计数提示而非静默丢弃。
   if (out.length === 0) {
@@ -348,60 +211,6 @@ function changesFromArguments(
 /** 换行或多段脚本体量的字符串视为代码字段，正文不直接 dump。 */
 function looksLikeCode(text: string): boolean {
   return text.includes("\n") || [...text].length > 200;
-}
-
-/** 已知 BGI 操作的用户可读变更行；返回 null 走通用参数罗列。
- *  正文只放任务名/路线目录 basename，完整 path 在详情原始 JSON 里。 */
-function methodSpecificChanges(
-  args: Record<string, unknown>,
-  methodId?: string,
-): ApprovalChange[] | null {
-  const id = methodId ?? "";
-  if (id === "bgi.prepare_pathing_group") {
-    const out: ApprovalChange[] = [];
-    const groupName = readString(args, ["groupName"]);
-    // 显式名称 trim 后照用；缺省时名称由路线名称自动生成，不拿目录名冒充。
-    out.push({
-      label: "任务名",
-      value: groupName ? groupName.trim() : "按路线名称自动生成",
-    });
-    const path = readString(args, ["path"]);
-    if (path) out.push({ label: "路线目录", value: baseName(path) });
-    return out;
-  }
-  if (id === "bgi.set_pathing_party") {
-    const out: ApprovalChange[] = [];
-    const groupName = readString(args, ["groupName"]);
-    if (groupName) out.push({ label: "配置组", value: groupName });
-    const partyName = readString(args, ["partyName"]);
-    if (partyName) out.push({ label: "队伍", value: partyName });
-    // 与摘要同口径：字段提供但为空 = 不使用技能赶路，未提供则不出行。
-    if (isRecord(args) && typeof args.hurryAvatar === "string") {
-      const hurry = args.hurryAvatar.trim();
-      out.push({
-        label: "赶路角色",
-        value: hurry ? hurry : "不使用技能赶路",
-      });
-    }
-    return out;
-  }
-  if (id === "bgi.run_script_group") {
-    const name = readString(args, ["name", "groupName", "scriptGroupName"]);
-    return name ? [{ label: "任务", value: name }] : [];
-  }
-  if (id === "bgi.run_script_groups") {
-    const names = readGroupNames(args);
-    const out: ApprovalChange[] = names.map((name, index) => ({
-      label: `第 ${index + 1} 组`,
-      value: name,
-    }));
-    // 只有显式 true 才展示该行，避免"否"式否定被当成一项更改。
-    if (isRecord(args) && args.closeGameAfter === true) {
-      out.push({ label: "收尾", value: "全部成功后关闭原神" });
-    }
-    return out;
-  }
-  return null;
 }
 
 function parseContent(content: unknown): unknown {
@@ -442,14 +251,13 @@ function flattenContent(value: unknown): ApprovalChange[] {
           continue;
         }
         const path = prefix ? `${prefix}.${key}` : key;
-        const childSecret = SECRET_KEY.test(key);
-        if (childSecret) {
-          out.push({ label: LEAF_LABELS[key] ?? path, value: "将写入：（已隐藏）" });
+        if (SECRET_KEY.test(key)) {
+          out.push({ label: path, value: "将写入：（已隐藏）" });
         } else if (isRecord(item) || Array.isArray(item)) {
           walk(item, path, depth + 1);
         } else {
           out.push({
-            label: LEAF_LABELS[key] ?? path,
+            label: path,
             value: `将写入：${limitValue(formatScalar(item))}`,
           });
         }
@@ -478,7 +286,8 @@ function contentLinesChange(content: string): ApprovalChange[] {
 function formatValue(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (typeof value === "number" || typeof value === "boolean")
+    return String(value);
   return JSON.stringify(safeApprovalArguments(value));
 }
 

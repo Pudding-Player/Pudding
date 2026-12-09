@@ -18,14 +18,24 @@ type Access = "ready" | "link" | "expired" | "offline";
 export async function readLanAccess(signal: AbortSignal): Promise<Access> {
   const key = new URLSearchParams(location.hash.slice(1)).get("access");
   try {
-    const reply = await fetch("/lan/session", key === null ? { signal } : {
-      signal,
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ key }),
-    });
+    const reply = await fetch(
+      "/lan/session",
+      key === null
+        ? { signal }
+        : {
+            signal,
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ key }),
+          },
+    );
     if (reply.ok) {
-      if (key !== null) history.replaceState(history.state, "", location.pathname + location.search);
+      if (key !== null)
+        history.replaceState(
+          history.state,
+          "",
+          location.pathname + location.search,
+        );
       return "ready";
     }
     if (reply.status === 401) return key === null ? "link" : "expired";

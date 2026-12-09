@@ -7,12 +7,20 @@ import {
 } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { lstat, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pluginManifestFile } from "./plugin-manifest.mjs";
 
-const apps = new Set(["bgi"]);
 const [action, ...args] = process.argv.slice(2);
+// Same rule as the runtime plugin ID; no software is named here.
+function validAppId(appId) {
+  return (
+    typeof appId === "string" &&
+    appId.length <= 64 &&
+    /^[a-z0-9][a-z0-9_-]*$/.test(appId) &&
+    !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(appId)
+  );
+}
 const read = async (file) => JSON.parse(await readFile(file, "utf8"));
 const sha = async (file) => {
   const hash = createHash("sha256");
@@ -51,7 +59,7 @@ async function sync([file, ...options]) {
     branches,
     releaseTagPrefix,
   } of registry) {
-    if (!apps.has(appId) || seen.has(appId))
+    if (!validAppId(appId) || seen.has(appId))
       throw new Error("Invalid software source registry");
     seen.add(appId);
     if (
@@ -149,7 +157,7 @@ async function packageArtifact([
     );
   const release = await read(recordFile);
   if (
-    !apps.has(release.appId) ||
+    !validAppId(release.appId) ||
     !["source", "connection"].includes(release.kind)
   )
     throw new Error("Invalid release identity");
@@ -183,15 +191,15 @@ async function packageArtifact([
       !manifest.skills?.length
     )
       throw new Error("Connection manifest does not match the release");
+    const required = await packedEntries(directory, !!release.resources);
     command("tar", [
       "-czf",
       archive,
       "-C",
       directory,
-      ".pudding-plugin",
-      "skills",
-      "bridge",
-      ...(release.resources ? ["resources"] : []),
+      "--",
+      ...required,
+      ...(await localEntry(manifest, directory, required)),
     ]);
   }
   const { appId, kind, resources, ...metadata } = release;
@@ -204,6 +212,58 @@ async function packageArtifact([
     },
   };
   await writeFile(output, JSON.stringify(entry, null, 2) + "\n");
+}
+
+// Every packed item is an ordinary directory directly under the plugin; bridge is optional,
+// resources is packed only when declared.
+async function packedEntries(directory, resources) {
+  const entries = [];
+  for (const name of [
+    ".pudding-plugin",
+    "skills",
+    "bridge",
+    ...(resources ? ["resources"] : []),
+  ]) {
+    const stat = await lstat(resolve(directory, name)).catch((error) => {
+      if (name === "bridge" && error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!stat) continue;
+    if (!stat.isDirectory())
+      throw new Error(`${name} must be an ordinary directory`);
+    entries.push(name);
+  }
+  return entries;
+}
+
+// entry.run must be a plain relative path: one leading "./" is allowed; URLs, absolute paths,
+// "..", backslashes, empty segments and links are rejected. The target must be a regular file.
+// An entry below an already packed item is not listed twice.
+async function localEntry(manifest, directory, required) {
+  if (manifest.schemaVersion !== 2 || manifest.entry?.run === undefined)
+    return [];
+  const run = manifest.entry.run;
+  const path =
+    typeof run === "string" && run.startsWith("./") ? run.slice(2) : run;
+  const segments = typeof path === "string" ? path.split("/") : [];
+  if (
+    !segments.length ||
+    segments.some((segment) => !/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(segment))
+  )
+    throw new Error("entry.run must name a relative file inside the plugin");
+  let target = directory;
+  let stat;
+  for (const segment of segments) {
+    target = resolve(target, segment);
+    stat = await lstat(target).catch(() => {
+      throw new Error(`entry.run file is missing: ${run}`);
+    });
+    if (stat.isSymbolicLink())
+      throw new Error(`entry.run must not cross a link: ${run}`);
+  }
+  if (!stat.isFile())
+    throw new Error(`entry.run is not a regular file: ${run}`);
+  return required.includes(segments[0]) ? [] : [segments.join("/")];
 }
 
 async function verifyArtifact(artifact) {
@@ -272,10 +332,13 @@ async function catalog([previousFile, sequenceText, output, ...entryPaths]) {
   const next = { ...previous, sequence };
   for (const entryPath of entryPaths) {
     const { appId, kind, release } = await read(entryPath);
-    if (!apps.has(appId) || !["source", "connection"].includes(kind))
+    if (!validAppId(appId) || !["source", "connection"].includes(kind))
       throw new Error("Invalid release entry");
     await verifyArtifact(release.artifact);
-    const app = (next.apps[appId] ??= { sources: [], connections: [] });
+    // A valid ID may still collide with an Object member name, so presence is checked explicitly.
+    const app = Object.hasOwn(next.apps, appId)
+      ? next.apps[appId]
+      : (next.apps[appId] = { sources: [], connections: [] });
     const items = kind === "source" ? app.sources : app.connections;
     const existing = items.find((item) =>
       kind === "source"

@@ -9,21 +9,16 @@ import type {
   SoftwareSupportStatus,
 } from "../../ipc/types";
 import { readError } from "../../session";
-import bgi from "../../brand/bgi.png";
+import { PluginIcon } from "@pudding/ui/icons";
 import "./SoftwareSupportDialog.css";
 
-export const software = {
-  bgi: {
-    name: "BetterGI",
-    icon: bgi,
-    description:
-      "开源的《原神》视觉辅助工具，支持自动拾取、剧情对话、钓鱼和地图追踪。",
-  },
-} as const;
-export type SoftwareId = keyof typeof software;
-
-export function isSoftware(id: string): id is SoftwareId {
-  return Object.hasOwn(software, id);
+/** 声明了软件支持的插件在列表中的条目。 */
+export interface SoftwarePlugin {
+  id: string;
+  name: string;
+  description?: string | undefined;
+  /** 插件目录提供的 PNG data URI，没有时用默认图标。 */
+  icon?: string;
 }
 
 function megabytes(bytes: number) {
@@ -31,19 +26,20 @@ function megabytes(bytes: number) {
 }
 
 export function SoftwareSupportDialog({
-  app,
+  plugin,
   open = true,
   enabled,
   onClose,
   onRefresh,
 }: {
-  app: SoftwareId;
+  plugin: SoftwarePlugin;
   open?: boolean;
   enabled: boolean;
   onClose(): void;
   onRefresh(): Promise<void>;
 }) {
-  const product = software[app];
+  const app = plugin.id;
+  const product = { name: plugin.name, description: plugin.description ?? "" };
   const [status, setStatus] = useState<SoftwareSupportStatus>();
   const [view, setView] = useState<
     "detail" | "settings" | "history" | "confirm" | "update"
@@ -61,7 +57,11 @@ export function SoftwareSupportDialog({
   const downloading =
     status?.packages.some((item) => item.download?.state === "downloading") ??
     false;
-  const icon = <img className="software-icon" alt="" src={product.icon} />;
+  const icon = plugin.icon ? (
+    <img className="software-icon" alt="" src={plugin.icon} />
+  ) : (
+    <PluginIcon />
+  );
 
   useEffect(() => {
     if (view !== "detail" || !returnToHistoryLink.current) return;
@@ -286,7 +286,7 @@ export function SoftwareSupportDialog({
                   {
                     id: "autoConnect",
                     label: "自动连接",
-                    note: "连接已运行的 BetterGI。",
+                    note: "连接已运行的软件。",
                   },
                   {
                     id: "launch",
@@ -424,18 +424,37 @@ export function SoftwareSupportDialog({
     detail: null,
     settings: (
       <>
-        <Button type="button" onClick={back}>返回</Button>
-        <Button type="button" variant="primary" disabled={busy || !preferences}
-          onClick={() => preferences && void act(() => api.saveSoftwarePreferences(app, preferences), "detail")}>
+        <Button type="button" onClick={back}>
+          返回
+        </Button>
+        <Button
+          type="button"
+          variant="primary"
+          disabled={busy || !preferences}
+          onClick={() =>
+            preferences &&
+            void act(
+              () => api.saveSoftwarePreferences(app, preferences),
+              "detail",
+            )
+          }
+        >
           保存
         </Button>
       </>
     ),
     update: (
       <>
-        <Button disabled={busy} onClick={() => setView("settings")}>返回设置</Button>
-        <Button variant="primary" disabled={busy || !status?.connectionUpdate}
-          onClick={() => void act(() => api.updateSoftwareConnection(app), "settings")}>
+        <Button disabled={busy} onClick={() => setView("settings")}>
+          返回设置
+        </Button>
+        <Button
+          variant="primary"
+          disabled={busy || !status?.connectionUpdate}
+          onClick={() =>
+            void act(() => api.updateSoftwareConnection(app), "settings")
+          }
+        >
           {busy ? "正在下载…" : "下载更新"}
         </Button>
       </>
@@ -444,8 +463,17 @@ export function SoftwareSupportDialog({
     confirm: (
       <>
         <Button onClick={back}>返回</Button>
-        <Button variant="primary" disabled={busy || !selected}
-          onClick={() => selected && void act(() => api.downloadSoftwareSource(app, selected.id), fromHistory ? "history" : "detail")}>
+        <Button
+          variant="primary"
+          disabled={busy || !selected}
+          onClick={() =>
+            selected &&
+            void act(
+              () => api.downloadSoftwareSource(app, selected.id),
+              fromHistory ? "history" : "detail",
+            )
+          }
+        >
           下载
         </Button>
       </>
@@ -470,7 +498,9 @@ export function SoftwareSupportDialog({
       compact
       className="extensions-dialog software-dialog"
       title={title[view]}
-      {...(view === "detail" ? { titleIcon: icon, description: product.description } : {})}
+      {...(view === "detail"
+        ? { titleIcon: icon, description: product.description }
+        : {})}
       dismissible={!busy}
       onClose={close}
       footer={footer[view]}

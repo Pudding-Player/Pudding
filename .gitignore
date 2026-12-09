@@ -55,6 +55,5 @@ Thumbs.db
 # Video production and legacy output (maintained locally, not part of the open-source repo)
 /video/
 .video-build.lock
-/bgi-bridge/target-check/
 /.retired/
 /.staging-*/

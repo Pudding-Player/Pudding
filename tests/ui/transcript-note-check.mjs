@@ -1,7 +1,7 @@
 import "./runtime.mjs";
-// 对话结果标注检查：`needsReview` 状态不再渲染任何 turn-outcome-note，
-// 「结果待核对」不再出现在对话流；`cancelled` 保留原有「已停止」标注。
-// 在真实浏览器里渲染对话流（vite + playwright），只验证这一个呈现删除；
+// 对话结果标注检查：`needsReview` 状态不渲染任何 turn-outcome-note，
+// 对话流中不出现「结果待核对」；`cancelled` 渲染「已停止」标注。
+// 在真实浏览器里渲染对话流（vite + playwright）；
 // 全程内存操作，结束时删除任务临时 shim。
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";

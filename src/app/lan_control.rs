@@ -556,11 +556,10 @@ impl WebHost {
                     }
                     result["configPath"] = json!("lan");
                 }
-                if matches!(
-                    call.method.as_str(),
-                    "bridge.setEnabled" | "softwareSupport.connect"
-                ) {
-                    (self.bridge_changed)(self.app.bridge_enabled());
+                if call.method == "softwareSupport.connect"
+                    && let Some(connected) = result["connected"].as_bool()
+                {
+                    (self.bridge_changed)(connected);
                 }
                 json_response(200, json!({"id":call.id,"ok":true,"result":result}))
             }
@@ -649,90 +648,5 @@ fn secrets_match(value: &str, expected: &str) -> bool {
 }
 
 fn remote_method(method: &str) -> bool {
-    matches!(
-        method,
-        "bootstrap"
-            | "approval.respond"
-            | "events.read"
-            | "conversation.get"
-            | "conversation.list"
-            | "conversation.rename"
-            | "conversation.delete"
-            | "conversation.groups.save"
-            | "conversation.setModel"
-            | "conversation.setPinned"
-            | "task.submit"
-            | "task.cancel"
-            | "task.resume"
-            | "task.get"
-            | "task.list"
-            | "run.input"
-            | "run.question.answer"
-            | "permission.get"
-            | "permission.set"
-            | "workflow.list"
-            | "workflow.get"
-            | "workflow.run"
-            | "workflow.delete"
-            | "workflow.copy"
-            | "workflow.extract"
-            | "workflow.pin"
-            | "workflow.publish"
-            | "workflow.rename"
-            | "workflow.validate"
-            | "strategy.extract"
-            | "strategy.run"
-            | "operation.execute"
-            | "operation.rollback"
-            | "scheduler.list"
-            | "scheduler.create"
-            | "scheduler.update"
-            | "scheduler.delete"
-            | "scheduler.actions.list"
-            | "scheduler.preview"
-            | "scheduler.history"
-            | "scheduler.set_enabled"
-            | "scheduler.run_now"
-            | "scheduler.stop"
-            | "memory.state"
-            | "memory.setEnabled"
-            | "memory.list"
-            | "memory.update"
-            | "memory.delete"
-            | "model.list"
-            | "model.use"
-            | "model.save"
-            | "model.delete"
-            | "onboarding.completeAiSetup"
-            | "onboarding.completeUsageGuide"
-            | "bridge.status"
-            | "bridge.state"
-            | "bridge.catalog"
-            | "bridge.describe"
-            | "bridge.setEnabled"
-            | "bridge.setLaunchBehavior"
-            | "bridge.setLaunchSilently"
-            | "bridge.recoveryList"
-            | "bridge.recoveryPreview"
-            | "bridge.recoveryStatus"
-            | "bridge.restore"
-            | "plugin.install"
-            | "plugin.remove"
-            | "plugin.setEnabled"
-            | "skill.install"
-            | "skill.setEnabled"
-            | "extensions.reload"
-            | "softwareSupport.status"
-            | "softwareSupport.refresh"
-            | "softwareSupport.download"
-            | "softwareSupport.cancel"
-            | "softwareSupport.connect"
-            | "softwareSupport.installConnection"
-            | "softwareSupport.savePreferences"
-            | "release.state"
-            | "release.check"
-            | "release.configure"
-            | "release.configureUpdates"
-            | "release.download"
-    )
+    super::ipc_policy::lan(method)
 }

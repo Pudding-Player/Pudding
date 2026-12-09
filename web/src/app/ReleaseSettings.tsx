@@ -112,7 +112,10 @@ function scheduleReleaseRead() {
   releasePoll = undefined;
   if (!releaseListeners.size || document.hidden) return;
   const phase = releaseSnapshot.value?.update?.phase;
-  releasePoll = window.setTimeout(() => void readReleaseState(), phase === "downloading" || phase === "checking" ? 1500 : 30000);
+  releasePoll = window.setTimeout(
+    () => void readReleaseState(),
+    phase === "downloading" || phase === "checking" ? 1500 : 30000,
+  );
 }
 
 async function readReleaseState() {
@@ -159,7 +162,10 @@ function subscribeReleaseState(listener: () => void) {
 
 /** 关于页与全局更新提示共用同一个宿主轮询。 */
 function useReleaseState() {
-  const snapshot = useSyncExternalStore(subscribeReleaseState, () => releaseSnapshot);
+  const snapshot = useSyncExternalStore(
+    subscribeReleaseState,
+    () => releaseSnapshot,
+  );
   return [
     snapshot.value,
     publishReleaseState,
@@ -188,7 +194,9 @@ export function ReleaseSettings() {
   const [error, setError] = useState("");
   const message = useMessage();
   const release = state?.release;
-  const reviewOpen = Boolean(release && reviewedRelease === releaseKey(release));
+  const reviewOpen = Boolean(
+    release && reviewedRelease === releaseKey(release),
+  );
   useLayoutEffect(() => {
     if (!reviewOpen) return;
     // 下载完成后只保留一个重启入口，弹窗退出后再恢复浮层。
@@ -418,7 +426,9 @@ export function ReleaseSettings() {
                 variant="primary"
                 disabled={checkDisabled}
                 aria-busy={phase === "installing"}
-                onClick={() => void perform(ready ? "installing" : "downloading")}
+                onClick={() =>
+                  void perform(ready ? "installing" : "downloading")
+                }
               >
                 {ready ? text.restart : text.download}
               </Button>
@@ -435,7 +445,9 @@ export function ReleaseSettings() {
 }
 export function ReleaseNotifications({
   paused: appPaused = false,
-}: { paused?: boolean }) {
+}: {
+  paused?: boolean;
+}) {
   const text = useLocale() === "en" ? en : zh;
   const [state, , , reviewing] = useReleaseState();
   const paused = appPaused || reviewing;
@@ -447,13 +459,22 @@ export function ReleaseNotifications({
       return;
     }
     let live = true;
-    const outgoing = [...document.querySelectorAll('.sd-dialog-layer[data-visible="false"]')];
-    const animation = outgoing.flatMap((layer) => layer.getAnimations({ subtree: true }))
-      .filter((motion) => Number.isFinite(motion.effect?.getComputedTiming().endTime));
-    void Promise.allSettled(animation.map((motion) => motion.finished)).then(() => {
-      if (live) setReady(true);
-    });
-    return () => { live = false; };
+    const outgoing = [
+      ...document.querySelectorAll('.sd-dialog-layer[data-visible="false"]'),
+    ];
+    const animation = outgoing
+      .flatMap((layer) => layer.getAnimations({ subtree: true }))
+      .filter((motion) =>
+        Number.isFinite(motion.effect?.getComputedTiming().endTime),
+      );
+    void Promise.allSettled(animation.map((motion) => motion.finished)).then(
+      () => {
+        if (live) setReady(true);
+      },
+    );
+    return () => {
+      live = false;
+    };
   }, [paused]);
   const announced = useRef("");
   const message = useMessage();
@@ -478,7 +499,12 @@ export function ReleaseNotifications({
     <>
       <UpdateReadyNotice
         open={Boolean(
-          !isLanPage() && state?.downloaded && state.release && open && !paused && ready,
+          !isLanPage() &&
+          state?.downloaded &&
+          state.release &&
+          open &&
+          !paused &&
+          ready,
         )}
         message={
           state?.release

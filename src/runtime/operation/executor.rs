@@ -13,7 +13,6 @@ use crate::{
     model::ToolCall,
     runtime::{
         Supervisor,
-        host::bridge::Bridge,
         policy::RuntimeConfig,
         types::{Run, RunState, unix_now},
     },
@@ -57,7 +56,7 @@ impl StepResult {
 struct NodeReport {
     result: StepResult,
     detail: String,
-    /// 该步骤是 launch 交接（宿主后台继续执行）还是同步完成。
+    /// 该步骤是 launch 交接（目标软件后台继续执行）还是同步完成。
     submitted: bool,
 }
 
@@ -95,7 +94,6 @@ impl Budget {
 
 pub struct TaskExecutor<'a> {
     supervisor: &'a Supervisor,
-    bridge: &'a Bridge,
     policy: &'a RuntimeConfig,
     cancel: &'a CancellationToken,
     revision: &'a WorkflowRevision,
@@ -111,7 +109,6 @@ pub struct TaskExecutor<'a> {
 impl<'a> TaskExecutor<'a> {
     pub fn new(
         supervisor: &'a Supervisor,
-        bridge: &'a Bridge,
         policy: &'a RuntimeConfig,
         cancel: &'a CancellationToken,
         revision: &'a WorkflowRevision,
@@ -130,7 +127,6 @@ impl<'a> TaskExecutor<'a> {
         };
         Self {
             supervisor,
-            bridge,
             policy,
             cancel,
             revision,
@@ -393,8 +389,8 @@ impl<'a> TaskExecutor<'a> {
             {
                 Ok(output) => {
                     let result = verification_of(&output);
-                    // launch 交接只代表宿主接了计划：卡片写「已安排运行」，不当
-                    // 同步完成；其余步骤按各自核验结论表述。
+                    // launch 交接只代表目标软件接了计划：卡片写「已安排运行」，
+                    // 不当同步完成；其余步骤按各自核验结论表述。
                     let submitted = result == StepResult::Succeeded && launch_submitted(&output);
                     let detail = if submitted {
                         format!("已安排运行「{}」", node.title)
@@ -676,11 +672,10 @@ impl<'a> TaskExecutor<'a> {
             arguments,
         };
         let supervisor = self.supervisor;
-        let bridge = self.bridge;
         let policy = self.policy;
         let cancel = self.cancel;
         supervisor
-            .tool(self.run, &call, bridge, policy, cancel, &mut self.exposed)
+            .tool(self.run, &call, policy, cancel, &mut self.exposed)
             .await
     }
 
@@ -782,8 +777,8 @@ fn shortcut_outcome(
     total_nodes: usize,
     name: &str,
 ) -> (RunState, Option<String>, String) {
-    // 只要有一步是 launch 交接，整体成功也只能表述为「已安排运行」：宿主还在
-    // 后台执行，不能宣称业务已完成。
+    // 只要有一步是 launch 交接，整体成功也只能表述为「已安排运行」：目标软件
+    // 还在后台执行，不能宣称业务已完成。
     let submitted = reports.iter().any(|report| report.submitted);
     let state = if reports
         .iter()
@@ -812,16 +807,15 @@ fn shortcut_outcome(
     (state, error, result)
 }
 
-/// 取工具返回的业务核验结论。
+/// 取工具返回的核验结论。
 ///
-/// 桥接调用返回 `{jobId, outcome, evidence}` 包装：`outcome` 是宿主对整体
-/// 执行的判定，`evidence.verification/status` 是任务级核验，
-/// `evidence.result.verification.status` 可能是组合进度判定。规则：只有
-/// 明确成功算成功，明确失败算失败，其余任何已存在的核验状态一律未知；
-/// 失败优先于未知，未知优先于成功；没有任何核验元数据的普通只读结果仍按
-/// 成功计。包装识别看 `jobId`，或「桥 outcome + evidence 字段」同时存在：
-/// 证据丢失或不是对象时按未知处理，不被默认成功吞掉。恰好叫 outcome 的
-/// 业务字段（如 `bgi.wait_ready` 的 `timeout`）没有包装字段，不参与判定。
+/// 包装结果带 `jobId`，或 `outcome` 与 `evidence` 同时存在：`outcome` 是提供方
+/// 执行的判定，`evidence.verification/status` 与 `evidence.result/verification/status`
+/// 是任务级核验。顶层 `verification/status` 不论有无包装都计入。只有
+/// 明确成功算成功，明确失败算失败，其余已存在的核验状态一律未知；
+/// 失败优先于未知，未知优先于成功；没有核验元数据的结果按成功计；
+/// 有包装但 `evidence` 缺失或不是对象时按未知。单独出现的 `outcome`
+/// 业务字段不算核验结论。
 fn verification_of(output: &Value) -> StepResult {
     let mut statuses: Vec<&str> = Vec::new();
     if let Some(status) = output
@@ -843,7 +837,7 @@ fn verification_of(output: &Value) -> StepResult {
                 }
             }
         } else {
-            // 有包装元数据但证据丢失或不可读：不能默认成功。
+            // 有包装但 evidence 缺失或不可读：按未知。
             statuses.push("unknown");
         }
     }
@@ -868,11 +862,13 @@ fn normalize_status(status: &str) -> &'static str {
     }
 }
 
-/// 桥结果是否为明确成功的仅启动交接（launch scope）。先过 `verification_of`
+/// 结果是否为明确成功的仅启动交接（launch scope）。先过 `verification_of`
 /// 聚合核验：任何一层 failed/unknown 都不算交接成功，不允许未知结果终结。
-/// 新批量契约的核验在 `result.verification`；旧单组契约没有该对象，但 Job
-/// 证据 `verification.status=succeeded` 加 `result.verified=true` 同样能证明
-/// 交接，不因缺新增字段而拒绝。
+///
+/// 要求 `evidence/result` 为对象，`accepted=true`、`executionMode=launch`、
+/// `verificationScope=launch`，且以下之一成立：
+/// `result.verification.status=succeeded`；或 `result.verified=true` 且
+/// `evidence/verification/status=succeeded`。
 pub(crate) fn launch_submitted(output: &Value) -> bool {
     if verification_of(output) != StepResult::Succeeded {
         return false;

@@ -378,7 +378,6 @@ pub trait Tool: Send + Sync {
 #[derive(Default, Clone)]
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
-    mcp_connections: HashMap<String, Arc<mcp::McpClient>>,
 }
 
 impl ToolRegistry {
@@ -396,25 +395,6 @@ impl ToolRegistry {
         self.tools
             .get(name)
             .and_then(|tool| tool.turn_completion(result))
-    }
-    pub(crate) fn register_mcp(
-        &mut self,
-        provider: &str,
-        server: &str,
-        client: Arc<mcp::McpClient>,
-    ) {
-        self.mcp_connections
-            .insert(format!("{provider}/{server}"), client);
-    }
-
-    pub(crate) fn mcp_connection(
-        &self,
-        provider: &str,
-        server: &str,
-    ) -> Option<Arc<mcp::McpClient>> {
-        self.mcp_connections
-            .get(&format!("{provider}/{server}"))
-            .cloned()
     }
 
     pub async fn call_async(
@@ -480,6 +460,13 @@ impl ToolRegistry {
         }
         self.tools.insert(name, tool);
         Ok(())
+    }
+
+    /// 按完整工具名取出一个已登记的工具；之后它不再出现在定义、计划与调用范围内。
+    pub(crate) fn take(&mut self, name: &str) -> Result<Arc<dyn Tool>> {
+        self.tools
+            .remove(name)
+            .ok_or_else(|| Error::Tool(format!("未注册的工具：{name}")))
     }
 
     pub fn len(&self) -> usize {

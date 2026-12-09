@@ -4,17 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: '发布通道（稳定版 stable / 测试版 test）'
+        description: "发布通道（稳定版 stable / 测试版 test）"
         required: true
         type: choice
         default: stable
         options: [stable, test]
       uploaded_run:
-        description: '续接已上传且校验成功的发布运行 ID，通常留空'
+        description: "续接已上传且校验成功的发布运行 ID，通常留空"
         required: false
         type: string
       uploaded_sha256:
-        description: '续接时填写原安装包 SHA-256'
+        description: "续接时填写原安装包 SHA-256"
         required: false
         type: string
 

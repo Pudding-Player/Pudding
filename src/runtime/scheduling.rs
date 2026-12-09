@@ -7,7 +7,6 @@ impl Supervisor {
         &self,
         run: &mut Run,
         calls: &[ToolCall],
-        bridge: &host::bridge::Bridge,
         cancel: &CancellationToken,
         exposed: &mut HashSet<String>,
         history: &mut Vec<Message>,
@@ -30,15 +29,8 @@ impl Supervisor {
                     }
                     let result = match self.journal.emit(&local_run, "tool.started", json!(call)) {
                         Ok(()) => {
-                            self.tool(
-                                &mut local_run,
-                                call,
-                                bridge,
-                                policy,
-                                cancel,
-                                &mut local_exposed,
-                            )
-                            .await
+                            self.tool(&mut local_run, call, policy, cancel, &mut local_exposed)
+                                .await
                         }
                         Err(error) => Err(error),
                     };

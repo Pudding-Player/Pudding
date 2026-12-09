@@ -120,17 +120,6 @@ name = "pudding-dev"
 path = "src/bin/pudding-dev.rs"
 required-features = ["dev-ipc"]
 
-[[bin]]
-name = "bgi-agent-check"
-path = "src/bin/bgi-agent-check.rs"
-required-features = ["dev-ipc"]
-
-# 测试工具：技能规划隔离验收，不进发布包。
-[[bin]]
-name = "bgi-skill-plan-check"
-path = "src/bin/bgi-skill-plan-check.rs"
-required-features = ["dev-ipc"]
-
 # 只在显式 --features setup 时编译：它 include_bytes! 构建期生成的载荷，
 # 普通构建下那个文件不存在。
 [[bin]]

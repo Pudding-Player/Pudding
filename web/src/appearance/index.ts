@@ -17,8 +17,13 @@ function syncThemeChrome(value: ThemeId) {
       }),
     );
   } else {
-    const color = getComputedStyle(document.documentElement).getPropertyValue("--surface").trim();
-    if (color) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", color);
+    const color = getComputedStyle(document.documentElement)
+      .getPropertyValue("--surface")
+      .trim();
+    if (color)
+      document
+        .querySelector('meta[name="theme-color"]')
+        ?.setAttribute("content", color);
   }
 }
 
@@ -56,8 +61,12 @@ let generation = 0;
 const promoted = new Map<HTMLElement, () => void>();
 
 function visibleThemeControls() {
-  return Array.from(document.querySelectorAll<HTMLButtonElement>(".app-theme-switch")).filter(
-    (button) => button.getClientRects().length && !button.closest("[inert],[aria-hidden=true]"),
+  return Array.from(
+    document.querySelectorAll<HTMLButtonElement>(".app-theme-switch"),
+  ).filter(
+    (button) =>
+      button.getClientRects().length &&
+      !button.closest("[inert],[aria-hidden=true]"),
   );
 }
 
@@ -164,11 +173,20 @@ function promoteControls() {
 
 function routeThemeSnapshotClick(event: MouseEvent) {
   // 整页快照将触点交给 html；开关仍在原位置，允许点击同一个控件反转动画。
-  if (event.target !== document.documentElement || event.button !== 0 || event.detail === 0) return;
+  if (
+    event.target !== document.documentElement ||
+    event.button !== 0 ||
+    event.detail === 0
+  )
+    return;
   const button = visibleThemeControls().find((control) => {
     const box = control.getBoundingClientRect();
-    return event.clientX >= box.left && event.clientX < box.right &&
-      event.clientY >= box.top && event.clientY < box.bottom;
+    return (
+      event.clientX >= box.left &&
+      event.clientX < box.right &&
+      event.clientY >= box.top &&
+      event.clientY < box.bottom
+    );
   });
   if (!button) return;
   event.preventDefault();
@@ -194,8 +212,7 @@ export function writeTheme(next: ThemeId, origin?: ThemeOrigin): Promise<void> {
   const startTransition = touch
     ? document.startViewTransition?.bind(document)
     : scope.startViewTransition?.bind(scope);
-  if (wave?.to === next)
-    return wave.transition.finished.catch(() => undefined);
+  if (wave?.to === next) return wave.transition.finished.catch(() => undefined);
   const token = ++generation;
   let point = origin ?? { x: innerWidth / 2, y: innerHeight / 2 };
   let carry: { radius: number; inside: ThemeId } | undefined;
@@ -272,7 +289,10 @@ export function writeTheme(next: ThemeId, origin?: ThemeOrigin): Promise<void> {
           clipPath: [startClip, `circle(${end}px at ${x}px ${y}px)`],
         },
         {
-          duration: Math.max(100, (560 * Math.abs(end - beginning)) / Math.max(1, radius)),
+          duration: Math.max(
+            100,
+            (560 * Math.abs(end - beginning)) / Math.max(1, radius),
+          ),
           easing: "cubic-bezier(0.22,0.08,0.16,1)",
           fill: "forwards",
           pseudoElement: `::view-transition-${layer}(root)`,

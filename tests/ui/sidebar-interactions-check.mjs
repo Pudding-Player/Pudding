@@ -209,8 +209,7 @@ try {
     ? []
     : [248, 200, 480]) {
     await page.evaluate(
-      (value) =>
-        localStorage.setItem("pudding-sidebar-width", String(value)),
+      (value) => localStorage.setItem("pudding-sidebar-width", String(value)),
       width,
     );
     await page.reload();

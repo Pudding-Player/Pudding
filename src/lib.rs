@@ -1,5 +1,4 @@
 pub mod app;
-pub mod bridge;
 pub mod config;
 pub mod data_directory;
 pub mod distribution;

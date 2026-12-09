@@ -2,23 +2,25 @@
 
 import type { Bootstrap } from "./types";
 
-export const HOST_PROVIDER = "bgi";
-
-export function isHostProvider(id: string) {
-  return id === HOST_PROVIDER;
+/** 已启用、并向界面公开 status 的软件插件；没有这样的插件时没有「连接」入口。 */
+export function connectionPlugins(bootstrap: Pick<Bootstrap, "plugins">) {
+  return bootstrap.plugins.filter(
+    (plugin) =>
+      plugin.configuredEnabled !== false && plugin.controls?.includes("status"),
+  );
 }
 
-/** 宿主插件默认开启。后端没带回条目时也按已引入处理。 */
 export function hostPluginEnabled(bootstrap: Pick<Bootstrap, "plugins">) {
-  const host = bootstrap.plugins.find(
-    (plugin) => plugin.host || isHostProvider(plugin.manifest.id),
-  );
-  return host ? host.configuredEnabled !== false : true;
+  return connectionPlugins(bootstrap).length > 0;
+}
+
+/** 汇总的连接状态：关闭、连接失败或带错误时都不算已连接。 */
+export function bridgeConnected(bridge: Bootstrap["bridge"]) {
+  return bridge.enabled && bridge.connected && !bridge.error;
 }
 
 export function providerOfTool(name: string, source: string) {
   if (source === "core:web" || name.startsWith("web.")) return "web-search";
-  if (source === "core:bgi" || name.startsWith("bgi.")) return HOST_PROVIDER;
   if (source.startsWith("plugin:")) {
     const id = source.slice("plugin:".length).split(":")[0];
     return id || undefined;

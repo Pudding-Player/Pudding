@@ -11,8 +11,9 @@
 
     user\ is left out on purpose: a development machine keeps real model keys
     there. *.log is left out as well. A bridge.config.json in the delivery
-    folder holds the token issued on this machine, so it is replaced by
-    bgi-bridge\bridge.config.example.json.
+    folder holds the token issued on this machine, so it is never whitelisted;
+    the empty bridge.config.example.json ships beside the bridge provider and
+    is listed by Get-ProductFiles like every other product file.
 
     Comments are ASCII only: Windows PowerShell reads a .ps1 without a BOM
     using the system ANSI code page, which would garble anything else.
@@ -25,6 +26,8 @@
 
 .PARAMETER BridgeDirectory
     Optional compiled bridge directory to embed without replacing a running product.
+    Only the native files named in bridges.lock.json are taken from it; manifests,
+    skills and the empty config template always come from staging.
 
 .PARAMETER Executable
     Optional built application to embed without replacing a running product.
@@ -91,9 +94,23 @@ if ($Executable) {
 
 if ($BridgeDirectory) {
     $compiledBridge = (Resolve-Path -LiteralPath $BridgeDirectory).Path
+    # Product path -> file name inside the compiled bridge directory. Every bundled plugin is laid
+    # out under plugins\<id>\ (native files in bridge\, a declared provider beside it). The old
+    # global bridge\ root is no longer mapped: payload is a standard plugin for every bridge, and
+    # data from older installs is handled by the installer's own compatibility step, not here.
+    $compiledNames = @{}
+    $lock = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'bridges.lock.json') -Raw | ConvertFrom-Json
+    foreach ($bridge in @($lock.bridges | Where-Object { $_.bundled -and $_.enabled -ne $false })) {
+        $providerExecutable = if ($bridge.PSObject.Properties['provider']) { $bridge.provider.executable } else { $null }
+        foreach ($name in @($bridge.binaries)) {
+            $compiledNames["plugins/$($bridge.id)/$(if ($name -eq $providerExecutable) { '' } else { 'bridge/' })$name"] = $name
+        }
+    }
+
     foreach ($file in $files) {
-        if ($file.Path -like 'bridge/*') {
-            $compiled = Get-Item -LiteralPath (Join-Path $compiledBridge $file.Path.Substring('bridge/'.Length))
+        $name = $compiledNames[$file.Path]
+        if ($name) {
+            $compiled = Get-Item -LiteralPath (Join-Path $compiledBridge $name)
             $file.Full = $compiled.FullName
             $file.Size = $compiled.Length
         }
@@ -102,22 +119,6 @@ if ($BridgeDirectory) {
 
 if ($files.Count -eq 0) {
     throw "nothing to pack: $source is empty"
-}
-
-# The payload carries the template, never the token issued on this machine.
-$example = [System.IO.Path]::GetFullPath(
-    (Join-Path $PSScriptRoot '..\bridges\bgi\bgi-bridge\bridge.config.example.json'))
-if (-not (Test-Path -LiteralPath $example -PathType Leaf)) {
-    throw "missing bridge config example: $example"
-}
-if ($files.Path -notcontains 'bridge/bridge.config.example.json') {
-    $files = @(
-        @($files) + [pscustomobject]@{
-            Path = 'bridge/bridge.config.example.json'
-            Full = $example
-            Size = (Get-Item -LiteralPath $example).Length
-        } | Sort-Object -Property Path
-    )
 }
 
 $payload = Join-Path $output 'payload.bin'

@@ -1,7 +1,4 @@
-import {
-  TaskCard as Card,
-  type TaskActions as CardActions,
-} from "@pudding/ui";
+import { TaskCard as Card, type TaskActions as CardActions } from "@pudding/ui";
 import type { Bootstrap, TaskSummary, TaskInfo } from "../../ipc/types";
 import { isRunning } from "../../session";
 import { taskError } from "./task-display";

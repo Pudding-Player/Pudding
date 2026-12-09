@@ -488,9 +488,7 @@ class Session {
                 event.data as unknown as ShortcutProposal,
               );
             if (event.kind === "shortcut.saved") {
-              window.dispatchEvent(
-                new CustomEvent("pudding:shortcut-saved"),
-              );
+              window.dispatchEvent(new CustomEvent("pudding:shortcut-saved"));
             }
             if (
               event.kind === "cancel.requested" ||

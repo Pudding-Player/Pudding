@@ -129,7 +129,9 @@ export function SchedulesPanel({
         .map((item) => [item.id, `${item.revision}:${item.error}`]),
     );
     if (issues.length)
-      message.error(issues.map((issue) => `「${issue.name}」：${issue.error}`).join("\n"));
+      message.error(
+        issues.map((issue) => `「${issue.name}」：${issue.error}`).join("\n"),
+      );
   };
   useEffect(() => {
     let alive = true;
@@ -350,7 +352,9 @@ export function SchedulesPanel({
                 <ScheduleCard
                   title={schedule.name}
                   description={
-                    summary !== scheduleText(schedule.name) ? summary : undefined
+                    summary !== scheduleText(schedule.name)
+                      ? summary
+                      : undefined
                   }
                   trigger={schedule.trigger}
                   enabled={schedule.enabled}
@@ -592,13 +596,19 @@ export function SchedulesPanel({
                   </Button>
                 )}
               </header>
-              {occurrence.error && <ErrorDetailsButton error={occurrence.error} />}
+              {occurrence.error && (
+                <ErrorDetailsButton error={occurrence.error} />
+              )}
               {occurrence.results.map((entry, index) => (
                 <div key={entry.entryId}>
                   <span>{scheduleText(String(index + 1), entry.title)}</span>
                   {entry.error ? (
-                    <ErrorDetailsButton error={entry.error}>{stateLabel(entry.state)}</ErrorDetailsButton>
-                  ) : <span>{stateLabel(entry.state)}</span>}
+                    <ErrorDetailsButton error={entry.error}>
+                      {stateLabel(entry.state)}
+                    </ErrorDetailsButton>
+                  ) : (
+                    <span>{stateLabel(entry.state)}</span>
+                  )}
                 </div>
               ))}
             </section>

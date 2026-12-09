@@ -132,8 +132,6 @@ switch ($Action) {
         if ($LASTEXITCODE -ne 0) { throw 'Bridge build verification failed' }
         $desktop = Join-Path $root 'target/dev/desktop'
         Copy-Product $desktop
-        $config = Join-Path $desktop 'bridge/bridge.config.json'
-        if (-not (Test-Path -LiteralPath $config)) { Copy-Item -LiteralPath (Join-Path $root 'bridges/bgi/bgi-bridge/bridge.config.example.json') -Destination $config }
         Start-Process -FilePath (Join-Path $desktop 'pudding.exe') -WorkingDirectory $desktop -WindowStyle Hidden
     }
 }

@@ -269,7 +269,6 @@ def main():
     (WEB / "avatar.png").write_bytes(b64decode(rendered["web"]))
     (ROOT / "src/setup/brand-avatar.png").write_bytes(b64decode(rendered["setup"]))
     (ROOT / "assets/pudding.ico").write_bytes(ico)
-    (ROOT / "assets/pudding-setup.ico").write_bytes(ico)
     (ROOT / "assets/pudding-tray.ico").write_bytes(tray)
     (ROOT / "packages/ui-android/src/main/res/drawable/ic_pudding.xml").write_bytes(android)
     print("已从 avatar.svg 同步 Web、Windows 与 Android 图标")

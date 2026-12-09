@@ -2,7 +2,7 @@
 use crate::{
     error::{Error, Result},
     extension::{
-        Tool, ToolDefinition, ToolExecution,
+        Tool, ToolDefinition, ToolExecution, ToolExposure,
         mcp_server::{EXECUTION_META, RegistryServer},
         plugins::{McpServerManifest, McpTransport},
     },
@@ -38,18 +38,15 @@ pub struct McpClient {
 }
 
 impl McpClient {
-    pub(crate) fn is_in_process(&self) -> bool {
-        self.trusted_local
-    }
-
     pub fn start(manifest: &McpServerManifest) -> Result<Arc<Self>> {
-        Self::start_at(manifest, None, None)
+        Self::start_at(manifest, None, None, None)
     }
 
     pub(super) fn start_at(
         manifest: &McpServerManifest,
         directory: Option<&Path>,
         executable: Option<&Path>,
+        plugin_data: Option<&Path>,
     ) -> Result<Arc<Self>> {
         manifest.validate()?;
         crate::runtime::executor().block_on(async {
@@ -69,6 +66,9 @@ impl McpClient {
                         .kill_on_drop(true);
                     crate::runtime::host::process::isolate_environment(&mut command);
                     crate::runtime::host::process::hide_console(&mut command);
+                    if let Some(path) = plugin_data {
+                        command.env("PUDDING_PLUGIN_DATA_DIR", path);
+                    }
                     let mut child = command.spawn()?;
                     let constraint = crate::runtime::host::process::constrain_process(&child)?;
                     let input = child
@@ -183,6 +183,7 @@ impl McpClient {
             &format!("plugin:{plugin_id}:mcp:{server_id}"),
             plugin_version,
             execution,
+            &HashMap::new(),
         )
     }
 
@@ -191,17 +192,27 @@ impl McpClient {
         plugin_id: &str,
         plugin_version: &str,
         execution: &HashMap<String, ToolExecution>,
+        aliases: &HashMap<String, String>,
     ) -> Result<Vec<Arc<dyn Tool>>> {
         let kind = if self.trusted_local {
             "builtin"
         } else {
             "entry"
         };
+        let namespace = format!("{plugin_id}.");
+        for alias in aliases.values() {
+            if !super::valid_name(alias) || !alias.starts_with(&namespace) {
+                return Err(Error::Tool(format!(
+                    "工具别名不合法：{alias}（须属于 {namespace}）"
+                )));
+            }
+        }
         self.list_tools_with_prefix(
             &super::plugin_entry::tool_prefix(plugin_id),
             &format!("plugin:{plugin_id}:{kind}"),
             plugin_version,
             execution,
+            aliases,
         )
     }
 
@@ -211,10 +222,12 @@ impl McpClient {
         source: &str,
         plugin_version: &str,
         execution: &HashMap<String, ToolExecution>,
+        aliases: &HashMap<String, String>,
     ) -> Result<Vec<Arc<dyn Tool>>> {
         let mut tools = Vec::new();
         let mut cursor = None::<String>;
         let mut seen = HashSet::new();
+        let mut matched = HashMap::<String, McpTool>::new();
         loop {
             let result = self.request(
                 "tools/list",
@@ -227,9 +240,6 @@ impl McpClient {
                 .as_array()
                 .ok_or_else(|| Error::Tool("MCP 未返回 tools".into()))?
             {
-                if self.trusted_local && value["_meta"][super::mcp_server::INTERNAL_META] == true {
-                    continue;
-                }
                 let remote_name = value["name"]
                     .as_str()
                     .filter(|name| !name.is_empty())
@@ -270,12 +280,16 @@ impl McpClient {
                     provider_version: Some(plugin_version.into()),
                     execution: policy,
                 };
-                tools.push(Arc::new(McpTool {
+                let tool = McpTool {
                     client: self.clone(),
-                    remote_name,
+                    remote_name: remote_name.clone(),
                     output_schema,
                     definition,
-                }) as Arc<dyn Tool>);
+                };
+                if aliases.contains_key(&remote_name) {
+                    matched.insert(remote_name, tool.clone());
+                }
+                tools.push(Arc::new(tool) as Arc<dyn Tool>);
             }
             cursor = result["nextCursor"].as_str().map(str::to_owned);
             if let Some(c) = &cursor {
@@ -286,6 +300,15 @@ impl McpClient {
                 break;
             }
         }
+        for (remote, alias) in aliases {
+            let tool = matched.get(remote).ok_or_else(|| {
+                Error::Tool(format!("工具别名指向不存在的工具：{remote}（{alias}）"))
+            })?;
+            let mut tool = tool.clone();
+            tool.definition.name = alias.clone();
+            tool.definition.execution.exposure = ToolExposure::OnDemand;
+            tools.push(Arc::new(tool) as Arc<dyn Tool>);
+        }
         Ok(tools)
     }
 
@@ -295,24 +318,6 @@ impl McpClient {
             params,
             CancellationToken::new(),
         ))
-    }
-
-    pub(crate) async fn call_tool(
-        &self,
-        name: &str,
-        arguments: Value,
-        cancel: CancellationToken,
-    ) -> Result<Value> {
-        normalize_output(
-            self.request_async(
-                "tools/call",
-                json!({"name":name,"arguments":arguments}),
-                cancel,
-            )
-            .await?,
-            None,
-            self.trusted_local,
-        )
     }
 
     async fn request_async(
@@ -398,6 +403,7 @@ fn client_config() -> ClientConfig {
     .with_protocol_version(ProtocolVersion::V_2025_11_25)
 }
 
+#[derive(Clone)]
 struct McpTool {
     client: Arc<McpClient>,
     remote_name: String,

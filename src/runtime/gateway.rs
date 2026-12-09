@@ -641,9 +641,9 @@ fn parse_arguments(text: &str) -> Result<Value> {
     }
 }
 
-/// 内部工具名 → 发给提供方的名字。
+/// 内部工具名 → 发给提供方的名字：内部名前 40 个可读字符加内部名哈希的前 8 位。
 ///
-/// 库里存的是内部名（`bgi.user.list`），回包必须带 wire 名。
+/// 工具目录与调用记录存内部名；请求里的工具、历史里的调用名和回包都用 wire 名。
 pub(crate) fn wire_name(name: &str) -> String {
     let readable = name
         .chars()

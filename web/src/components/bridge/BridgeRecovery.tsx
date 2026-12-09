@@ -1,5 +1,4 @@
-import { SearchField } from "@pudding/ui";
-import { Button } from "@pudding/ui";
+import { Button, IconButton, SearchField } from "@pudding/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../ipc/api";
 import { readError } from "../../session";
@@ -16,23 +15,28 @@ import "./BridgeRecovery.css";
 
 const fields = (record: RecoveryRecord) =>
   record.fields ?? record.paths.map((path) => ({ path, label: path }));
-const title = (record: RecoveryRecord, t: Text, locale: LocaleId) =>
-  record.kind === "unavailable"
-    ? t.bridgeRecovery.unreadableBackup
-    : record.paths.length
-      ? fields(record)
-          .slice(0, 2)
-          .map((field) => field.label)
-          .join(locale === "en" ? ", " : "、") +
-        (record.paths.length > 2
-          ? ` ${t.bridge.backupItemsCount(
-              // 英语短语是“+N more”，N 是被省略的字段数；中文“等 N 项”用总数。
-              locale === "en" ? record.paths.length - 2 : record.paths.length,
-            )}`
-          : "")
-      : record.operation === "offline-restore"
-        ? t.bridgeRecovery.preRestoreFullBackup
-        : t.bridgeRecovery.fullConfigBackup;
+const isChange = (record: RecoveryRecord) => record.kind === "change";
+const title = (record: RecoveryRecord, t: Text, locale: LocaleId) => {
+  const r = t.bridgeRecovery;
+  if (record.kind === "unavailable") return r.unreadableBackup;
+  const items = fields(record);
+  if (isChange(record) && items.length)
+    return (
+      items
+        .slice(0, 2)
+        .map((field) => field.label)
+        .join(locale === "en" ? ", " : "、") +
+      // 英语“+N more”用被省略的字段数，中文“等 N 项”用总数。
+      (items.length > 2
+        ? ` ${t.bridge.backupItemsCount(
+            locale === "en" ? items.length - 2 : items.length,
+          )}`
+        : "")
+    );
+  return record.operation === "offline-restore"
+    ? r.preRestoreFullBackup
+    : r.fullConfigBackup;
+};
 function valueText(value: unknown, t: Text) {
   const r = t.bridgeRecovery;
   return value === null || value === undefined
@@ -47,7 +51,13 @@ function valueText(value: unknown, t: Text) {
           ? JSON.stringify(value, null, 2)
           : String(value);
 }
-export function BridgeRecovery({ onBack }: { onBack(): void }) {
+export function BridgeRecovery({
+  providerId,
+  onBack,
+}: {
+  providerId: string;
+  onBack(): void;
+}) {
   const t = useT();
   const locale = useLocale();
   const formatTime = useTimestampFormatter();
@@ -75,7 +85,7 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
     setLoading(true);
     message.dismiss();
     try {
-      const result = await api.bridgeRecovery();
+      const result = await api.bridgeRecovery(providerId);
       if (current !== listSequence.current) return;
       setRecords(result.records);
       setRunningTargets(result.runningTargets ?? []);
@@ -85,8 +95,13 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
     } finally {
       if (current === listSequence.current) setLoading(false);
     }
-  }, [message]);
+  }, [message, providerId]);
+  // 换提供方时丢掉上一家的记录、选中项和在途结果。
   useEffect(() => {
+    setSelected(undefined);
+    setPreview(undefined);
+    setQuery("");
+    sequence.current++;
     void refresh();
     const visible = () => {
       if (document.visibilityState === "visible") void refresh();
@@ -100,7 +115,7 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
   const targets = JSON.stringify([
     ...new Set(
       records
-        .map((record) => record.hostExecutable)
+        .map((record) => record.statusKey)
         .filter((path): path is string => Boolean(path)),
     ),
   ]);
@@ -111,7 +126,10 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
     const poll = async () => {
       if (document.visibilityState === "visible") {
         try {
-          const status = await api.bridgeRecoveryStatus(JSON.parse(targets));
+          const status = await api.bridgeRecoveryStatus(
+            providerId,
+            JSON.parse(targets),
+          );
           if (!disposed)
             setRunningTargets((previous) =>
               JSON.stringify(previous) === JSON.stringify(status.runningTargets)
@@ -129,10 +147,9 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
       disposed = true;
       clearTimeout(timer);
     };
-  }, [targets]);
+  }, [targets, providerId]);
   const selectedRunning = Boolean(
-    selected?.hostExecutable &&
-    runningTargets.includes(selected.hostExecutable),
+    selected?.statusKey && runningTargets.includes(selected.statusKey),
   );
   useEffect(() => {
     if (!selected) return;
@@ -146,12 +163,13 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
     setPreviewing(true);
     const timer = window.setTimeout(() => {
       void api
-        .previewBridgeRecovery(selected, mode, paths)
+        .previewBridgeRecovery(providerId, selected, mode, paths)
         .then((value) => {
           if (current === sequence.current) setPreview(value);
         })
         .catch((reason) => {
-          if (current === sequence.current) previewMessage.error(readError(reason));
+          if (current === sequence.current)
+            previewMessage.error(readError(reason));
         })
         .finally(() => {
           if (current === sequence.current) setPreviewing(false);
@@ -161,10 +179,18 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
       clearTimeout(timer);
       sequence.current++;
     };
-  }, [selected, mode, paths, generation, selectedRunning, previewMessage]);
+  }, [
+    selected,
+    mode,
+    paths,
+    generation,
+    selectedRunning,
+    previewMessage,
+    providerId,
+  ]);
   const open = (record: RecoveryRecord) => {
     setSelected(record);
-    setMode(record.paths.length ? "fields" : "full");
+    setMode(isChange(record) && fields(record).length ? "fields" : "full");
     setPaths([]);
     setPreview(undefined);
     previewMessage.dismiss();
@@ -188,16 +214,29 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
     setRestoring(true);
     previewMessage.dismiss();
     try {
-      const result = await api.restoreBridgeConfig(preview);
+      const result = await api.restoreBridgeConfig(providerId, preview);
       if (!result.restored)
         throw new Error(t.bridgeRecovery.restoreUnconfirmed);
       setSelected(undefined);
       setPreview(undefined);
       const records = await refresh();
-      const undo = records?.find((record) => record.changeId === result.recoveryChangeId && record.canPreview !== false);
+      const undo = records?.find(
+        (record) =>
+          record.changeId === result.recoveryChangeId &&
+          record.canPreview !== false,
+      );
       resultMessage.success(
-        result.online ? t.bridgeRecovery.restoredOnline : t.bridgeRecovery.restoredOffline,
-        undo ? { action: { label: t.bridgeRecovery.viewUndoRestore, onAction: () => open(undo) } } : undefined,
+        result.online
+          ? t.bridgeRecovery.restoredOnline
+          : t.bridgeRecovery.restoredOffline,
+        undo
+          ? {
+              action: {
+                label: t.bridgeRecovery.viewUndoRestore,
+                onAction: () => open(undo),
+              },
+            }
+          : undefined,
       );
     } catch (reason) {
       previewMessage.error(readError(reason));
@@ -206,24 +245,13 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
       setRestoring(false);
     }
   };
-  const seen = new Set<string>();
-  const backups = records
-    .filter((record) => !record.paths.length)
-    .filter((record) => {
-      const key = `${record.configPath ?? ""}:${record.snapshotDigest ?? record.changeId}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+  const changes = records.filter(isChange);
+  const backups = records.filter((record) => !isChange(record));
   const search = query.trim().toLowerCase();
-  const visible = (
-    tab === "changes"
-      ? records.filter((record) => record.paths.length)
-      : backups
-  ).filter((record) => {
+  const visible = (tab === "changes" ? changes : backups).filter((record) => {
     if (!search) return true;
     const date = record.createdAt;
-    // 日期被缩短后，仍可用完整日期及旧界面显示的本地日期格式搜索。
+    // 完整日期与旧界面的本地日期格式也可搜索。
     const legacyDate = date
       ? new Date(date).toLocaleString(locale === "en" ? "en-US" : "zh-CN")
       : "";
@@ -237,14 +265,16 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
   });
   return (
     <div className="bridge-recovery">
-      <div className="block-head">
-        <button type="button" className="page-back" onClick={onBack}>
-          <ChevronIcon className="button-icon" />
-          BetterGI
-        </button>
-      </div>
       <div className="page-title">
-        <div>
+        <div className="recovery-heading">
+          <IconButton
+            className="recovery-back"
+            title={t.titlebar.back}
+            aria-label={t.titlebar.back}
+            onClick={onBack}
+          >
+            <ChevronIcon className="button-icon" />
+          </IconButton>
           <h2>{t.bridge.recoveryHeading}</h2>
         </div>
         <Button
@@ -266,11 +296,7 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
             {
               id: "changes",
               name: t.bridgeRecovery.tabChanges,
-              extra: (
-                <span>
-                  {records.filter((record) => record.paths.length).length}
-                </span>
-              ),
+              extra: <span>{changes.length}</span>,
             },
             {
               id: "backups",
@@ -296,8 +322,8 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
                   {when(record.createdAt)} ·{" "}
                   {record.operation === "setting-restore"
                     ? t.bridgeRecovery.preRestoreSetting
-                    : record.paths.length
-                      ? t.bridgeRecovery.changesCount(record.paths.length)
+                    : isChange(record)
+                      ? t.bridgeRecovery.changesCount(fields(record).length)
                       : t.bridgeRecovery.fullSnapshot}
                 </small>
                 {record.configPath && (
@@ -360,7 +386,11 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
             <Button
               variant="primary"
               disabled={
-                restoring || previewing || !matches || !preview?.canApply
+                restoring ||
+                previewing ||
+                !matches ||
+                !preview?.canApply ||
+                !preview?.restoreArguments
               }
               onClick={() => void restore()}
             >
@@ -373,7 +403,7 @@ export function BridgeRecovery({ onBack }: { onBack(): void }) {
           </>
         }
       >
-        {selected?.paths.length ? (
+        {selected && isChange(selected) && fields(selected).length ? (
           <div className="recovery-mode">
             <Button
               variant="subtle"

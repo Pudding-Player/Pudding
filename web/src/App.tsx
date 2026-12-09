@@ -47,8 +47,15 @@ export type Page =
 export default function App() {
   const t = useT();
   // 每次启动都从对话页开始；要记住的是窗口在桌面上的位置与尺寸，由桌面壳负责。
-  const { destination, canGoBack, canGoForward, visit, step, exitSettings, forget } =
-    useAppNavigation();
+  const {
+    destination,
+    canGoBack,
+    canGoForward,
+    visit,
+    step,
+    exitSettings,
+    forget,
+  } = useAppNavigation();
   const { page, conversationId: conversation, extensionsTab } = destination;
   const setPage = useCallback((next: Page) => visit({ page: next }), [visit]);
   const currentPage = useRef(page);
@@ -104,7 +111,8 @@ export default function App() {
         !historyEnabled ||
         !(offset === -1 ? canGoBack : canGoForward) ||
         document.querySelector('.sd-dialog-layer[data-visible="true"]')
-      ) return;
+      )
+        return;
       setSelectedTask(undefined);
       step(offset);
     },
@@ -115,10 +123,15 @@ export default function App() {
     if (!historyEnabled) return;
     const keydown = (event: KeyboardEvent) => {
       if (
-        event.defaultPrevented || !event.ctrlKey || event.shiftKey ||
-        event.altKey || event.metaKey || event.isComposing ||
+        event.defaultPrevented ||
+        !event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey ||
+        event.metaKey ||
+        event.isComposing ||
         (event.code !== "BracketLeft" && event.code !== "BracketRight")
-      ) return;
+      )
+        return;
       event.preventDefault();
       moveHistory(event.code === "BracketLeft" ? -1 : 1);
     };
@@ -176,10 +189,14 @@ export default function App() {
         if (localStorage.getItem(legacyKey) === "true") {
           if (!value.onboarding.usageGuideCompleted) {
             // 从旧桌面窗口迁移已完成的使用引导，等宿主确认后再清理旧记录。
-            const migrated = await api.completeUsageGuide().catch(() => undefined);
-            if (migrated?.completed) value.onboarding.usageGuideCompleted = true;
+            const migrated = await api
+              .completeUsageGuide()
+              .catch(() => undefined);
+            if (migrated?.completed)
+              value.onboarding.usageGuideCompleted = true;
           }
-          if (value.onboarding.usageGuideCompleted) localStorage.removeItem(legacyKey);
+          if (value.onboarding.usageGuideCompleted)
+            localStorage.removeItem(legacyKey);
         }
       }
       if (generation !== bootstrapGeneration.current) return;
@@ -396,11 +413,15 @@ export default function App() {
       onUsageGuideClose={(reason) => {
         if (reason === "complete") {
           bootstrapGeneration.current += 1;
-          setBootstrap((previous) =>
-            previous && {
-              ...previous,
-              onboarding: { ...previous.onboarding, usageGuideCompleted: true },
-            },
+          setBootstrap(
+            (previous) =>
+              previous && {
+                ...previous,
+                onboarding: {
+                  ...previous.onboarding,
+                  usageGuideCompleted: true,
+                },
+              },
           );
           setGuide(
             guide === "firstUsage" && !bootstrap.onboarding?.aiSetupCompleted
@@ -410,7 +431,9 @@ export default function App() {
         } else setGuide("idle");
       }}
     >
-      <MotionSwitch viewKey={isSettingsPage(visiblePage) ? "settings" : visiblePage}>
+      <MotionSwitch
+        viewKey={isSettingsPage(visiblePage) ? "settings" : visiblePage}
+      >
         {visiblePage === "chat" ? (
           <ChatPage
             bootstrap={bootstrap}

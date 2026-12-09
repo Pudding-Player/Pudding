@@ -188,7 +188,7 @@ try {
     };
     await hideSidebar();
 
-    // 通用页不再出现更新/统计/查看更新内容。
+    // 通用页不含更新、统计与隐私相关文案和更新区。
     const generalText = await page.locator(".settings-general").textContent();
     const bannedList =
       locale === "en"
@@ -261,7 +261,7 @@ try {
       await checkButton.textContent(),
       locale === "en" ? "Check for updates" : "检查更新",
     );
-    // 「查看更新内容」入口已删：全页不再有该按钮/事件入口。
+    // 全页不含查看更新内容入口。
     assert.equal(await page.locator(".settings-about").count(), 0);
 
     // label 不被侧栏等浮层遮挡：scrollIntoView 后中心点命中自身或

@@ -58,8 +58,12 @@ try {
   const domUrl = entry.code.match(
     /from "([^"]*\/react-dom_client\.js\?[^"]*)"/,
   )[1];
-  const chatEntry = await server.transformRequest("/src/pages/chat/ChatPage.tsx");
-  const messageUrl = chatEntry.code.match(/useMessage\s*\}\s*from\s*"([^"]+)"/)[1];
+  const chatEntry = await server.transformRequest(
+    "/src/pages/chat/ChatPage.tsx",
+  );
+  const messageUrl = chatEntry.code.match(
+    /useMessage\s*\}\s*from\s*"([^"]+)"/,
+  )[1];
   browser = await chromium.launch({
     headless: true,
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
@@ -93,9 +97,7 @@ try {
     if (message.type() === "error" && !/\[vite\]|hmr|websocket/i.test(text))
       consoleErrors.push(text);
   });
-  await page.addInitScript(() =>
-    localStorage.setItem("pudding-locale", "zh"),
-  );
+  await page.addInitScript(() => localStorage.setItem("pudding-locale", "zh"));
   const question =
     "需要确认 **挖矿配置**。请告诉我：①要用哪个脚本（莉奈或矿产资源批发）？②要调整哪些项目（运行时长、区域、队伍）？③如果沿用现有参数，请说明。";
   const task = {
@@ -323,10 +325,15 @@ try {
   rejectNextSubmit = true;
   await input.fill("重试消息");
   await input.press("Enter");
-  await page.locator(".toast-message").filter({ hasText: "Fixture retry" }).waitFor();
+  await page
+    .locator(".toast-message")
+    .filter({ hasText: "Fixture retry" })
+    .waitFor();
   assert.equal(await input.inputValue(), "重试消息");
   let releaseSubmit;
-  holdNextSubmit = new Promise((resolve) => { releaseSubmit = resolve; });
+  holdNextSubmit = new Promise((resolve) => {
+    releaseSubmit = resolve;
+  });
   const pendingSend = page.locator('.composer-submit [data-pending="true"]');
   try {
     await input.press("Enter");
@@ -397,7 +404,9 @@ try {
     state: "succeeded",
     revision: 2,
   });
-  await page.locator('.composer-submit .send-action[data-action="send"]:enabled').waitFor();
+  await page
+    .locator('.composer-submit .send-action[data-action="send"]:enabled')
+    .waitFor();
   assert.equal(await input.inputValue(), "忙碌时的草稿", "交接后草稿仍在");
   await input.fill("交接后的新消息");
   await input.press("Enter");
@@ -472,7 +481,10 @@ try {
   }
   rejectNextInput = true;
   await replyButton.click();
-  await page.locator(".toast-message").filter({ hasText: "Fixture retry" }).waitFor();
+  await page
+    .locator(".toast-message")
+    .filter({ hasText: "Fixture retry" })
+    .waitFor();
   assert.equal(await replyBox.inputValue(), "莉奈，队伍采矿，运行30分钟");
   assert.ok(await card.isVisible());
   await replyButton.click();
@@ -499,7 +511,9 @@ try {
 
   await page.evaluate(() => window.showNew());
   await input.fill("新对话发送内容");
-  holdNextSubmit = new Promise((resolve) => { releaseSubmit = resolve; });
+  holdNextSubmit = new Promise((resolve) => {
+    releaseSubmit = resolve;
+  });
   try {
     await input.press("Enter");
     await pendingSend.waitFor();
@@ -507,9 +521,11 @@ try {
   } finally {
     releaseSubmit();
   }
-  await page.waitForFunction(() =>
-    localStorage.getItem("pudding-draft:new-fixture") === "确认送达前写入的新对话草稿" &&
-    localStorage.getItem("pudding-draft:new") === null,
+  await page.waitForFunction(
+    () =>
+      localStorage.getItem("pudding-draft:new-fixture") ===
+        "确认送达前写入的新对话草稿" &&
+      localStorage.getItem("pudding-draft:new") === null,
   );
   assert.equal(await input.inputValue(), "确认送达前写入的新对话草稿");
 

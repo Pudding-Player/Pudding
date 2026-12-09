@@ -23,7 +23,13 @@ const initial: History = {
   index: 0,
 };
 
-const settingsPages = new Set<Page>(["settings", "models", "bridge", "sponsor", "about"]);
+const settingsPages = new Set<Page>([
+  "settings",
+  "models",
+  "bridge",
+  "sponsor",
+  "about",
+]);
 
 export function isSettingsPage(page: Page) {
   return settingsPages.has(page);
@@ -67,14 +73,17 @@ function reduce(history: History, action: Action): History {
         : { entries: [{ ...current, page: "chat" }], index: 0 };
     }
     case "delete": {
-      if (!entries.some((item) => item.conversationId === action.conversationId))
+      if (
+        !entries.some((item) => item.conversationId === action.conversationId)
+      )
         return history;
       const visited: Destination[] = [];
       let current = 0;
       entries.forEach((item, entryIndex) => {
-        const destination = item.conversationId === action.conversationId
-          ? { ...item, conversationId: undefined }
-          : item;
+        const destination =
+          item.conversationId === action.conversationId
+            ? { ...item, conversationId: undefined }
+            : item;
         if (!visited.length || !sameDestination(visited.at(-1)!, destination)) {
           visited.push(destination);
         }
@@ -96,7 +105,10 @@ export function useAppNavigation() {
   const step = useCallback((offset: -1 | 1) => {
     dispatch({ type: "step", offset });
   }, []);
-  const exitSettings = useCallback(() => dispatch({ type: "exitSettings" }), []);
+  const exitSettings = useCallback(
+    () => dispatch({ type: "exitSettings" }),
+    [],
+  );
   const forget = useCallback((conversationId: string) => {
     dispatch({ type: "delete", conversationId });
   }, []);

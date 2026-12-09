@@ -251,7 +251,6 @@ impl Supervisor {
         &self,
         run: &mut Run,
         args: &Value,
-        bridge: &host::bridge::Bridge,
         room: u64,
         cancel: &CancellationToken,
         exposed: &mut HashSet<String>,
@@ -341,10 +340,7 @@ impl Supervisor {
                     "retrieval.page.started",
                     json!({"scopeId":id,"tool":call.name,"arguments":call.arguments}),
                 )?;
-                let result = match self
-                    .tool(run, &call, bridge, &policy, cancel, exposed)
-                    .await
-                {
+                let result = match self.tool(run, &call, &policy, cancel, exposed).await {
                     Ok(value) => value,
                     Err(Error::Cancelled) => return Err(Error::Cancelled),
                     Err(error) => {

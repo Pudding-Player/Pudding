@@ -21,7 +21,15 @@ const groups = (t: Text): Record<string, string> => ({
   command: t.bridge.commands,
   catalog: t.apiExplorer.catalog,
 });
-export function BridgeApiExplorer({ onBack }: { onBack(): void }) {
+export function BridgeApiExplorer({
+  providerId,
+  providerName,
+  onBack,
+}: {
+  providerId: string;
+  providerName: string;
+  onBack(): void;
+}) {
   const t = useT();
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState("");
@@ -40,7 +48,7 @@ export function BridgeApiExplorer({ onBack }: { onBack(): void }) {
       setBusy(true);
       message.dismiss();
       void api
-        .bridgeCatalog(query, group)
+        .bridgeCatalog(providerId, query, group)
         .then((result) => {
           if (revision !== generation.current) return;
           setCatalog(result);
@@ -57,14 +65,14 @@ export function BridgeApiExplorer({ onBack }: { onBack(): void }) {
       clearTimeout(timer);
       generation.current++;
     };
-  }, [query, group]);
+  }, [query, group, providerId]);
   const inspect = async (methodId: string) => {
     const revision = ++selectionGeneration.current;
     const scroller = root.current?.closest<HTMLElement>(".settings-content");
     listScroll.current = scroller?.scrollTop ?? 0;
     message.dismiss();
     try {
-      const detail = await api.bridgeDescribe(methodId);
+      const detail = await api.bridgeDescribe(providerId, methodId);
       if (revision === selectionGeneration.current) {
         setSelected(detail);
         requestAnimationFrame(() =>
@@ -72,7 +80,8 @@ export function BridgeApiExplorer({ onBack }: { onBack(): void }) {
         );
       }
     } catch (reason) {
-      if (revision === selectionGeneration.current) message.error(readError(reason));
+      if (revision === selectionGeneration.current)
+        message.error(readError(reason));
     }
   };
   const more = async () => {
@@ -80,7 +89,12 @@ export function BridgeApiExplorer({ onBack }: { onBack(): void }) {
     if (catalog?.nextOffset == null) return;
     setBusy(true);
     try {
-      const result = await api.bridgeCatalog(query, group, catalog.nextOffset);
+      const result = await api.bridgeCatalog(
+        providerId,
+        query,
+        group,
+        catalog.nextOffset,
+      );
       if (revision !== generation.current) return;
       setCatalog(result);
       setItems((current) => [
@@ -113,7 +127,7 @@ export function BridgeApiExplorer({ onBack }: { onBack(): void }) {
           }}
         >
           <ChevronIcon className="button-icon" />
-          {selected ? t.bridge.methodCatalog : "BetterGI"}
+          {selected ? t.bridge.methodCatalog : providerName}
         </button>
         <span className="muted">
           {catalog && Number.isFinite(catalog.total)
@@ -246,7 +260,9 @@ export function BridgeApiExplorer({ onBack }: { onBack(): void }) {
       ) : (
         <>
           <div className="page-title">
-            <h2>{t.bridge.methodCatalog}</h2>
+            <h2>
+              {providerName} · {t.bridge.methodCatalog}
+            </h2>
           </div>
           <div className="list-toolbar">
             <SearchField

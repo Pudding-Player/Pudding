@@ -190,7 +190,9 @@ export function DetailsPanel({
                           {formatTime(run.createdAt)}
                         </time>
                       </div>
-                      {run.error && <ErrorDetailsButton error={taskError(run.error)} />}
+                      {run.error && (
+                        <ErrorDetailsButton error={taskError(run.error)} />
+                      )}
                       {run.result && (
                         <p className="shortcut-run-result">{run.result}</p>
                       )}

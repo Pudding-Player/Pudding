@@ -7,7 +7,12 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { IconButton } from "@pudding/ui";
-import { BrandIcon, ChevronIcon, PlusIcon, SidebarIcon } from "@pudding/ui/icons";
+import {
+  BrandIcon,
+  ChevronIcon,
+  PlusIcon,
+  SidebarIcon,
+} from "@pudding/ui/icons";
 import { api } from "../../ipc/api";
 import { useT } from "../../i18n";
 import "./title-bar.css";
@@ -135,7 +140,9 @@ export function TitleBar({
             >
               {sidebar.expanded ? (
                 <BrandIcon className="title-bar-sidebar-avatar" />
-              ) : <SidebarIcon className="button-icon" />}
+              ) : (
+                <SidebarIcon className="button-icon" />
+              )}
             </IconButton>
           )}
           {navigation && (

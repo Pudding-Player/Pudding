@@ -12,10 +12,10 @@
 
 | 位置 | 唯一职责与限制 |
 | --- | --- |
-| `src/` | Rust 桌面壳、Agent、持久化、桥适配、安装引擎及 Slint 原生安装界面源码。 |
+| `src/` | 通用 Rust 桌面壳、Agent、持久化、插件装载与外置 stdio 提供者启动、安装引擎及 Slint 原生安装界面源码；不含宿主专有桥逻辑。 |
 | `web/` | 主程序、托盘的 React 页面与应用层样式。生产构建写入 `target/ui/`，不写 `web/dist/`。 |
 | `packages/` | 共享模块及固定版本的 UI 子模块，如 `ui/`、`ui-android/`；禁止复制一套组件实现到其他页面目录。 |
-| `bridges/` | 四个独立桥仓的唯一正式检出：`bgi/`、`march7th/`、`zzz/`、`maaend/`。主仓忽略源码，通过 `scripts/bridges.lock.json` 锁定并自动获取。独立构建使用各桥 `target/`，主仓组装通过显式输出参数汇总到主仓 `target/bridge/`。 |
+| `bridges/` | 四个独立桥仓的唯一正式检出：`bgi/`、`march7th/`、`zzz/`、`maaend/`。主仓忽略源码，通过 `scripts/bridges.lock.json` 锁定并自动获取。桥的原生插件、提供者源码与产物归各桥仓（BGI 为 `plugins/bgi/provider/` 与 `plugins/bgi/bridge/`），由桥仓自行构建与发行。独立构建使用各桥 `target/`，主仓组装通过显式输出参数汇总到主仓 `target/bridge/`。 |
 | `plugins/` | 主仓维护的通用插件、技能和资源；宿主桥插件源码归各自 `bridges/<ID>/plugins/<ID>/`，不在此复制。开发装载资源生成到 `target/dev/plugins/`。 |
 | `android/` | Android 工程源码与工具链必需配置。自有构建、Gradle 缓存和运行期临时文件归 `target/android/`、`target/tmp/android/`；工具不可避免的标准目录不得另复制一份。 |
 | `frame/` | 可选组件预览适配。产物归 `target/frame/`、`target/frame-android/`；可选工具依赖可使用既有 `frame/node_modules/`，不得进入产品安装包。 |
@@ -73,7 +73,7 @@ dist/
 
 - 默认仅保留当前交付版本的一套 Windows 安装包及其对应校验文件、清单，不堆历史版本，不同时留下 ZIP、另一份 EXE 或解包后的同内容目录。版本归档由正式发布渠道承担。
 - Android 交付物仅归 `dist/android/`；未做该平台交付时，不为凑目录树创建空目录。其他平台确需增加时，先在本文件登记唯一子目录，并同步相关脚本。
-- 独立适配插件仅归 `dist/plugins/<插件 ID>/`，由 `scripts/package-adapters.ps1` 按明确清单组装与校验；每个插件只保留一份当前目录，不同时另留 ZIP 或源码副本。不得带第三方工具本体、源码、测试程序、构建脚本、凭据或运行数据。内置范围以桥锁定清单的 bundled 字段为准；内置时将桥和对应的基础 Skill 一并组装，当前仅内置 BetterGI。三月七、绝区零一条龙和 MaaEnd 暂停交付。
+- 独立适配插件仅归 `dist/plugins/<插件 ID>/`，由 `scripts/package-adapters.ps1` 按明确清单组装与校验；每个插件只保留一份当前目录，不同时另留 ZIP 或源码副本。不得带第三方工具本体、源码、测试程序、构建脚本、凭据或运行数据。内置范围以桥锁定清单的 bundled 字段为准；内置时按锁定清单组装该插件目录（插件根的提供者程序、`bridge/` 下的原生件与空示例、基础 Skill），当前仅内置 BetterGI。三月七、绝区零一条龙和 MaaEnd 暂停交付。
 - 安装包、校验文件、清单必须来自同一轮构建，文件名、版本、体积与 SHA-256 必须一致。稳定命名并覆盖同版本文件，不使用 `new`、`final`、`latest`、`copy`、`backup`、`release-v2` 或时间戳后缀。
 - 本地构建的清单必须明确尚未发布，不能沿用旧的已发布时间、远端下载地址或校验值来冒充当前包已上线。
 - 禁止出现 `.cache/`、`user/`、`data/`、`.sleepy-doll/`、`.pudding/`、`bridge-cache/`、WebView2 运行目录、日志、测试安装目录、宣传素材、提示词和临时清单。安装器编译输入与组装暂存目录归 `target/setup/`。

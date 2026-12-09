@@ -131,31 +131,19 @@ function TrayMenu() {
         </div>
       </header>
       <div className="tray-items">
-        <button
-          className="tray-row"
-          onClick={() => send("open")}
-        >
+        <button className="tray-row" onClick={() => send("open")}>
           <SidebarIcon />
           <span>打开主窗口</span>
         </button>
-        <button
-          className="tray-row"
-          onClick={() => send("settings")}
-        >
+        <button className="tray-row" onClick={() => send("settings")}>
           <SettingsIcon />
           <span>设置</span>
         </button>
-        <button
-          className="tray-row"
-          onClick={() => send("help")}
-        >
+        <button className="tray-row" onClick={() => send("help")}>
           <HelpIcon />
           <span>使用说明与更新</span>
         </button>
-        <button
-          className="tray-row"
-          onClick={() => send("folder")}
-        >
+        <button className="tray-row" onClick={() => send("folder")}>
           <FolderIcon />
           <span>打开数据文件夹</span>
         </button>
@@ -169,10 +157,10 @@ function TrayMenu() {
               ? state.bridge
                 ? "正在断开…"
                 : "正在连接…"
-              : "BetterGI 连接"}
+              : "软件连接"}
           </span>
           <Switch
-            label="BetterGI 连接"
+            label="软件连接"
             checked={Boolean(state.bridge)}
             disabled={Boolean(state.bridgeBusy)}
             onChange={(bridge) => {

@@ -382,13 +382,10 @@ async fn parallel_tools_refill_and_persist_before_slowest_finishes() {
     let mut assistant = message(Role::Assistant, "");
     assistant.tool_calls = calls.clone();
     supervisor.journal.append_message(&run, &assistant).unwrap();
-    let bridge =
-        host::bridge::Bridge::new(supervisor.config.read().unwrap().bridge.clone()).unwrap();
     supervisor
         .parallel_tools(
             &mut run,
             &calls,
-            &bridge,
             &CancellationToken::new(),
             &mut HashSet::new(),
             &mut vec![assistant],
@@ -522,15 +519,12 @@ async fn cancelled_parallel_queue_does_not_start_or_count_calls() {
             arguments: json!({}),
         })
         .collect::<Vec<_>>();
-    let bridge =
-        host::bridge::Bridge::new(supervisor.config.read().unwrap().bridge.clone()).unwrap();
     let cancel = CancellationToken::new();
     cancel.cancel();
     let result = supervisor
         .parallel_tools(
             &mut run,
             &calls,
-            &bridge,
             &cancel,
             &mut HashSet::new(),
             &mut Vec::new(),

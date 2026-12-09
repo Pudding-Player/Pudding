@@ -59,8 +59,7 @@ const entry = (
   kind: basics ? "composite" : "basic",
   package: "dev.pudding.ui",
   description: "原生 Jetpack Compose 组件，安卓应用与预览宿主直接共用。",
-  source:
-    "packages/ui-android/src/main/kotlin/dev/pudding/ui/" + file + ".kt",
+  source: "packages/ui-android/src/main/kotlin/dev/pudding/ui/" + file + ".kt",
   props,
   fields,
   ...(basics

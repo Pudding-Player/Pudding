@@ -75,7 +75,7 @@ pub fn presentation(
     previous: Option<&str>,
 ) -> Value {
     match method {
-        "bgi.user.write" | "workspace.write" => write_presentation(args, previous),
+        "workspace.write" => write_presentation(args, previous),
         "workspace.shell" => shell_presentation(args),
         _ => generic_presentation(method, args, label),
     }
@@ -373,7 +373,7 @@ fn changes_json(changes: &[(String, String)]) -> Value {
     )
 }
 
-// ===== write 类方法（bgi.user.write / workspace.write）=====
+// ===== write 类方法（workspace.write）=====
 
 fn write_presentation(args: &Value, previous: Option<&str>) -> Value {
     let path = str_arg(args, &["path", "file", "file_path"]).unwrap_or("");
@@ -485,19 +485,7 @@ fn write_presentation(args: &Value, previous: Option<&str>) -> Value {
 
 fn generic_presentation(method: &str, args: &Value, label: &str) -> Value {
     let mut changes: Vec<(String, String)> = Vec::new();
-
-    // groupNames 数组单独逐项展开，不再以原始形式重复列出。
-    let group_names: Option<Vec<String>> =
-        args.get("groupNames").and_then(|v| v.as_array()).map(|a| {
-            a.iter()
-                .filter_map(|n| n.as_str().map(str::to_string))
-                .collect()
-        });
-
     let mut covered: Vec<&str> = Vec::new();
-    if group_names.is_some() {
-        covered.push("groupNames");
-    }
 
     // 未知名参数保持原始 path，遮蔽与中文映射都基于完整 path 进行。
     let mut raw_path_labels: Vec<String> = Vec::new();
@@ -530,12 +518,6 @@ fn generic_presentation(method: &str, args: &Value, label: &str) -> Value {
                 changes.push((zh.to_string(), scalar_repr(v)));
             }
             covered.push(key);
-        }
-    }
-
-    if let Some(names) = &group_names {
-        for (i, n) in names.iter().enumerate() {
-            changes.push((format!("组名[{}]", i), clip_text(n)));
         }
     }
 
@@ -619,7 +601,7 @@ mod tests {
         let old = json!({"partyName": "一队", "hurryAvatar": null, "gone": 1, "same": true});
         let new = json!({"partyName": "二队", "hurryAvatar": false, "added": 5, "same": true});
         let out = presentation(
-            "bgi.user.write",
+            "workspace.write",
             &json!({"path": "a.json", "content": new.to_string()}),
             "写入",
             "写入文件",
@@ -656,7 +638,7 @@ mod tests {
         let long = "战斗".repeat(200); // 400 个多字节字符
         let new = json!({"combatScriptName": long});
         let out = presentation(
-            "bgi.user.write",
+            "workspace.write",
             &json!({"path": "c.json", "content": new.to_string()}),
             "写入",
             "",
@@ -683,7 +665,7 @@ mod tests {
         let new = json!({"apiToken": "secret-new", "nested": {"password": "y"}});
         let args = json!({"path": "settings.json", "content": new.to_string()});
         let args_snapshot = args.clone();
-        let out = presentation("bgi.user.write", &args, "写入", "", Some(&old.to_string()));
+        let out = presentation("workspace.write", &args, "写入", "", Some(&old.to_string()));
         assert_eq!(args, args_snapshot);
         let s = serde_json::to_string(&out).unwrap();
         assert!(s.contains("已遮蔽"));
@@ -696,7 +678,7 @@ mod tests {
         let old = json!({});
         let new = json!({"creds": {"password": "hunter2", "apiKey": "k-123"}});
         let out = presentation(
-            "bgi.user.write",
+            "workspace.write",
             &json!({"path": "s.json", "content": new.to_string()}),
             "写入",
             "",
@@ -721,7 +703,7 @@ mod tests {
     fn no_baseline_sensitive_leaf_masked() {
         let new = json!({"auth": {"token": "t0ps3cret", "enabled": true}});
         let out = presentation(
-            "bgi.user.write",
+            "workspace.write",
             &json!({"path": "n.json", "content": new.to_string()}),
             "写入",
             "",
@@ -746,7 +728,7 @@ mod tests {
         let old = json!({"a": null, "b": 1});
         let new = json!({"a": 2});
         let out = presentation(
-            "bgi.user.write",
+            "workspace.write",
             &json!({"path": "m.json", "content": new.to_string()}),
             "写入",
             "",
@@ -757,7 +739,7 @@ mod tests {
         assert!(ch.iter().any(|(l, v)| l == "b" && v == "1 →（删除）"));
 
         let out2 = presentation(
-            "bgi.user.write",
+            "workspace.write",
             &json!({"path": "m.json", "content": json!({"a": null}).to_string()}),
             "写入",
             "",
@@ -772,7 +754,7 @@ mod tests {
     fn no_baseline_json_lists_leaf_items() {
         let new = json!({"checkEndDelay": 300, "enableCombatTargeting": true});
         let out = presentation(
-            "bgi.user.write",
+            "workspace.write",
             &json!({"path": "d.json", "content": new.to_string()}),
             "写入",
             "",
@@ -801,7 +783,7 @@ mod tests {
         }
         let new = Value::Object(obj);
         let out = presentation(
-            "bgi.user.write",
+            "workspace.write",
             &json!({"path": "big.json", "content": new.to_string()}),
             "写入",
             "",
@@ -817,7 +799,7 @@ mod tests {
         let old = json!({"config": {"pathingConfig": {"partyName": "一队"}}});
         let new = json!({"config": {"pathingConfig": {"partyName": "二队"}}});
         let out = presentation(
-            "bgi.user.write",
+            "workspace.write",
             &json!({"path": "p.json", "content": new.to_string()}),
             "写入",
             "",
@@ -829,7 +811,7 @@ mod tests {
         let old2 = json!({"projects": [{"partyName": "一队"}]});
         let new2 = json!({"projects": [{"partyName": "二队"}]});
         let out2 = presentation(
-            "bgi.user.write",
+            "workspace.write",
             &json!({"path": "p.json", "content": new2.to_string()}),
             "写入",
             "",
@@ -843,7 +825,7 @@ mod tests {
 
         // 未知路径完整保留
         let out3 = presentation(
-            "bgi.user.write",
+            "workspace.write",
             &json!({"path": "p.json", "content": json!({"weirdPath": 1}).to_string()}),
             "写入",
             "",
@@ -860,7 +842,7 @@ mod tests {
     #[test]
     fn non_json_previous_shows_real_snippets() {
         let out = presentation(
-            "bgi.user.write",
+            "workspace.write",
             &json!({"path": "t.txt", "content": "new plain body"}),
             "写入",
             "",
@@ -895,28 +877,6 @@ mod tests {
         assert!(ch.iter().any(|(l, v)| l == "递归删除" && v == "开"));
         // summary 只用真实 label 与对象信息，不复述工具内部说明
         assert_eq!(out["summary"], "删除脚本组，目标：每日清理。");
-    }
-
-    // groupNames 只逐项展开一次，不重复两遍
-    #[test]
-    fn generic_group_names_not_duplicated() {
-        let out = presentation(
-            "scripts.arrange",
-            &json!({"groupNames": ["组A", "组B"]}),
-            "整理脚本组",
-            "",
-            None,
-        );
-        let ch = changes_of(&out);
-        assert_eq!(
-            ch.iter()
-                .filter(|(l, _)| l.starts_with("组名"))
-                .collect::<Vec<_>>()
-                .len(),
-            2
-        );
-        assert!(ch.iter().any(|(l, _)| l == "组名[0]"));
-        assert!(ch.iter().any(|(l, v)| l == "组名[1]" && v == "组B"));
     }
 
     // 空 label/描述时 title 必须非空回退
@@ -1049,7 +1009,7 @@ mod tests {
         let old = json!({"auth": "plain-string"});
         let new = json!({"auth": {"password": "s3cret", "enabled": true}});
         let out = presentation(
-            "bgi.user.write",
+            "workspace.write",
             &json!({"path": "t.json", "content": new.to_string()}),
             "写入",
             "",
@@ -1079,14 +1039,14 @@ mod tests {
         let new = json!({"partyName": "二队"});
         let args = json!({"path": "bom.json", "content": new.to_string()});
         let snapshot = args.clone();
-        let out = presentation("bgi.user.write", &args, "写入", "", Some(&old));
+        let out = presentation("workspace.write", &args, "写入", "", Some(&old));
         assert_eq!(args, snapshot);
         let ch = changes_of(&out);
         assert!(ch.iter().any(|(l, v)| l == "队伍" && v == "一队 → 二队"));
 
         // 无基线 + BOM：同样叶项化并带「将写入：」前缀、无箭头
         let out2 = presentation(
-            "bgi.user.write",
+            "workspace.write",
             &json!({"path": "bom.json", "content": format!("\u{feff}{}", new.to_string())}),
             "写入",
             "",

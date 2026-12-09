@@ -18,6 +18,7 @@ const allowedRoot = new Set([
   ".gitattributes",
   ".npmrc",
   ".prettierrc",
+  ".prettierignore",
   ".zcodeignore",
   "AGENTS.md",
   "CLAUDE.md",
@@ -29,7 +30,6 @@ const allowedRoot = new Set([
   "Cargo.lock",
   "build.rs",
   "package.json",
-  "package-lock.json",
   "release-channel.json",
   "tsconfig.json",
   "vite.config.ts",
@@ -58,25 +58,33 @@ for (const name of readdirSync(root)) {
   if (!allowedRoot.has(name))
     errors.push(`Unexpected repository root item: ${name}`);
 }
-const listed = execFileSync(
-  "git",
-  ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-  {
-    cwd: root,
-    encoding: "utf8",
-    windowsHide: true,
-  },
+// 独立检出（桥仓与 UI 子模块）的文件清单：存在 .git 时并入主仓的扫描清单。
+const listCheckout = (path) => {
+  const directory = resolve(root, path);
+  if (!existsSync(resolve(directory, ".git"))) return [];
+  return execFileSync(
+    "git",
+    ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+    {
+      cwd: directory,
+      encoding: "utf8",
+      windowsHide: true,
+    },
+  )
+    .split("\0")
+    .filter(Boolean)
+    .map((file) => (path === "." ? file : `${path}/${file}`));
+};
+const listed = listCheckout(".");
+const bridgeLock = JSON.parse(
+  readFileSync(resolve(root, "scripts/bridges.lock.json"), "utf8"),
 );
-const bridgeLock = JSON.parse(readFileSync(resolve(root, 'scripts/bridges.lock.json'), 'utf8'));
-const bridgeFiles = bridgeLock.bridges.flatMap(bridge => {
-  if (!existsSync(resolve(root, bridge.path, '.git'))) return [];
-  return execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
-    cwd: resolve(root, bridge.path), encoding: 'utf8', windowsHide: true,
-  }).split('\0').filter(Boolean).map(file => `${bridge.path}/${file}`);
-});
-const files = [...new Set([...listed.split("\0").filter(Boolean), ...bridgeFiles])].filter((file) =>
-  existsSync(resolve(root, file)) && file !== "packages/ui",
+const bridgeFiles = bridgeLock.bridges.flatMap((bridge) =>
+  listCheckout(bridge.path),
 );
+const files = [
+  ...new Set([...listed, ...bridgeFiles, ...listCheckout("packages/ui")]),
+].filter((file) => existsSync(resolve(root, file)) && file !== "packages/ui");
 const sensitive =
   /(?:^|\/)(?:user|node_modules|dist|target|test|\.pudding)\/|\.(?:db(?:-shm|-wal)?|log|pem|key|pfx|p12)$/i;
 const credentials = [

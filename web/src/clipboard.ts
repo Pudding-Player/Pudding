@@ -10,7 +10,8 @@ export async function copyText(value: string) {
   field.value = value;
   field.readOnly = true;
   field.tabIndex = -1;
-  field.style.cssText = "position:fixed;inset:0 auto auto 0;opacity:0;pointer-events:none;font-size:16px";
+  field.style.cssText =
+    "position:fixed;inset:0 auto auto 0;opacity:0;pointer-events:none;font-size:16px";
   const container = focus?.closest('[role="dialog"]') ?? document.body;
   container.append(field);
   try {

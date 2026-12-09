@@ -5,7 +5,7 @@ Pudding 是游戏脚本工具的通用本地桌面助手，目前适配 BetterGI
 ## 架构边界
 
 - 通用运行时负责模型协议、会话、技能与工具加载、权限、持久化、取消、恢复和快捷任务。
-- BGI 术语、资源格式、目标路由、参数与前置条件放在 `bridges/bgi/plugins/bgi/`、`src/bridge/` 和 `bridges/bgi/bgi-bridge/`，不写入通用内核。
+- BGI 术语、资源格式、目标路由、参数与前置条件放在 BGI 桥仓的 `plugins/bgi/provider/`、`plugins/bgi/bridge/` 和 `bgi-bridge/`，由桥仓作为独立插件自行构建与发行，不写入通用内核。主仓 `src/` 只维护通用主程序：按 schemaVersion 2 清单启动外置 stdio 提供者（BGI 为插件目录根的 `pudding-bgi-provider.exe`），并为子进程提供通用的 `PUDDING_PLUGIN_DATA_DIR`；组配置、配队等具体字段只由桥提供者解释。
 - 执行时以实际接口契约与现场状态为准；技能、源码索引与静态测试不能证明游戏任务已经完成。
 
 ## 文件与构建
@@ -15,7 +15,7 @@ Pudding 是游戏脚本工具的通用本地桌面助手，目前适配 BetterGI
 - 构建、开发运行、组包暂存、报告和验证数据按 `AGENTS.md` 归入 `target/`；`dist/` 仅放最终软件交付物；宣传片沿用 `video/output/`。工具临时目录必须重定向到项目缓存。
 - 构建覆盖程序文件，保留 `user/` 与含 token 的现有配置；打包按 `scripts/pack-payload.ps1` 的清单执行，不能直接压缩工作安装目录。
 - `pnpm-lock.yaml` 与 `Cargo.lock` 随仓库提交，保证开源构建可复现；改动依赖后同步更新锁文件。
-- 生成报告不进 Git；桥内嵌的 `managed/generated/host-documentation.json`、插件功能索引与 `dev/fixtures/` 是构建或测试输入，更新时核对生成来源。
+- 生成报告不进 Git；桥仓 `bgi-bridge/managed/generated/host-documentation.json`、插件功能索引与 `dev/fixtures/` 是构建或测试输入，更新时核对生成来源。
 - 工程脚本通过 `scripts/remove-build-output.ps1` 清理白名单输出，本维护工作站自动转交 `E:\tools\Remove-Directory.ps1`；仅删除已核实属于目标范围的资源，检查退出码与路径是否还存在。
 
 ## 修改与验证

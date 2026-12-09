@@ -103,9 +103,7 @@ export async function checkFrame({ browser, root, scratch, components, PNG }) {
         if (e.data?.type === "frame:patch") window.__framePatches.push(e.data);
       });
     });
-    await page.goto(
-      url + "/preview.html?library=pudding&id=pudding:switch",
-    );
+    await page.goto(url + "/preview.html?library=pudding&id=pudding:switch");
     const show = async (
       id,
       mode = "light",

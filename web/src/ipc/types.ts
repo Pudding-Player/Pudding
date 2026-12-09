@@ -52,6 +52,19 @@ export interface PluginInfo {
   /** 随产品提供的宿主插件，不能移除。 */
   host?: boolean;
   bundled?: boolean;
+  /** 已启用插件向界面公开的操作键；没有声明的插件不带这项。 */
+  controls?: string[];
+  /** 提供软件连接；没有这项的插件不参与连接入口。 */
+  softwareSupport?: boolean;
+  /** 由宿主校验后提供的 PNG 图标（data URI）。 */
+  icon?: string;
+}
+/** 插件按标准提供方字段报告的连接状态，由它自己的 status 操作给出。 */
+export interface PluginConnectionStatus {
+  connected: boolean;
+  reason?: string;
+  version?: string;
+  endpoint?: string;
 }
 export interface SoftwarePreferences {
   autoConnect: boolean;
@@ -494,7 +507,7 @@ export interface Bootstrap {
     launchSilently?: boolean;
     autoStart?: boolean;
     error?: string;
-    /** 进程里驻留的桥落后于安装目录：重启 BetterGI 后重连生效。 */
+    /** 进程里驻留的桥落后于安装目录：重启软件后重连生效。 */
     stale?: boolean;
   };
 }
@@ -555,9 +568,12 @@ export interface BridgeCatalog {
   catalogVersion?: string;
 }
 
+/** 恢复预览。除 `restoreArguments` 外的字段只用于展示，界面不据此拼恢复请求。 */
 export interface RecoveryPreview {
   mode: "fields" | "full";
   online: boolean;
+  /** 可恢复时由插件给出的恢复参数，恢复时原样交回插件；没有它就不能确认恢复。 */
+  restoreArguments?: Record<string, unknown>;
   changeId: string;
   recordVersion: string;
   currentVersion: string;
@@ -578,9 +594,12 @@ export interface RecoveryPreview {
     related?: boolean;
   }>;
 }
+/** 恢复记录。标签页与去重以 `kind` 为准，界面不从路径或摘要推断记录形态。 */
 export interface RecoveryRecord {
   fields?: Array<{ path: string; label: string }>;
-  kind?: "change" | "snapshot" | "unavailable";
+  kind: "change" | "snapshot" | "unavailable";
+  /** 插件定义的不透明标识，只交给 `recoveryStatus` 并与返回的运行项做等值比较。 */
+  statusKey?: string;
   hostExecutable?: string;
   snapshotDigest?: string;
   parentChangeId?: string | null;

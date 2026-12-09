@@ -276,7 +276,6 @@ fn supervisor(fixture: &ModelFixture) -> Arc<Supervisor> {
         &mut tools,
         Arc::new(workspace::Workspace::from_config(
             &root.join("user/config.json"),
-            None,
         )),
     )
     .unwrap();
@@ -537,7 +536,6 @@ async fn stored_shortcuts_have_read_only_lookup_without_database_or_model_access
         .create("查一下已有入口", "lookup-entry", "lookup-entry", 600, None)
         .unwrap();
     let config = supervisor.config.read().unwrap().clone();
-    let bridge = host::bridge::Bridge::new(config.bridge.clone()).unwrap();
     let mut exposed = HashSet::from(["shortcut.list".into(), "shortcut.get".into()]);
     let list = supervisor
         .tool(
@@ -547,7 +545,6 @@ async fn stored_shortcuts_have_read_only_lookup_without_database_or_model_access
                 name: "shortcut.list".into(),
                 arguments: json!({"query":"已有"}),
             },
-            &bridge,
             &config.runtime,
             &CancellationToken::new(),
             &mut exposed,
@@ -564,7 +561,6 @@ async fn stored_shortcuts_have_read_only_lookup_without_database_or_model_access
                 name: "shortcut.get".into(),
                 arguments: json!({"id":saved["taskId"]}),
             },
-            &bridge,
             &config.runtime,
             &CancellationToken::new(),
             &mut exposed,
@@ -608,11 +604,9 @@ async fn shortcut_shell_failure_does_not_execute_the_next_command() {
         .submit_workflow(id, None, "shell-failure-chain", Some(60))
         .unwrap();
     let config = supervisor.config.read().unwrap().clone();
-    let bridge = host::bridge::Bridge::new(config.bridge.clone()).unwrap();
     let cancel = CancellationToken::new();
     let state = operation::executor::TaskExecutor::new(
         &supervisor,
-        &bridge,
         &config.runtime,
         &cancel,
         &revision,
@@ -840,15 +834,10 @@ async fn standalone_shortcut_skill_saves_once_without_scope_model_or_execution()
 #[test]
 fn shortcut_schema_lists_registered_tools_without_creating_method_aliases() {
     let supervisor = super::record_result_tests::interrupt_supervisor("binding-tools");
-    let mut tools = crate::extension::ToolRegistry::default();
-    crate::bridge::register_tools(
-        &mut tools,
-        Arc::new(crate::bridge::BgiClient::new(
-            supervisor.config.read().unwrap().bridge.clone(),
-        )),
-    )
-    .unwrap();
-    supervisor.extensions.write().unwrap().tools = Arc::new(tools);
+    install_status_slice(
+        &supervisor,
+        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    );
     let definitions = supervisor.tool_definitions();
     for name in ["shortcut.save", "task.save"] {
         let schema = &definitions
@@ -861,8 +850,7 @@ fn shortcut_schema_lists_registered_tools_without_creating_method_aliases() {
             .unwrap()
             .as_array()
             .unwrap();
-        assert!(names.contains(&json!("bgi.api.invoke")));
-        assert!(!names.contains(&json!("bgi.run_script_group")));
+        assert!(names.contains(&json!("fixture.change")));
         assert!(!names.contains(&json!("shortcut.save")));
         assert!(
             names
@@ -993,98 +981,6 @@ async fn invalid_shortcut_tool_can_be_corrected_without_starting_the_target() {
             .count(),
         1
     );
-}
-
-#[test]
-fn bgi_mcp_state_then_shortcut_repair_saves_without_review_or_game_calls() {
-    let native = ModelFixture::new(|body| {
-        assert!(body.is_null(), "保存入口不能向 BetterGI 提交执行请求");
-        (
-            200,
-            json!({"instanceId":"fixture","bridgeReady":false,"runtime":{"hostLoaded":true,"captureReady":false,"gameProcessRunning":false}}),
-        )
-    });
-    let mut turn = 0;
-    let model = ModelFixture::with_empty_memory_review(move |_request| {
-        turn += 1;
-        if turn == 1 {
-            return (200, tool_calls(vec![("bgi.state.get", json!({}))]));
-        }
-        let action = if turn == 2 {
-            json!({"tool":"bgi.run_script_group","arguments":{"groupName":"千星","waitForCompletion":false}})
-        } else {
-            json!({"tool":"bgi.api.invoke","arguments":{"methodId":"bgi.run_script_group","arguments":{"groupName":"千星","waitForCompletion":false}}})
-        };
-        (
-            200,
-            tool_calls(vec![(
-                "shortcut.save",
-                json!({"name":"千星","binding":{"applicationName":"BetterGI","targetName":"千星","action":action}}),
-            )]),
-        )
-    });
-    let supervisor = supervisor(&model);
-    let mut config = supervisor.config.read().unwrap().bridge.clone();
-    config.enabled = true;
-    config.base_url = native.url.trim_end_matches("/v1").into();
-    let transport = Arc::new(host::bridge::Bridge::for_transport_tests(config.clone()).unwrap());
-    let mut original = ToolRegistry::default();
-    crate::bridge::register_tools(
-        &mut original,
-        Arc::new(crate::bridge::BgiClient::new(config)),
-    )
-    .unwrap();
-    let server = crate::extension::mcp_server::RegistryServer::new(original, "bgi", "")
-        .with_internal(crate::bridge::mcp::transport_tools(transport).unwrap());
-    let endpoint = serde_json::from_value(
-        json!({"id":"bridge","transport":"inProcess","server":"bgi","timeoutMs":2000}),
-    )
-    .unwrap();
-    let client = crate::extension::mcp::McpClient::in_process(&endpoint, server).unwrap();
-    let mut tools = ToolRegistry::default();
-    tools.register_mcp("bgi", "bridge", client.clone());
-    for tool in client
-        .list_tools("bgi", "bridge", "1", &std::collections::HashMap::new())
-        .unwrap()
-    {
-        tools.register_shared(tool).unwrap();
-    }
-    supervisor.extensions.write().unwrap().tools = Arc::new(tools);
-    let mut run = supervisor
-        .journal
-        .create(
-            "$create-shortcut",
-            "mcp-state-save",
-            "mcp-state-save",
-            600,
-            None,
-        )
-        .unwrap();
-    crate::runtime::executor()
-        .block_on(supervisor.session(&mut run, &CancellationToken::new()))
-        .unwrap();
-    assert_eq!(run.state, RunState::Succeeded);
-    assert_eq!(model.task_requests().len(), 3);
-    assert_eq!(
-        native.requests.lock().unwrap().len(),
-        1,
-        "只能读取状态，不能启动或准备游戏"
-    );
-    let events = supervisor.journal.events(&run.conversation_id, 0).unwrap();
-    assert!(!events.iter().any(|event| event.kind == "scope.reviewed"));
-    let saved = events
-        .iter()
-        .find(|event| event.kind == "shortcut.saved")
-        .unwrap();
-    let entry = supervisor
-        .tasks
-        .published_revision(saved.data["taskId"].as_str().unwrap())
-        .unwrap()
-        .unwrap();
-    let action = entry.shortcut.unwrap().action.unwrap();
-    assert_eq!(action.tool, "bgi.api.invoke");
-    assert_eq!(action.arguments["methodId"], "bgi.run_script_group");
-    assert_eq!(action.arguments["arguments"]["groupName"], "千星");
 }
 
 #[test]
@@ -1368,121 +1264,6 @@ async fn changed_human_goal_blocks_an_already_generated_write() {
             .unwrap()
             .is_empty()
     );
-}
-
-#[tokio::test]
-async fn ack_recovery_reuses_exact_wire_only_in_the_original_idempotent_instance() {
-    for (idempotent, same_instance) in [(true, true), (false, true), (true, false)] {
-        let fixture = ModelFixture::new(move |body| {
-            (
-                200,
-                if body.is_null() {
-                    json!({"instanceId":if same_instance {"instance-1"} else {"instance-2"},"protocolVersion":"1","features":["jobs","idempotency"]})
-                } else {
-                    json!({"jobId":"original-job","replayed":true})
-                },
-            )
-        });
-        let supervisor = supervisor(&fixture);
-        let mut run = supervisor
-            .journal
-            .create("运行已有任务", "ack", "ack", 600, None)
-            .unwrap();
-        supervisor
-            .journal
-            .save(&mut run, RunState::Deciding)
-            .unwrap();
-        supervisor
-            .journal
-            .save(&mut run, RunState::Executing)
-            .unwrap();
-        let mut attempt = supervisor
-            .journal
-            .prepare(&run, "lost-call", json!({}), "instance-1")
-            .unwrap();
-        let wire = json!({"requestId":attempt.id,"instanceId":"instance-1","catalogVersion":"v1","methodId":"run","arguments":{"name":"task"}});
-        attempt.request = json!({"wire":wire,"bridgeFeatures":if idempotent {json!(["idempotency"])} else {json!([])}});
-        attempt.request_hash = hash(&wire);
-        attempt.outcome = "unknown".into();
-        supervisor.journal.attempt(&attempt).unwrap();
-        let bridge=host::bridge::Bridge::for_transport_tests(serde_json::from_value(json!({"enabled":true,"baseUrl":fixture.url.trim_end_matches("/v1"),"timeoutMs":2000})).unwrap()).unwrap();
-        let result = bridge
-            .recover_ack(&supervisor.journal, &mut attempt, &CancellationToken::new())
-            .await;
-        let sent = fixture.requests.lock().unwrap();
-        if idempotent && same_instance {
-            result.unwrap();
-            assert_eq!(sent.len(), 2);
-            assert_eq!(sent[1], wire);
-            assert_eq!(attempt.job_id.as_deref(), Some("original-job"));
-        } else {
-            assert!(result.is_err());
-            assert_eq!(sent.len(), 1);
-            assert_eq!(attempt.outcome, "unknown");
-        }
-    }
-}
-
-#[tokio::test]
-async fn interface_search_preserves_requested_source_and_parameters() {
-    let native = ModelFixture::new(|request| {
-        assert!(
-            request.is_null(),
-            "Catalog lookup is a GET without a request body"
-        );
-        (
-            200,
-            json!({"items":[{"methodId":"cmd.feed_window.auto_redeem_item"}],"total":1}),
-        )
-    });
-    let bridge = host::bridge::Bridge::for_transport_tests(
-        serde_json::from_value(json!({"enabled":true,"baseUrl":native.url})).unwrap(),
-    )
-    .unwrap();
-    let result = crate::bridge::retrieval::search_interface(
-        &json!({"query":"兑换码","offset":3,"limit":2,"group":"command"}),
-        &bridge,
-        &CancellationToken::new(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        result["items"][0]["methodId"],
-        "cmd.feed_window.auto_redeem_item"
-    );
-    assert_eq!(native.requests.lock().unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn live_feature_cards_distinguish_current_operations_from_script_reference() {
-    let number = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let seen = number.clone();
-    let fixture = ModelFixture::new(move |_| {
-        let n = seen.fetch_add(1, Ordering::SeqCst) % 3;
-        (
-            200,
-            json!({"instanceId":"instance-1","catalogVersion":"v1","callable":n!=2,"effect":if n==0 {"readOnly"} else {"configurationWrite"},"guide":{"verification":"readBack"},"inputSchema":{"type":"object"}}),
-        )
-    });
-    let bridge = host::bridge::Bridge::for_transport_tests(
-        serde_json::from_value(json!({"enabled":true,"baseUrl":fixture.url})).unwrap(),
-    )
-    .unwrap();
-    let card = json!({"item":{"kind":"workflow","methodIds":["bgi.read","bgi.write","cmd.old"]}});
-    let result = crate::bridge::features::inspect_live(card, 0, &bridge, &CancellationToken::new())
-        .await
-        .unwrap();
-    assert_eq!(result["capabilityState"], "unavailable");
-    assert_eq!(result["contracts"][0]["route"], "bgi.api.read");
-    assert_eq!(result["contracts"][1]["route"], "bgi.api.invoke");
-    assert_eq!(result["contracts"][2]["state"], "unavailable");
-    assert_eq!(result["contracts"][2]["priority"], "uiFallback");
-    assert!(result["snapshotConsistent"].as_bool().unwrap());
-    let js = json!({"item":{"kind":"scriptApi","methodIds":["bgi.js_api.read"]}});
-    let result = crate::bridge::features::inspect_live(js, 0, &bridge, &CancellationToken::new())
-        .await
-        .unwrap();
-    assert_eq!(result["capabilityState"], "referenceOnly");
 }
 
 #[test]
@@ -1895,7 +1676,7 @@ async fn disabling_memory_discards_an_inflight_result_but_keeps_its_usage() {
             .unwrap()
             .upgrade()
             .unwrap()
-            .update_memory_enabled(false)
+            .update_memory_enabled(false, || Ok(()))
             .unwrap();
         (200, answer("{\"goalRelevant\":true,\"experiences\":[]}"))
     });
@@ -2117,22 +1898,61 @@ fn initial_builtin_tools_are_lightweight_and_expand_with_provider_evidence() {
     use crate::extension::{FunctionTool, ToolExposure};
     let fixture = ModelFixture::new(|_| (200, answer("unused")));
     let supervisor = supervisor(&fixture);
+    supervisor
+        .config
+        .write()
+        .unwrap()
+        .plugins
+        .enabled
+        .push("fixture".into());
     let mut registry = ToolRegistry::default();
     workspace::register_tools(
         &mut registry,
         Arc::new(workspace::Workspace::from_config(
             &crate::test_root("tools").join("user/config.json"),
-            None,
         )),
     )
     .unwrap();
-    crate::bridge::register_tools(
-        &mut registry,
-        Arc::new(crate::bridge::BgiClient::new(
-            supervisor.config.read().unwrap().bridge.clone(),
-        )),
-    )
-    .unwrap();
+    {
+        let name = "fixture.status";
+        let mut execution = ToolExecution::read_only();
+        execution.always_load = true;
+        execution.deferred = false;
+        execution.exposure = ToolExposure::Always;
+        registry
+            .register(
+                FunctionTool::new(
+                    name,
+                    "read",
+                    json!({"type":"object"}),
+                    "plugin:fixture",
+                    |_| Ok(json!({"running":false})),
+                )
+                .with_execution(execution),
+            )
+            .unwrap();
+    }
+    {
+        let name = "fixture.change";
+        registry
+            .register(
+                FunctionTool::new(
+                    name,
+                    "write",
+                    json!({"type":"object"}),
+                    "plugin:fixture",
+                    |_| Ok(json!({"verified":true})),
+                )
+                .with_execution(ToolExecution {
+                    always_load: true,
+                    deferred: false,
+                    exposure: ToolExposure::AfterRead,
+                    effect: ToolEffect::LocalWrite,
+                    ..ToolExecution::default()
+                }),
+            )
+            .unwrap();
+    }
     {
         let name = "plugins.list";
         registry
@@ -2155,7 +1975,10 @@ fn initial_builtin_tools_are_lightweight_and_expand_with_provider_evidence() {
     }
     supervisor.extensions.write().unwrap().tools = Arc::new(registry);
     let definitions = supervisor.definitions(&HashSet::new());
-    assert_eq!(definitions.len(), 56);
+    assert!(
+        !definitions.iter().any(|tool| tool.name.starts_with("bgi.")),
+        "主仓不再内置宿主专用工具"
+    );
     let policy = tool_policy::TurnTools::new(
         &definitions,
         &[],
@@ -2198,12 +2021,12 @@ fn initial_builtin_tools_are_lightweight_and_expand_with_provider_evidence() {
     let mut call = message(Role::Assistant, "");
     call.tool_calls.push(ToolCall {
         id: "read".into(),
-        name: "bgi.user.read".into(),
+        name: "fixture.status".into(),
         arguments: json!({}),
     });
     let mut reply = message(
         Role::Tool,
-        json!({"ok":true,"value":{"path":"group","sha256":"version"}}).to_string(),
+        json!({"ok":true,"value":{"running":false}}).to_string(),
     );
     reply.tool_call_id = Some("read".into());
     let policy = tool_policy::TurnTools::new(
@@ -2214,9 +2037,8 @@ fn initial_builtin_tools_are_lightweight_and_expand_with_provider_evidence() {
         false,
     );
     let offered = policy.select(&definitions);
-    assert!(offered.iter().any(|tool| tool.name == "bgi.api.invoke"));
+    assert!(offered.iter().any(|tool| tool.name == "fixture.change"));
     assert!(!offered.iter().any(|tool| tool.name == "workspace.write"));
-    assert!(!offered.iter().any(|tool| tool.name == "bgi.job.get"));
 }
 
 #[tokio::test]
@@ -2774,17 +2596,8 @@ mod lightweight_entry;
 #[path = "progressive-skills.rs"]
 mod progressive_skills;
 
-#[path = "skill-efficiency.rs"]
-mod skill_efficiency;
-
 #[path = "search-batch.rs"]
 mod search_batch_tests;
 
-#[path = "search-batch-live.rs"]
-mod search_batch_live;
-
 #[path = "local-adapters-live.rs"]
 mod local_adapters_live;
-
-#[path = "bgi-clr-gap-live.rs"]
-mod bgi_clr_gap_live;

@@ -200,33 +200,6 @@ pub fn user_plugin_directory(config_dir: &Path, config: &AppConfig) -> Option<Pa
         .cloned()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BridgeConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    pub base_url: String,
-    #[serde(default)]
-    pub token: Option<String>,
-    #[serde(default)]
-    pub instance_id: Option<String>,
-    #[serde(default = "default_bridge_timeout")]
-    pub timeout_ms: u64,
-    /// 上次连接成功时宿主的安装目录，连接前用它自动启动 BetterGI。
-    #[serde(default)]
-    pub host_install_path: Option<PathBuf>,
-    /// Start BetterGI when opening the app or connecting. Opt-in, including older configs.
-    #[serde(default)]
-    pub auto_start: bool,
-    /// 是否隐藏自动启动的宿主窗口；默认显示窗口。
-    #[serde(default)]
-    pub launch_silently: bool,
-}
-
-const fn default_bridge_timeout() -> u64 {
-    30_000
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginsConfig {
@@ -277,7 +250,13 @@ pub struct AppConfig {
     pub active_model: String,
     pub models: Vec<ModelConfig>,
     pub agent: AgentConfig,
-    pub bridge: BridgeConfig,
+    /// 历史根配置里的连接段落：不再定义或读取任何字段，只为原样保留旧文件内容。
+    #[serde(
+        default,
+        rename = "bridge",
+        skip_serializing_if = "serde_json::Value::is_null"
+    )]
+    pub legacy_bridge: serde_json::Value,
     #[serde(default)]
     pub plugins: PluginsConfig,
     pub storage: StorageConfig,
@@ -348,7 +327,7 @@ impl AppConfig {
             let candidate: Self = serde_json::from_value(value.clone())?;
             candidate.validate()?;
             atomic_write(path, &value)?;
-            log::info!("配置已从 3 迁移到 4，领域技能改由 plugins/bgi 提供");
+            log::info!("配置已从 3 迁移到 4，领域技能改由插件提供");
         }
         // v5：旧模板把人为轮次/工具上限（32 与 128 的组合）当成默认值写进了
         // 每份配置，长任务会被它掐断。防失控交给时限、停止按钮与急停热键，
@@ -372,7 +351,7 @@ impl AppConfig {
             .ok_or_else(|| Error::Config("configuration path has no parent".into()))?
             .to_path_buf();
         let mut expanded = value.clone();
-        expand_env(&mut expanded)?;
+        expand_active_config(&mut expanded)?;
         let mut config: Self = serde_json::from_value(expanded)?;
         config.validate()?;
         let mut changed = false;
@@ -582,10 +561,6 @@ impl AppConfig {
         })
     }
 
-    pub fn host_plugin_enabled(&self) -> bool {
-        crate::extension::providers::host_plugin_enabled(&self.plugins.disabled)
-    }
-
     pub fn plugin_enabled(&self, id: &str) -> bool {
         crate::extension::providers::plugin_enabled(
             id,
@@ -618,19 +593,6 @@ impl AppConfig {
             entries.retain(|entry| entry.as_str() != Some(id));
             if enabled {
                 entries.push(serde_json::Value::String(id.to_owned()));
-            }
-            Ok(())
-        })
-    }
-
-    pub fn set_bridge(path: &Path, bridge: &BridgeConfig) -> Result<()> {
-        update_raw(path, |value| {
-            let raw_token = value["bridge"]["token"].clone();
-            let mut resolved_token = raw_token.clone();
-            expand_env(&mut resolved_token)?;
-            value["bridge"] = serde_json::to_value(bridge)?;
-            if resolved_token == value["bridge"]["token"] {
-                value["bridge"]["token"] = raw_token;
             }
             Ok(())
         })
@@ -819,11 +781,10 @@ impl AppConfig {
 }
 
 pub const USAGE: &str = "\
-Pudding — 面向 BetterGI 的本地桌面 Agent
+Pudding — 本地桌面 Agent
 
 用法:
   pudding [配置文件]
-  pudding --mcp-bgi --config <已有配置文件>  提供 BGI 标准 MCP stdio 服务
 
 配置解析顺序:
   1. 命令行第一个参数（相对路径相对于可执行文件所在目录）
@@ -1225,6 +1186,19 @@ fn absolute(base: &Path, path: &Path) -> PathBuf {
     } else {
         base.join(path)
     }
+}
+
+/// 展开整份配置中的 `${ENV:NAME}`。根上的 `bridge` 段落只是原样保留的旧内容，
+/// 不解释其中的字段，也不展开其中的变量。
+fn expand_active_config(value: &mut serde_json::Value) -> Result<()> {
+    if let Some(map) = value.as_object_mut() {
+        for (key, item) in map {
+            if key != "bridge" {
+                expand_env(item)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 展开 `${ENV:NAME}` 形式的字符串值；测试 CLI 复用同一语义解析模型配置。

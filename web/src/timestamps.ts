@@ -19,7 +19,8 @@ export function formatTimestamp(
   const time = `${twoDigits(date.getHours())}:${twoDigits(date.getMinutes())}`;
   const monthDay = `${twoDigits(month + 1)}-${twoDigits(day)}`;
   if (reference && year === reference.getFullYear()) {
-    if (month === reference.getMonth() && day === reference.getDate()) return time;
+    if (month === reference.getMonth() && day === reference.getDate())
+      return time;
     return `${monthDay} ${time}`;
   }
   return `${String(year).padStart(4, "0")}-${monthDay} ${time}`;

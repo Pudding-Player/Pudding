@@ -1,4 +1,10 @@
-import { Button, IconButton, SettingRow, Switch, useMessage } from "@pudding/ui";
+import {
+  Button,
+  IconButton,
+  SettingRow,
+  Switch,
+  useMessage,
+} from "@pudding/ui";
 import { CheckIcon, EditIcon } from "@pudding/ui/icons";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../ipc/api";
@@ -36,7 +42,9 @@ export function LanControlSettings() {
       }
     };
     void refresh();
-    const timer = enabled ? window.setInterval(() => void refresh(), 5000) : undefined;
+    const timer = enabled
+      ? window.setInterval(() => void refresh(), 5000)
+      : undefined;
     return () => {
       current = false;
       window.clearInterval(timer);
@@ -60,7 +68,8 @@ export function LanControlSettings() {
   };
 
   const change = (value: boolean) => update(() => api.setLanEnabled(value));
-  const saveAddress = (address: string) => update(() => api.setLanAddress(address));
+  const saveAddress = (address: string) =>
+    update(() => api.setLanAddress(address));
 
   const copy = async (address: string) => {
     try {
@@ -77,9 +86,19 @@ export function LanControlSettings() {
   return (
     <section className="settings-group lan-settings" data-enabled={enabled}>
       <SettingRow label={t.lan.title} hint={t.lan.description}>
-        <Switch label={t.lan.title} checked={enabled} disabled={!status || saving} onChange={change} />
+        <Switch
+          label={t.lan.title}
+          checked={enabled}
+          disabled={!status || saving}
+          onChange={change}
+        />
       </SettingRow>
-      <div className="lan-settings-details" data-open={enabled} aria-hidden={!enabled} inert={!enabled}>
+      <div
+        className="lan-settings-details"
+        data-open={enabled}
+        aria-hidden={!enabled}
+        inert={!enabled}
+      >
         <div>
           {details && (
             <SettingRow
@@ -87,7 +106,10 @@ export function LanControlSettings() {
               hint={
                 <span className="lan-settings-address">
                   {draft === null ? (
-                    <span className="lan-settings-address-value" title={details.error ?? undefined}>
+                    <span
+                      className="lan-settings-address-value"
+                      title={details.error ?? undefined}
+                    >
                       {details.address ?? details.error ?? t.lan.preparing}
                     </span>
                   ) : (
@@ -124,17 +146,29 @@ export function LanControlSettings() {
                       else void saveAddress(draft);
                     }}
                   >
-                    {draft === null ? <EditIcon className="button-icon" /> : <CheckIcon className="button-icon" />}
+                    {draft === null ? (
+                      <EditIcon className="button-icon" />
+                    ) : (
+                      <CheckIcon className="button-icon" />
+                    )}
                   </IconButton>
                 </span>
               }
             >
               {accessUrl ? (
-                <Button variant="secondary" disabled={saving} onClick={() => void copy(accessUrl)}>
+                <Button
+                  variant="secondary"
+                  disabled={saving}
+                  onClick={() => void copy(accessUrl)}
+                >
                   {t.lan.copy}
                 </Button>
               ) : (
-                <Button variant="secondary" disabled={saving} onClick={() => void change(true)}>
+                <Button
+                  variant="secondary"
+                  disabled={saving}
+                  onClick={() => void change(true)}
+                >
                   {t.common.retry}
                 </Button>
               )}

@@ -16,7 +16,7 @@
 | 软件连接、分析资料与 CNB 分发 | [软件支持](software-support.md) |
 | 理解 Agent 与 Harness 的设计取舍 | [Agent 开发教程](guides/agent-development.md) |
 | BGI 当前工具与技能的披露过程 | [渐进式披露](bgi/progressive-disclosure.md) |
-| BGI 桥接入与组件布局 | [桥说明](../bridges/bgi/bgi-bridge/README.md) |
+| BGI 插件、提供者与桥接入 | [桥仓说明](https://github.com/Pudding-Player/Pudding-BGI-Bridge/blob/main/bgi-bridge/README.md)、[插件目录](https://github.com/Pudding-Player/Pudding-BGI-Bridge/tree/main/plugins/bgi) |
 | 宿主调用、互斥与验证边界 | [宿主契约](bgi/host-contracts.md) |
 | 用户设置的备份与恢复 | [配置恢复](bgi/config-recovery.md) |
 | 提交代码、反馈问题和安全报告 | [贡献指南](../CONTRIBUTING.md)、[安全说明](../SECURITY.md) |

@@ -7,10 +7,19 @@ use crate::{
         task::{TaskNode, ToolNode, WorkflowRevision},
     },
 };
-use serde_json::{Value, json};
+use serde_json::Value;
+use std::collections::HashMap;
+
+/// 默认动作登记与插件声明共用的准入条件。
+fn default_action_valid(provider: &str, tool: &str, arguments: &Value) -> bool {
+    !provider.is_empty()
+        && !tool.is_empty()
+        && !tool.starts_with("scheduler.")
+        && arguments.is_object()
+}
 
 impl Scheduler {
-    /// 仅供可信应用代码登记，不接受插件清单或模型自行声明关闭能力。
+    /// 供可信应用代码登记单项动作；插件清单的声明走 `sync_default_actions`。
     pub fn register_default_action(
         &self,
         provider: &str,
@@ -18,11 +27,7 @@ impl Scheduler {
         tool: &str,
         arguments: Value,
     ) -> Result<()> {
-        if provider.is_empty()
-            || tool.is_empty()
-            || tool.starts_with("scheduler.")
-            || !arguments.is_object()
-        {
+        if !default_action_valid(provider, tool, &arguments) {
             return Err(Error::Config("默认动作登记无效".into()));
         }
         self.default_actions.lock().unwrap().insert(
@@ -33,6 +38,24 @@ impl Scheduler {
             },
         );
         Ok(())
+    }
+
+    /// 用当前已启用插件的声明整体替换默认动作映射，停用或换版本后不留下旧声明。
+    /// 不符合条件的单项跳过；工具是否已加载、是否属于该软件、契约与无人值守准入
+    /// 仍由 `default_workflow` 在执行前检查。
+    pub fn sync_default_actions<'a>(
+        &self,
+        declared: impl IntoIterator<Item = (&'a str, &'a HashMap<DefaultAction, ShortcutCall>)>,
+    ) {
+        let mut next = HashMap::new();
+        for (provider, actions) in declared {
+            for (action, call) in actions {
+                if default_action_valid(provider, &call.tool, &call.arguments) {
+                    next.insert((provider.to_owned(), *action), call.clone());
+                }
+            }
+        }
+        *self.default_actions.lock().unwrap() = next;
     }
 
     pub(super) fn default_workflow(
@@ -63,46 +86,25 @@ impl Scheduler {
             ));
         }
         let provider = providers.into_iter().next().unwrap();
-        let call = if provider == "bgi" {
-            match action {
-                DefaultAction::CloseGame => ShortcutCall {
-                    tool: "bgi.api.invoke".into(),
-                    arguments: json!({"methodId":"bgi.exit_game","arguments":{}}),
-                },
-                DefaultAction::CloseToolSoftware => ShortcutCall {
-                    tool: "bgi.host.close".into(),
-                    arguments: json!({}),
-                },
-            }
-        } else {
-            self.default_actions
-                .lock()
-                .unwrap()
-                .get(&(provider.clone(), action))
-                .cloned()
-                .ok_or_else(|| {
-                    Error::Config(format!("前一个任务所属软件尚未支持{}", action.title()))
-                })?
-        };
+        let call = self
+            .default_actions
+            .lock()
+            .unwrap()
+            .get(&(provider.clone(), action))
+            .cloned()
+            .ok_or_else(|| {
+                Error::Config(format!("前一个任务所属软件尚未支持{}", action.title()))
+            })?;
         let tool = definitions
             .iter()
             .find(|tool| tool.name == call.tool)
             .ok_or_else(|| Error::Conflict(format!("{}接口尚未启用", action.title())))?;
         if crate::extension::providers::provider_of_tool(&tool.name, &tool.source).as_deref()
             != Some(&provider)
-            || (provider == "bgi" && !crate::extension::providers::is_bgi_source(&tool.source))
         {
             return Err(Error::Config("关闭接口不属于前一个任务的软件".into()));
         }
-        if provider != "bgi"
-            && (tool.execution.model_usage != crate::extension::ModelUsage::None
-                || tool.execution.unattended != crate::extension::UnattendedPolicy::Allowed
-                || tool.execution.effect_is_dynamic
-                || tool.execution.effect == ToolEffect::Unknown
-                || tool.execution.risk == crate::extension::RiskLevel::Irreversible)
-        {
-            return Err(Error::Config("此关闭接口不允许定时执行".into()));
-        }
+        super::service::admits_unattended(&call.tool, tool)?;
         if !crate::extension::validate(&call.arguments, &tool.input_schema, "$").is_empty() {
             return Err(Error::Config("关闭接口的参数契约已变化".into()));
         }
