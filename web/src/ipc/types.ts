@@ -183,6 +183,13 @@ export interface ToolActivity {
   state: "running" | "completed" | "failed";
 }
 
+export interface ExecutionReview {
+  attemptId: string;
+  runId: string;
+  tool: string;
+  endedAt: string | null;
+}
+
 export interface TaskInfo {
   revision?: number;
   id: string;

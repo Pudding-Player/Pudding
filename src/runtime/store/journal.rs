@@ -13,6 +13,15 @@ use std::{
 #[path = "summary.rs"]
 mod summary;
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionReview {
+    pub attempt_id: String,
+    pub run_id: String,
+    pub tool: String,
+    pub ended_at: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationSummary {
@@ -1431,11 +1440,190 @@ impl Journal {
         Ok(attempt)
     }
     pub fn attempt(&self, a: &Attempt) -> Result<()> {
-        self.connection.lock().unwrap().execute(
-            "UPDATE runtime_attempts SET payload=?1 WHERE id=?2",
-            params![serde_json::to_string(a)?, a.id],
-        )?;
+        Self::write_attempt(&self.connection.lock().unwrap(), a)
+    }
+
+    fn write_attempt(db: &Connection, a: &Attempt) -> Result<()> {
+        if db.execute(
+            "UPDATE runtime_attempts SET payload=?1 WHERE id=?2 AND run_id=?3",
+            params![serde_json::to_string(a)?, a.id, a.run_id],
+        )? != 1
+        {
+            return Err(Error::Conflict("执行记录已变更。".into()));
+        }
         Ok(())
+    }
+
+    /// 提交前确认尝试仍持有原占用。
+    pub fn begin_attempt(&self, attempt: &Attempt) -> Result<()> {
+        let mut db = self.connection.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let state: Option<String> = tx
+            .query_row(
+                "SELECT r.state FROM runtime_leases l
+             JOIN runtime_attempts a ON a.id=l.attempt_id
+             JOIN runtime_runs r ON r.id=a.run_id
+             WHERE l.instance_id=?1 AND a.id=?2 AND r.id=?3
+             AND json_extract(a.payload,'$.outcome')='prepared'",
+                params![attempt.instance_id, attempt.id, attempt.run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(state) = state else {
+            return Err(Error::NotSubmitted("执行占用已经改变。".into()));
+        };
+        if serde_json::from_str::<RunState>(&state)?.terminal() {
+            let mut not_submitted = attempt.clone();
+            not_submitted.outcome = "notSubmitted".into();
+            Self::write_attempt(&tx, &not_submitted)?;
+            Self::release_attempt(&tx, &not_submitted)?;
+            tx.commit()?;
+            return Err(Error::NotSubmitted("来源运行已结束。".into()));
+        }
+        Self::write_attempt(&tx, attempt)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn release_attempt(db: &Connection, a: &Attempt) -> Result<bool> {
+        Ok(db.execute(
+            "DELETE FROM runtime_leases WHERE instance_id=?1 AND attempt_id=?2",
+            params![a.instance_id, a.id],
+        )? == 1)
+    }
+
+    /// 执行结果与资源释放共同落库。
+    pub fn settle_attempt(&self, a: &Attempt) -> Result<()> {
+        if !a.has_settled_result() {
+            return Err(Error::Conflict("这次执行的终止状态仍待核对。".into()));
+        }
+        let mut db = self.connection.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::write_attempt(&tx, a)?;
+        Self::release_attempt(&tx, a)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn lease_owners(
+        db: &Connection,
+        conversation: Option<&str>,
+    ) -> Result<Vec<(RunState, Attempt, Option<String>)>> {
+        let mut query = db.prepare(
+            "SELECT r.state,a.payload,json_extract(r.payload,'$.updatedAt') FROM runtime_leases l
+             JOIN runtime_attempts a ON a.id=l.attempt_id
+             JOIN runtime_runs r ON r.id=a.run_id
+             WHERE (?1 IS NULL OR r.conversation_id=?1)
+             ORDER BY a.rowid",
+        )?;
+        let rows = query.query_map([conversation], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get(2)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (state, attempt, ended_at) = row?;
+            Ok((
+                serde_json::from_str(&state)?,
+                serde_json::from_str(&attempt)?,
+                ended_at,
+            ))
+        })
+        .collect()
+    }
+
+    /// 接续旧数据库时回收已有终态的占用。
+    pub fn reclaim_settled_leases(&self) -> Result<()> {
+        let mut db = self.connection.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (state, mut attempt, _) in Self::lease_owners(&tx, None)? {
+            if state.terminal() && attempt.outcome == "prepared" {
+                attempt.outcome = "notSubmitted".into();
+                Self::write_attempt(&tx, &attempt)?;
+            }
+            if attempt.has_settled_result() {
+                Self::release_attempt(&tx, &attempt)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn execution_reviews(&self, conversation: &str) -> Result<Vec<ExecutionReview>> {
+        Ok(
+            Self::lease_owners(&self.connection.lock().unwrap(), Some(conversation))?
+                .into_iter()
+                .filter(|(state, attempt, _)| state.terminal() && attempt.needs_execution_review())
+                .map(|(_, attempt, ended_at)| ExecutionReview {
+                    attempt_id: attempt.id,
+                    run_id: attempt.run_id,
+                    tool: attempt.request["methodId"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    ended_at,
+                })
+                .collect(),
+        )
+    }
+
+    /// 用户核对过外部操作已结束，记录确认并释放该次尝试持有的占用。
+    pub fn confirm_external_end(&self, run_id: &str, attempt_id: &str) -> Result<bool> {
+        let mut db = self.connection.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row = tx
+            .query_row(
+                "SELECT r.payload,a.payload,
+                EXISTS(SELECT 1 FROM runtime_leases WHERE attempt_id=a.id)
+             FROM runtime_attempts a JOIN runtime_runs r ON r.id=a.run_id
+             WHERE a.id=?1 AND r.id=?2",
+                params![attempt_id, run_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, bool>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((run, attempt, leased)) = row else {
+            return Err(Error::Config("找不到对应的执行记录。".into()));
+        };
+        if !leased {
+            return Ok(false);
+        }
+        let run: Run = serde_json::from_str(&run)?;
+        let mut attempt: Attempt = serde_json::from_str(&attempt)?;
+        if !run.state.terminal() || !attempt.needs_execution_review() {
+            return Err(Error::Conflict("当前执行尚未进入可核对状态。".into()));
+        }
+        attempt.outcome = "unknown".into();
+        attempt.evidence = json!({
+            "termination":"confirmed",
+            "previousEvidence":attempt.evidence,
+            "reconciliation":{"source":"userConfirmation","confirmedAt":now()},
+        });
+        Self::write_attempt(&tx, &attempt)?;
+        if !Self::release_attempt(&tx, &attempt)? {
+            return Err(Error::Conflict(
+                "该次执行的占用已改变，请刷新后核对。".into(),
+            ));
+        }
+        Self::insert_event(
+            &tx,
+            &run,
+            "attempt.reconciled",
+            &json!({
+                "attemptId":attempt.id,"callId":attempt.call_id,"outcome":attempt.outcome,
+                "source":"userConfirmation",
+            }),
+        )?;
+        tx.commit()?;
+        self.touch();
+        Ok(true)
     }
     pub fn attempt_by_call(&self, run: &str, call_id: &str) -> Result<Option<Attempt>> {
         let payload: Option<String> = self
@@ -1498,13 +1686,6 @@ impl Journal {
         }
     }
 
-    pub fn release(&self, a: &Attempt) -> Result<()> {
-        self.connection
-            .lock()
-            .unwrap()
-            .execute("DELETE FROM runtime_leases WHERE attempt_id=?1", [&a.id])?;
-        Ok(())
-    }
     pub fn approval(&self, a: &Approval) -> Result<()> {
         self.connection.lock().unwrap().execute(
             "INSERT INTO runtime_approvals VALUES(?1,?2,?3)",

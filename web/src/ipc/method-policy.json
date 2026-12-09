@@ -15,6 +15,7 @@
   "task.get": { "lan": true },
   "task.list": { "lan": true },
   "run.submit": { "serialConfig": true },
+  "run.confirmExternalEnd": { "lan": true },
   "run.input": { "lan": true, "serialConfig": true },
   "run.question.answer": { "lan": true, "serialConfig": true },
   "permission.get": { "lan": true },

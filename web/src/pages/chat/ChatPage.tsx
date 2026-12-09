@@ -37,8 +37,10 @@ import {
   useErrorMessage,
   useMessage,
 } from "@pudding/ui/overlay/Message";
+import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
 import type {
   Bootstrap,
+  ExecutionReview,
   QuestionAnswers,
   QuestionRequestInfo,
   RunApproval,
@@ -51,6 +53,7 @@ import { ComposerDeck } from "@pudding/ui/chat/ComposerDeck";
 import { ComposerField } from "@pudding/ui/chat/ComposerField";
 import { PendingRequestLayer } from "../../components/chat/QuestionCard";
 import { useT } from "../../i18n";
+import { useTimestampFormatter } from "../../timestamps";
 import type { Plan } from "../../session";
 import { DEFAULT_CONTEXT_WINDOW } from "../../models/presets";
 import { useConversationScroll } from "../../components/chat/useConversationScroll";
@@ -625,6 +628,13 @@ export function ChatPage({
                   toolActivities={toolActivities}
                 />
                 {plan && <RunPlanCard plan={plan} />}
+                <ExecutionReviews
+                  reviews={data.executionReviews}
+                  labels={toolLabels}
+                  onResolved={() => {
+                    if (conversationId) session(conversationId).refresh();
+                  }}
+                />
               </div>
             </div>
           )}
@@ -848,5 +858,68 @@ export function ChatPage({
         </ComposerDeck>
       </div>
     </section>
+  );
+}
+
+function ExecutionReviews({
+  reviews,
+  labels,
+  onResolved,
+}: {
+  reviews: ExecutionReview[];
+  labels: Record<string, string>;
+  onResolved(): void;
+}) {
+  const t = useT();
+  const message = useMessage();
+  const [selected, setSelected] = useState<ExecutionReview>();
+  const [busy, setBusy] = useState(false);
+  const formatTime = useTimestampFormatter();
+  const label = (review: ExecutionReview) => {
+    const tool = labels[review.tool] ?? t.chat.externalExecution;
+    const time = formatTime(review.endedAt ?? undefined);
+    return time ? t.chat.executionAt(tool, time) : tool;
+  };
+  const confirm = async () => {
+    if (!selected || busy) return;
+    setBusy(true);
+    try {
+      await api.confirmExternalEnd(selected.runId, selected.attemptId);
+      setSelected(undefined);
+      onResolved();
+    } catch (error) {
+      message.error(readError(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      {reviews.length > 0 && (
+        <div className="detail-actions">
+          {reviews.map((review) => (
+            <Button
+              key={review.attemptId}
+              variant="secondary"
+              onClick={() => setSelected(review)}
+            >
+              {t.chat.reviewExecution(label(review))}
+            </Button>
+          ))}
+        </div>
+      )}
+      <ConfirmDialog
+        open={Boolean(selected)}
+        title={t.chat.confirmExternalEnd}
+        confirmLabel={t.chat.releaseExecution}
+        busy={busy}
+        busyLabel={t.chat.releasingExecution}
+        onClose={() => setSelected(undefined)}
+        onConfirm={() => void confirm()}
+      >
+        {selected && <p>{t.chat.externalEndNote(label(selected))}</p>}
+      </ConfirmDialog>
+    </>
   );
 }

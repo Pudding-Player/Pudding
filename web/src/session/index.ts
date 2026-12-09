@@ -3,6 +3,7 @@ import { api } from "../ipc/api";
 import { latestContextUsage, type ContextUsage } from "./context-usage";
 import type {
   ContextActivity,
+  ExecutionReview,
   ShortcutProposal,
   MessageInfo,
   QuestionRequestInfo,
@@ -100,6 +101,7 @@ export interface Snapshot {
   stream: string;
   contextActivities: ContextActivity[];
   toolActivities: ReadonlyMap<string, ToolActivity>;
+  executionReviews: ExecutionReview[];
   question: string;
   /** 当前 open 的结构化问答请求；旧 question 字符串继续保留给旧消费者。 */
   questionRequests: QuestionRequestInfo[];
@@ -116,6 +118,7 @@ const empty: Snapshot = {
   stream: "",
   contextActivities: [],
   toolActivities: new Map(),
+  executionReviews: [],
   question: "",
   questionRequests: [],
   approval: undefined,
@@ -412,6 +415,7 @@ class Session {
             this.publish({
               task,
               messages: history.messages,
+              executionReviews: history.executionReviews ?? [],
               stream: this.streamFor(task?.id),
               questionRequests: [...this.questionRequests.values()],
               contextActivities: [...this.contextActivities.values()].map(
@@ -522,7 +526,13 @@ class Session {
               event.kind === "tool.completed"
             )
               this.acceptToolActivity(event);
-            if (["input.received", "tool.completed"].includes(event.kind))
+            if (
+              [
+                "input.received",
+                "tool.completed",
+                "attempt.reconciled",
+              ].includes(event.kind)
+            )
               refresh = true;
             if (
               event.kind === "approval.requested" &&
@@ -597,7 +607,12 @@ class Session {
           }
           if (batch.events.length || history || this.snapshot.error)
             this.publish({
-              ...(history ? { messages: history.messages } : {}),
+              ...(history
+                ? {
+                    messages: history.messages,
+                    executionReviews: history.executionReviews ?? [],
+                  }
+                : {}),
               task,
               stream: this.streamFor(task?.id),
               contextActivities: [...this.contextActivities.values()].map(

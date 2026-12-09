@@ -5,6 +5,7 @@ import type {
   BridgeCatalog,
   BridgeMethodDetail,
   ConversationInfo,
+  ExecutionReview,
   MessageInfo,
   RecoveryRecord,
   RecoveryPreview,
@@ -259,6 +260,11 @@ export const api = {
       ...(interruptActive ? { interruptActive: true } : {}),
     }),
   task: (id: string) => invoke<TaskInfo>("task.get", { id }),
+  confirmExternalEnd: (runId: string, attemptId: string) =>
+    invoke<{ released: boolean }>("run.confirmExternalEnd", {
+      runId,
+      attemptId,
+    }),
   tasks: () => invoke<TaskInfo[]>("task.list"),
   supplement: (id: string, content: string, clientKey: string = createId()) =>
     invoke("run.input", { id, content, clientKey }),
@@ -296,6 +302,7 @@ export const api = {
       contextActivities?: import("./types").ContextActivity[];
       contextActivityBoundary?: number;
       questionRequests?: import("./types").QuestionRequestInfo[];
+      executionReviews?: ExecutionReview[];
     }>("conversation.get", { id }),
   useModel: (id: string) =>
     invoke<{ activeModel: string }>("model.use", { id }),

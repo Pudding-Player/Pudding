@@ -468,6 +468,13 @@ impl AppController {
                     .supervisor
                     .resume(required(&params, "id")?, params["durationSec"].as_i64())?,
             )),
+            "run.confirmExternalEnd" => {
+                let released = self.supervisor.journal.confirm_external_end(
+                    required(&params, "runId")?,
+                    required(&params, "attemptId")?,
+                )?;
+                Ok(json!({"released":released}))
+            }
             "run.input" => {
                 self.supervisor.journal.input_once(
                     required(&params, "id")?,
@@ -538,8 +545,9 @@ impl AppController {
                 // 当前真正 open 的问题请求：前端清理已回答/已取代卡片靠事件，
                 // 首次快照不能依赖可能被裁剪的旧事件重放。
                 let question_requests = self.supervisor.journal.open_question_requests(id)?;
+                let execution_reviews = self.supervisor.journal.execution_reviews(id)?;
                 Ok(
-                    json!({"id":id,"messages":messages,"contextActivities":activities,"contextActivityBoundary":boundary,"runs":runs,"questionRequests":question_requests}),
+                    json!({"id":id,"messages":messages,"contextActivities":activities,"contextActivityBoundary":boundary,"runs":runs,"questionRequests":question_requests,"executionReviews":execution_reviews}),
                 )
             }
             "conversation.list" => Ok(json!(self.supervisor.conversations(

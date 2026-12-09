@@ -452,6 +452,7 @@ impl Supervisor {
         });
         // 启动时先对账再接受新的写入；持久化的执行锁在崩溃后仍然存在。
         supervisor.operations.recover()?;
+        supervisor.journal.reclaim_settled_leases()?;
         if !attached {
             if bound_only {
                 supervisor.recover_mode(true)?;
@@ -1435,16 +1436,14 @@ impl Supervisor {
     async fn reconcile(&self, run: &mut Run) -> Result<()> {
         let attempts = self.journal.attempts(&run.id)?;
         for mut a in attempts {
-            if matches!(a.outcome.as_str(), "running" | "submitting" | "unknown") {
-                // 通用插件不向主仓提供可查询的终态回执：旧调用不重放、不改写
-                // 结果，也不释放结果不确定的执行锁，留给用户核对。
+            if a.needs_execution_review() {
+                // 核对外部操作是否结束与确认业务结果是两个独立的事实。
                 return Err(Error::Conflict(
                     "无法确定旧调用结果；保留执行锁并等待核对".into(),
                 ));
             } else if a.outcome == "prepared" {
                 a.outcome = "notSubmitted".into();
-                self.journal.attempt(&a)?;
-                self.journal.release(&a)?;
+                self.journal.settle_attempt(&a)?;
             }
         }
         let history = self.journal.history(run)?;
@@ -5253,7 +5252,7 @@ impl Supervisor {
             }
             if self.journal.lease_needs_review(&instance)? {
                 break Err(Error::NotSubmitted(
-                    "此执行资源上的前一次操作仍待核对。".into(),
+                    "此执行资源上的前一次操作仍待核对，请在来源对话确认外部操作已结束。".into(),
                 ));
             }
             if matches!(run.source, RunSource::BoundWorkflow { .. }) {
@@ -5280,7 +5279,8 @@ impl Supervisor {
         if run.state == RunState::WaitingResource
             && let Err(error) = self.journal.save(run, RunState::Executing)
         {
-            self.journal.release(&attempt)?;
+            attempt.outcome = "notSubmitted".into();
+            self.journal.settle_attempt(&attempt)?;
             return Err(error);
         }
 
@@ -5315,19 +5315,19 @@ impl Supervisor {
         })();
         if let Err(error) = ready {
             attempt.outcome = "notSubmitted".into();
-            self.journal.attempt(&attempt)?;
-            self.journal.release(&attempt)?;
+            self.journal.settle_attempt(&attempt)?;
             return Err(error);
         }
 
         let show_wait = definition.execution.verification == VerificationMode::Job
             && run.state == RunState::Executing;
         if show_wait && let Err(error) = self.journal.save(run, RunState::WaitingJob) {
-            self.journal.release(&attempt)?;
+            attempt.outcome = "notSubmitted".into();
+            self.journal.settle_attempt(&attempt)?;
             return Err(error);
         }
         attempt.outcome = "running".into();
-        self.journal.attempt(&attempt)?;
+        self.journal.begin_attempt(&attempt)?;
         let registry = self.tools().clone();
         let response = registry
             .call_async(&call.name, &call.arguments, cancel.clone())
@@ -5344,15 +5344,13 @@ impl Supervisor {
                 }
                 .into();
                 attempt.evidence = value.clone();
-                self.journal.attempt(&attempt)?;
-                self.journal.release(&attempt)?;
+                self.journal.settle_attempt(&attempt)?;
                 Ok(value)
             }
             Err(Error::NotSubmitted(message)) => {
                 attempt.outcome = "notSubmitted".into();
                 attempt.evidence = json!({"submissionStatus":"notSubmitted","error":message});
-                self.journal.attempt(&attempt)?;
-                self.journal.release(&attempt)?;
+                self.journal.settle_attempt(&attempt)?;
                 Err(Error::NotSubmitted(message))
             }
             Err(error)
@@ -5366,8 +5364,7 @@ impl Supervisor {
                 let message = error.user_message();
                 attempt.outcome = "failed".into();
                 attempt.evidence = json!({"error":message,"termination":"confirmed"});
-                self.journal.attempt(&attempt)?;
-                self.journal.release(&attempt)?;
+                self.journal.settle_attempt(&attempt)?;
                 Err(Error::Tool(message))
             }
             Err(error) => {

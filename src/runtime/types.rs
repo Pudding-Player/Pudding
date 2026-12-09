@@ -309,6 +309,19 @@ pub struct Attempt {
     pub evidence: Value,
 }
 
+impl Attempt {
+    pub(crate) fn has_settled_result(&self) -> bool {
+        matches!(
+            self.outcome.as_str(),
+            "completed" | "verifiedSucceeded" | "verifiedFailed" | "notSubmitted"
+        ) || (self.outcome == "failed" && self.evidence["termination"] == "confirmed")
+    }
+
+    pub(crate) fn needs_execution_review(&self) -> bool {
+        matches!(self.outcome.as_str(), "running" | "submitting" | "unknown")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlanStep {
