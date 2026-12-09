@@ -239,7 +239,7 @@ BGI 桥仓的 `plugins/bgi` 清单使用 schemaVersion 2，`entry.run` 指向包
 
 真实模型路由另由忽略测试 `live_glm_currencywars_isolated_plugins` 检查：使用用户原句，同时加载三套正式插件，将全部插件 HTTP 地址和令牌改指隔离假宿主，分别模拟接纳、明确拒绝和断线。假宿主只改变夹具内存，不能启动真实程序；公开资料可通过产品只读联网能力核实，命令、本机文件和真实宿主操作由测试钩子拦截。测试使用正式提交、调度和终态处理链路，核对任务目录、详情、会话依据、实际派发次数和用户可见结果；运行时拒绝拦截与模型答复分别记录，不把后台错误伪装成模型原话。
 
-显式设置模型配置路径、模型 ID、阶段名以及 `PUDDING_TEST_ROOT=E:\BetterGIProject\Sleepy-Doll\target\.tmp\currencywars-agent`，并将工具临时变量指向该根，再运行 `cargo test --no-default-features --lib live_glm_currencywars_isolated_plugins -- --ignored --nocapture`。报告固定为 `target/reports/currencywars-agent.json`，保留不同阶段的原始记录；结束后清理隔离根。同一测试 EXE 仍在运行时不得重建它，避免 Windows 文件占用。单一问法通过不能代表所有问法和真实宿主通过。
+显式设置模型配置路径、模型 ID、阶段名以及 `PUDDING_TEST_ROOT`（当前仓库内 `target/.tmp/currencywars-agent` 的绝对路径），并将工具临时变量指向该根，再运行 `cargo test --no-default-features --lib live_glm_currencywars_isolated_plugins -- --ignored --nocapture`。报告固定为 `target/reports/currencywars-agent.json`，保留不同阶段的原始记录；结束后清理隔离根。同一测试 EXE 仍在运行时不得重建它，避免 Windows 文件占用。单一问法通过不能代表所有问法和真实宿主通过。
 
 HTTP 写工具在调用动作之前明确拒绝时，可返回非成功状态及 `{"submissionStatus":"notSubmitted","error":{"code":"…","message":"…"}}`。运行时记录未提交、释放本次执行占用并将拒绝原因交给模型解释；不能同时返回 `accepted:true` 或 `jobId`。仅有 HTTP 409、`executed:false`、超时或断线均不构成未提交证明，仍保留结果未知与防重放约束。三月七桥仅为已核实在动作之前拒绝的错误码发出该回执。
 

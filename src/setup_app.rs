@@ -852,7 +852,7 @@ pub fn preview() -> Result<(), Box<dyn std::error::Error>> {
                 let result = setup::browse_for_directory(
                     owner,
                     "选择安装位置",
-                    std::path::Path::new("E:\\BetterGIProject\\Sleepy-Doll"),
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
                 );
                 println!("folder dialog result: {result:?}");
                 assert!(result.is_ok());
