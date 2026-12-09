@@ -1,6 +1,6 @@
 # Skill 与 Plugin 格式
 
-Pudding 通过技能（Skill）与插件（Plugin）扩展模型能力。技能是按需加载的操作说明。插件可以附带技能、原生 DLL、HTTP 工具和标准 MCP 服务。
+从[插件开发](https://pudding.restless-nh3.com/docs/plugin-development)的可运行示例开始，查字段时使用[插件清单](https://pudding.restless-nh3.com/docs/plugin-manifest)与[工具契约](https://pudding.restless-nh3.com/docs/plugin-tools)。编写独立的操作说明见[技能开发](https://pudding.restless-nh3.com/docs/skill-development)。本文记录主仓扩展实现与运行约定。
 
 **适用读者**：想给 Agent 增加新能力的开发者和高级用户。
 
@@ -18,7 +18,7 @@ Pudding 通过技能（Skill）与插件（Plugin）扩展模型能力。技能�
 
 - Skill = 一个目录 + `SKILL.md`（frontmatter 元数据 + 给模型的操作说明正文），上限 128 KiB，默认最多自动装 4 个。
 - 插件由目录和 `.pudding-plugin/manifest.json` 清单组成。新版清单通过 `entry.run` 指定运行入口，启用后由 Pudding 发现工具。`skills` 用于附带操作说明。
-- **安装与启用是两件事**：宿主和网络搜索插件默认启用，可通过 `plugins.disabled` 关闭；其他插件的 ID 进入 `plugins.enabled` 才会装载。
+- **安装与启用是两件事**：随产品分发的宿主插件和网络搜索插件默认启用，可通过 `plugins.disabled` 关闭；其他插件的 ID 进入 `plugins.enabled` 才会装载。
 - 未声明执行策略的工具按最保守方式处理；声明 `readOnly` 的工具免授权，因此不要启用来源不明的插件。
 
 ## 目录
@@ -64,7 +64,7 @@ BGI 的领域说明位于 BGI 桥仓的 `plugins/bgi/skills` 下，属于插件�
 
 ## Plugin 清单
 
-插件目录通过 `.pudding-plugin/manifest.json` 描述基本信息和运行入口。已有插件可继续使用 `.pudding-plugin/plugin.json`。两份文件同时存在时以 `manifest.json` 为准。
+用 UTF-8 编写 `.pudding-plugin/manifest.json`，填写 `schemaVersion: 2`、稳定的 `id`、显示名和插件版本。
 
 ```json
 {
@@ -82,7 +82,7 @@ BGI 的领域说明位于 BGI 桥仓的 `plugins/bgi/skills` 下，属于插件�
 | `id`、`name`、`version` | 插件标识、展示名称和插件版本 |
 | `skills` | 插件附带的技能目录 |
 | `entry` | 插件的运行入口。只有技能或资源的包可省略 |
-| `controls` | 插件声明的本机控制入口（如连接、状态）。只登记在插件管理器的专表中，经本机 IPC `plugins.control` 调用，不进入模型工具清单；设置「连接」页按它展示 |
+| `controls` | 插件声明的界面控制入口（如连接、状态）。登记在插件管理器的专表中，经 IPC `plugins.control` 调用，不进入模型工具清单；设置「连接」页按它展示 |
 
 | `entry.run` 示例 | Pudding 的操作 | 可选入口字段 |
 | --- | --- | --- |
@@ -93,7 +93,7 @@ BGI 的领域说明位于 BGI 桥仓的 `plugins/bgi/skills` 下，属于插件�
 
 包内程序使用 `./` 或目录前缀，外部程序使用命令名或绝对路径。新版进程入口的初始工作目录为安装后的插件目录，参数逐项写入 `args`。一个入口可以提供多个工具。外部服务和 DLL 的工具统一注册为 `plugin.<插件 ID>.<工具名>`。
 
-调用方还依赖旧工具名时，服务入口（进程、HTTP 或内置）可以在 `entry.toolAliases` 里声明兼容名。键是服务端原始工具名，值是旧的完整工具名，必须属于本插件的 `plugin.<插件 ID>.` 命名空间；原始的 `plugin.<id>.*` 工具照常保留。
+调用方还依赖旧工具名时，服务入口（进程、HTTP 或内置）可以在 `entry.toolAliases` 里声明兼容名。键是服务端原始工具名，值是旧的完整工具名，必须属于本插件的 `<插件 ID>.` 命名空间；原始的 `plugin.<id>.*` 工具照常保留。
 
 ```json
 {
@@ -103,7 +103,7 @@ BGI 的领域说明位于 BGI 桥仓的 `plugins/bgi/skills` 下，属于插件�
   "version": "1.0.0",
   "entry": {
     "run": "https://example.com/mcp",
-    "toolAliases": {"item.run": "plugin.sample.item.run"}
+    "toolAliases": {"item.run": "sample.item.execute"}
   }
 }
 ```
@@ -140,7 +140,6 @@ BGI 的领域说明位于 BGI 桥仓的 `plugins/bgi/skills` 下，属于插件�
 - 声明只在插件启用并成功加载后生效；停用插件后随之下线。
 - 执行时仍会检查：工具已加载、属于前一个任务涉及的软件、参数符合当前契约且允许无人值守。任一项不满足时该收尾动作不会执行。普通定时任务不要求包含收尾动作。
 
-既有 `schemaVersion: 1` 清单的 `nativeLibrary`、`mcpServers`、`httpTools` 和 `adapters` 继续兼容，工具名沿用原注册规则。迁移到版本 2 时把运行入口写入 `entry`，调用方按新版工具名更新引用。直接登记普通 HTTP 接口的旧插件可以继续使用版本 1，或由一个服务入口提供工具目录和调用能力。
 
 ## 安装与启用
 
@@ -148,7 +147,7 @@ BGI 的领域说明位于 BGI 桥仓的 `plugins/bgi/skills` 下，属于插件�
 
 - 更新插件前必须先停用；移除和替换把旧文件留在插件目录的 `.retired/` 下。
 - 配置目录旁的 `plugins/`（`plugins.directories` 引入）是用户自己装的插件；产品自带的插件放在安装目录的 `plugins/`，由配置里的 `../plugins` 引入。
-- 产品插件默认开启，关闭它要把 ID 写进 `plugins.disabled`：仅列进 `plugins.enabled` 不会重新打开已被显式停用的插件。这类插件无法移除，界面上没有对应入口。
+- 关闭默认启用的产品插件要把 ID 写进 `plugins.disabled`：仅列进 `plugins.enabled` 不会重新打开已被显式停用的插件。这类插件无法移除，界面上没有对应入口。
 - `bgi` 的工具和领域说明都由插件清单装载；MCP 服务由包内的 stdio 提供者 `pudding-bgi-provider.exe` 提供。
 
 ## 执行策略
@@ -159,7 +158,7 @@ BGI 的领域说明位于 BGI 桥仓的 `plugins/bgi/skills` 下，属于插件�
 
 - 可选的 `outputSchema` 在结果进入模型上下文前校验。
 - `maxResultChars` 超出后完整结果保存在运行附件中，模型只接收有界预览。
-- HTTP 工具的非 2xx 响应作为工具错误返回，保留状态码和有界错误正文；不把版本冲突等业务拒绝统一解释为连接中断。错误正文最多读取 16 KiB、展示 4096 个字符，不附加请求 URL 或标头。
+- MCP 服务用 `isError` 返回业务失败，通过结构化结果传递已确认的未提交回执。
 
 ## 原生 DLL
 
@@ -215,15 +214,15 @@ BGI 桥仓的 `plugins/bgi` 清单使用 schemaVersion 2，`entry.run` 指向包
 
 三月七、MaaEnd 与绝区零分别维护在 `bridges/march7th/plugins/march7th/`、`bridges/maaend/plugins/maaend/`、`bridges/zzz/plugins/zzz/`。每个目录独立包含插件清单、`bridge/`、领域技能和连接说明，不相互导入桥实现，也不把软件标识交给一个共用桥分流。
 
-这三套桥使用现有 `httpTools` 契约登记工具。主程序继续负责插件启停、工具发现、参数校验、授权与技能装载；通用 MCP 支持仍可接入文档分析等其他插件。绝区零不再连接一条龙的 MCP 服务。
+三个原生桥在各自回环端口提供 `/mcp`，清单通过 `entry.run` 连接 Streamable HTTP。工具由桥的 `tools/list` 宣告为 `plugin.<id>.*`，调用复用原生业务路由。
 
 正常业务沿用现有目录与执行接口。`capabilities.search` 分页返回工具清单和实时业务声明的摘要，`capabilities.describe` 才展开单项输入契约、来源和详情调用映射；声明和现场可调用性分别表达。`host.inspect` 为独立的缺口补足入口，保持 `onDemand`，不随正常读取自动解锁；只有本轮已有常规接口覆盖缺口、契约漂移或明确不可用的证据时才按需检查静态结构，不作为常态准备步骤。实现与生成关系见[公共披露协议](../packages/bridge-disclosure/README.md)。
 
 动态补足使用桥根据真实目录缺口签发的 `gapId` 和现场 `memberId`：`host.prepare` 只生成预览，`host.invoke`／`host.set` 只提交一次性 `planId`。计划绑定会话、对象、签名／原值及参数，最长五分钟有效，重连清空；执行前复核，不能替换参数或自动重试。动态写入按高风险外部写入、串行、禁止无人值守登记，全部保持 `onDemand`，不得当成常态准备或保存到快捷／定时任务。Python 字段修改仅保证运行时状态；MaaEnd 通过公开后端契约和官方条件保存适配，不提供任意 Rust 私有方法或 URL 透传。
 
-三套构建入口支持 `--production`，只编译产品原生文件。`scripts/generate-adapter-disclosure.mjs` 从公共模块和插件清单生成各插件自包含的 `bridge/generated/`；`--check` 校验生成一致性。独立拆仓时保留生成文件即可构建，不需要跨插件依赖。
+三套构建入口支持 `--production`，只编译产品原生文件。`scripts/generate-adapter-disclosure.mjs` 以各桥的 `bridge/tools.json`、执行策略和公共协议生成自包含的 `bridge/generated/`；`--check` 校验生成一致性。独立拆仓时保留生成文件即可构建，不需要跨插件依赖。
 
-三套插件默认停用，导入和启用不会启动第三方软件。桥统一为 C++ 原生编译产物，各自使用独立端口和令牌，不附带 Python 等脚本桥或要求额外解释器。三月七与绝区零从原生侧调用宿主已加载运行时的反射接口；MaaEnd 使用 MXU 对已有实例公开的原生接口与任务描述，不能把它描述成对 Rust 私有对象进行 CLR 注入。各自的支持范围和手动入口见插件 README。
+三套插件暂停分发。以后启用时，先按包内说明启动各自的原生桥，再启用已导入的插件。桥统一为 C++ 原生编译产物，各自使用独立端口和令牌，不附带 Python 等脚本桥或要求额外解释器。三月七与绝区零从原生侧调用宿主已加载运行时的反射接口；MaaEnd 使用 MXU 对已有实例公开的原生接口与任务描述，不能把它描述成对 Rust 私有对象进行 CLR 注入。各自的支持范围和手动入口见插件 README。
 
 `test/local-adapters/` 是用户指定并由 Git 忽略的本机分析资料，保存官方源码、发布包、解包内容和来源校验信息。该目录不是生产插件依赖，不进入软件安装载荷，也不用于自动安装第三方工具。
 
@@ -235,13 +234,13 @@ BGI 桥仓的 `plugins/bgi` 清单使用 schemaVersion 2，`entry.run` 指向包
 
 `cargo test --no-default-features --test plugins-load` 使用产品实际插件加载器检查三套清单、工具契约、技能、独立端口与默认停用状态；不调用桥、不启动宿主。伪宿主协议测试和插件加载通过均不代表真实宿主、游戏或已安装程序已验收。
 
-三套适配技能沿用 BGI 的披露方式：入口只说明领域、对象边界、结果含义及引用选择，任务、配置、连接资料按需读取。技能摘要、正文与引用不固化具体业务名称、接口名称、参数名或宿主对象标识；具体调用来自当前工具契约，操作对象来自宿主反射目录。HTTP 工具先登记为按需发现，不因启用插件就把全部契约常驻给模型。插件加载检查同时核对这些边界及包内引用可读。
+三套适配技能沿用 BGI 的披露方式：入口只说明领域、对象边界、结果含义及引用选择，任务、配置、连接资料按需读取。技能摘要、正文与引用不固化具体业务名称、接口名称、参数名或宿主对象标识；具体调用来自当前工具契约，操作对象来自宿主反射目录。MCP 工具先登记为按需发现，不因启用插件就把全部契约常驻给模型。插件加载检查同时核对这些边界及包内引用可读。
 
-真实模型路由另由忽略测试 `live_glm_currencywars_isolated_plugins` 检查：使用用户原句，同时加载三套正式插件，将全部插件 HTTP 地址和令牌改指隔离假宿主，分别模拟接纳、明确拒绝和断线。假宿主只改变夹具内存，不能启动真实程序；公开资料可通过产品只读联网能力核实，命令、本机文件和真实宿主操作由测试钩子拦截。测试使用正式提交、调度和终态处理链路，核对任务目录、详情、会话依据、实际派发次数和用户可见结果；运行时拒绝拦截与模型答复分别记录，不把后台错误伪装成模型原话。
+真实模型路由另由忽略测试 `live_glm_currencywars_isolated_plugins` 检查：使用用户原句，同时加载三套正式插件，将插件 MCP 地址和令牌改指隔离假宿主，分别模拟接纳、明确拒绝和断线。假宿主只改变夹具内存，不能启动真实程序；公开资料可通过产品只读联网能力核实，命令、本机文件和真实宿主操作由测试钩子拦截。测试使用正式提交、调度和终态处理链路，核对任务目录、详情、会话依据、实际派发次数和用户可见结果；运行时拒绝拦截与模型答复分别记录，不把后台错误伪装成模型原话。
 
 显式设置模型配置路径、模型 ID、阶段名以及 `PUDDING_TEST_ROOT`（当前仓库内 `target/.tmp/currencywars-agent` 的绝对路径），并将工具临时变量指向该根，再运行 `cargo test --no-default-features --lib live_glm_currencywars_isolated_plugins -- --ignored --nocapture`。报告固定为 `target/reports/currencywars-agent.json`，保留不同阶段的原始记录；结束后清理隔离根。同一测试 EXE 仍在运行时不得重建它，避免 Windows 文件占用。单一问法通过不能代表所有问法和真实宿主通过。
 
-HTTP 写工具在调用动作之前明确拒绝时，可返回非成功状态及 `{"submissionStatus":"notSubmitted","error":{"code":"…","message":"…"}}`。运行时记录未提交、释放本次执行占用并将拒绝原因交给模型解释；不能同时返回 `accepted:true` 或 `jobId`。仅有 HTTP 409、`executed:false`、超时或断线均不构成未提交证明，仍保留结果未知与防重放约束。三月七桥仅为已核实在动作之前拒绝的错误码发出该回执。
+插件写工具在调用动作之前明确拒绝时，可返回 `{"submissionStatus":"notSubmitted","error":{"code":"…","message":"…"}}`。MCP 工具通过 `isError: true` 与 `structuredContent` 传递该回执。运行时记录未提交、释放本次执行占用并交给模型解释。该回执不能同时返回 `accepted:true` 或 `jobId`。仅有 HTTP 409、`executed:false`、超时或断线均不构成未提交证明，仍保留结果未知与防重放约束。三月七桥仅为已核实在动作之前拒绝的错误码发出该回执。
 
 对声明不可重试的写工具，明确未提交后，同一目标版本、步骤、工具契约和相同参数不会再次派发；执行器直接保留拒绝原因结束，不依赖模型自行记住限制。参数或用户目标变化后重新校验，既定独立步骤使用各自的步骤标识。
 
@@ -279,7 +278,7 @@ skills.search、skills.read 和 skills.reference 从首轮可用。名称及简�
 
 ### 检索批次：顺序、并发、条件与收齐
 
-`tools.search` 保留单项目录发现，并支持 `sourcePrefix`、`effect`、`searchOnly` 和 `limit` 筛选。候选摘要里的真实 `source` 可用于后续缩小来源，例如 `core:bgi`；不知道来源时省略筛选，不把应用名当成来源前缀。不存在的前缀会返回筛选错误与当前来源示例，不能解释成业务能力不存在。`searchProvider:true` 表示该入口可放入检索批次。它不直接遍历宿主所有方法。
+`tools.search` 保留单项目录发现，并支持 `sourcePrefix`、`effect`、`searchOnly` 和 `limit` 筛选。候选摘要里的真实 `source` 可用于后续缩小来源，例如 `plugin:bgi:entry`；不知道来源时省略筛选，不把应用名当成来源前缀。不存在的前缀会返回筛选错误与当前来源示例，不能解释成业务能力不存在。`searchProvider:true` 表示该入口可放入检索批次。它不直接遍历宿主所有方法。
 
 多源检索先发现 `search.batch`。批量入口按需披露，不常驻其完整参数。AI 根据本次目标自行选择调度方式，运行时限制如下：
 
@@ -298,9 +297,9 @@ skills.search、skills.read 和 skills.reference 从首轮可用。名称及简�
 ```json
 {
   "requests": [
-    {"id":"native","tool":"bgi.api.search","arguments":{"query":"兑换码","limit":8}},
-    {"id":"feature","tool":"bgi.feature.search","arguments":{"query":"兑换码","limit":5}},
-    {"id":"repository","tool":"bgi.repo.search","arguments":{"query":"兑换码","category":"js","limit":8},"after":["native","feature"],"when":"allEmpty"}
+    {"id":"native","tool":"plugin.index.search","arguments":{"query":"会议记录","limit":8}},
+    {"id":"feature","tool":"plugin.files.search","arguments":{"query":"会议记录","limit":5}},
+    {"id":"repository","tool":"plugin.archive.search","arguments":{"query":"会议记录","limit":8},"after":["native","feature"],"when":"allEmpty"}
   ],
   "order":"parallel",
   "concurrency":2,
@@ -308,13 +307,13 @@ skills.search、skills.read 和 skills.reference 从首轮可用。名称及简�
 }
 ```
 
-示例中，接口和功能卡同时查；两者都明确没有候选时，才查询脚本仓库。任一来源失败不会冒充空结果，若需要失败时换源，另设 `anyError` 条件。`after` 只控制启动依赖，不做参数变量替换；后续参数必须从未知结果中取得时，应分成两次调用。
+示例中，索引和本地文件同时查。两者都明确没有候选时，才查归档库。任一来源失败不会冒充空结果，若需要失败时换源，另设 `anyError` 条件。`after` 只控制启动依赖，不做参数变量替换；后续参数必须从未知结果中取得时，应分成两次调用。
 
 每项结果保留 ID、入口名、状态、命中分类和返回值；最终数组按输入顺序排列，`completionOrder` 记录实际返回顺序。有效候选记作 `hit`，明确无候选记作 `empty`，失败为 `error`，无法识别或未收齐为 `unknown`。`firstHit` 只表示找到候选，不能证明当前宿主可调用或业务已完成。
 
 提前返回、超时和取消时，未启动项标为 `notStarted`，已调度但未收齐项标为 `abandoned`。取消的是本地等待及可合作取消的查询，不保证远端已终止。模型必须检查 `allSettled` 和 `stopReason`；`all` 批次未收齐时不能按结果齐全推断结论。`found:null` 表示不能确定是否找到，不等同于 `found:false`。
 
-批次只接受声明 `execution.searchProvider:true`、效果明确为只读、可安全并发且不承担目标终结观测的入口。当前包括工具目录、技能、记忆、资源目录、文件内容搜索，以及 BGI 的接口、功能、仓库、扩展能力搜索。批次本身不允许嵌套；所有子项在开始前统一核对入口和参数，实际调用仍检查插件状态、权限和当前用户目标。搜索结果产生的有效读取证据只解锁对应来源的后续入口，不扩展业务授权；大结果转为产物后也保留这份证据。
+批次只接受声明 `execution.searchProvider:true`、效果明确为只读、可安全并发且不承担目标终结观测的入口。当前包括工具目录、技能、记忆、资源目录、文件内容搜索，以及声明了检索策略的插件工具。批次本身不允许嵌套；所有子项在开始前统一核对入口和参数，实际调用仍检查插件状态、权限和当前用户目标。搜索结果产生的有效读取证据只解锁对应来源的后续入口，不扩展业务授权；大结果转为产物后也保留这份证据。
 
 本批是一个模型工具调用，最多派发 8 个检索任务。批次本身不进入外层只读并行组，避免同一轮多个批次把单批并发上限相乘。现有普通工具调度仍保留自己的执行策略。
 
@@ -392,7 +391,7 @@ script-library/
 }
 ```
 
-`toolExecution` 的键使用服务端原始工具名，模型侧注册名例如 `plugin.script-library.read_settings`。版本 1 的 HTTP 工具也可声明相同的按需发现策略。
+`toolExecution` 的键使用服务端原始工具名，模型侧注册名例如 `plugin.script-library.read_settings`。绑定为快捷任务的工具在当前实现中须设为 `deferred:false`。
 
 对应 `skills/library/SKILL.md` 可以保持简短：
 

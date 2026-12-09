@@ -1,9 +1,10 @@
 use std::{collections::HashSet, path::PathBuf};
 
 use pudding::extension::{
-    ToolEffect, ToolExposure, ToolRegistry,
-    plugins::{MANIFEST_PATH, PluginManager, PluginManifest, PluginState, read_manifest},
-    skills::SkillRegistry,
+    ToolEffect, ToolExecution, ToolExposure, ToolRegistry,
+    plugins::{MANIFEST_PATH, PluginManager, PluginState, read_manifest},
+    providers::bridge_available,
+    skills::{SkillRegistry, SkillSource},
 };
 
 const IDS: [&str; 3] = ["march7th", "maaend", "zzz"];
@@ -22,77 +23,80 @@ fn plugin_roots() -> Vec<PathBuf> {
 }
 
 #[test]
-fn independent_bridges_load_tools_and_skills_without_starting_hosts() {
+fn independent_bridges_declare_mcp_tools_and_load_skills_without_starting_hosts() {
     let roots = plugin_roots();
-    let mut endpoints = HashSet::new();
+    let mut ports = HashSet::new();
     for id in IDS {
-        let manifest: PluginManifest = roots
+        let (directory, manifest) = roots
             .iter()
-            .find_map(|root| read_manifest(&root.join(id)).unwrap())
+            .map(|root| root.join(id))
+            .find_map(|directory| {
+                read_manifest::<serde_json::Value>(&directory)
+                    .unwrap()
+                    .map(|manifest| (directory, manifest))
+            })
             .unwrap();
-        assert_eq!(manifest.id, id);
-        assert!(manifest.mcp_servers.is_empty(), "不应启动上游 MCP");
-        assert!(manifest.adapters.is_empty(), "装载插件不应启动子进程");
-        assert!(!manifest.http_tools.is_empty());
-        let mut plugin_endpoints = HashSet::new();
-        for tool in &manifest.http_tools {
-            tool.execution.validate().unwrap();
-            assert!(tool.execution.deferred);
-            assert!(!tool.execution.always_load && !tool.execution.prompt_visible);
-            assert_eq!(tool.execution.exposure, ToolExposure::OnDemand);
-            if tool.name.ends_with(".search") {
-                assert!(tool.execution.search_provider, "目录检索应可被通用检索发现");
-            }
-            jsonschema::validator_for(&tool.input_schema).unwrap();
-            if let Some(schema) = &tool.output_schema {
-                jsonschema::validator_for(schema).unwrap();
-            }
-            let url = url::Url::parse(&tool.url).unwrap();
-            assert_eq!(url.scheme(), "http");
-            assert_eq!(url.host_str(), Some("127.0.0.1"));
-            plugin_endpoints.insert(url.port().unwrap());
-            assert!(
-                tool.headers
-                    .values()
-                    .any(|value| value.starts_with("${ENV:"))
-            );
-            assert_ne!(tool.execution.effect, ToolEffect::Unknown);
-        }
-        assert_eq!(plugin_endpoints.len(), 1, "一个插件只连接自己的桥");
-        assert!(endpoints.insert(*plugin_endpoints.iter().next().unwrap()));
-    }
-
-    let mut manager = PluginManager::default();
-    let mut tools = ToolRegistry::default();
-    let mut skills = SkillRegistry::default();
-    manager
-        .load(
-            &roots,
-            &IDS.map(str::to_owned),
-            &[
-                "bgi".into(),
-                "windows-scheduler".into(),
-                "web-search".into(),
-            ],
-            &mut tools,
-            &mut skills,
-        )
-        .unwrap();
-    for id in IDS {
-        let status = manager.list().iter().find(|s| s.manifest.id == id).unwrap();
-        assert_eq!(
-            status.state,
-            PluginState::Enabled,
-            "{id}: {:?}",
-            status.error
-        );
+        assert_eq!(manifest["id"], id);
+        assert_eq!(manifest["schemaVersion"], 2);
+        let entry = &manifest["entry"];
+        let url = url::Url::parse(entry["run"].as_str().unwrap()).unwrap();
+        assert_eq!(url.scheme(), "http");
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        assert_eq!(url.path(), "/mcp");
+        assert!(ports.insert(url.port().unwrap()));
         assert!(
-            tools
-                .definitions()
-                .iter()
-                .any(|t| t.source == format!("plugin:{id}:http"))
+            entry["headers"]["X-Pudding-Token"]
+                .as_str()
+                .unwrap()
+                .starts_with("${ENV:")
         );
-        assert!(skills.list().iter().any(|s| s.source.plugin() == Some(id)));
+
+        let policies = entry["toolExecution"].as_object().unwrap();
+        assert!(!policies.is_empty());
+        for (name, policy) in policies {
+            let execution: ToolExecution = serde_json::from_value(policy.clone()).unwrap();
+            execution.validate().unwrap();
+            assert!(execution.deferred);
+            assert!(!execution.always_load && !execution.prompt_visible);
+            assert_eq!(execution.exposure, ToolExposure::OnDemand);
+            if name.ends_with(".search") {
+                assert!(execution.search_provider);
+            }
+            assert_ne!(execution.effect, ToolEffect::Unknown);
+        }
+        let tool_file = directory.join("bridge/tools.json");
+        if tool_file.is_file() {
+            let definitions: Vec<serde_json::Value> =
+                serde_json::from_slice(&std::fs::read(tool_file).unwrap()).unwrap();
+            assert_eq!(definitions.len(), policies.len());
+            for tool in definitions {
+                assert!(policies.contains_key(tool["name"].as_str().unwrap()));
+                jsonschema::validator_for(&tool["inputSchema"]).unwrap();
+                if let Some(schema) = tool.get("outputSchema") {
+                    jsonschema::validator_for(schema).unwrap();
+                }
+            }
+        }
+
+        let mut skills = SkillRegistry::default();
+        let skill_paths = manifest["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|path| {
+                (
+                    directory.join(path.as_str().unwrap()),
+                    SkillSource::Plugin(id.into()),
+                )
+            })
+            .collect::<Vec<_>>();
+        skills.load(&skill_paths).unwrap();
+        assert!(
+            skills
+                .list()
+                .iter()
+                .any(|skill| skill.source.plugin() == Some(id))
+        );
         for skill in skills
             .list()
             .iter()
@@ -129,7 +133,6 @@ fn independent_bridges_load_tools_and_skills_without_starting_hosts() {
             }
         }
     }
-    assert!(manager.adapters().is_empty());
 }
 
 #[test]
@@ -151,15 +154,13 @@ fn independent_bridges_are_disabled_by_default() {
         )
         .unwrap();
     for id in IDS {
-        assert_eq!(
-            manager
-                .list()
-                .iter()
-                .find(|s| s.manifest.id == id)
-                .unwrap()
-                .state,
-            PluginState::Disabled,
-        );
+        let state = manager
+            .list()
+            .iter()
+            .find(|p| p.manifest.id == id)
+            .map(|p| p.state);
+        let expected = bridge_available(id).then_some(PluginState::Disabled);
+        assert_eq!(state, expected);
     }
     assert!(tools.is_empty());
     assert!(skills.is_empty());
@@ -195,12 +196,7 @@ fn packaged_plugins_import_without_starting_hosts() {
                 .unwrap();
         assert_eq!(result, id);
         let installed = config_dir.join("plugins").join(id);
-        let manifest = if source.join(id).join(MANIFEST_PATH).is_file() {
-            MANIFEST_PATH
-        } else {
-            ".pudding-plugin/plugin.json"
-        };
-        for relative in [manifest, "bridge-package.json", "start-bridge.ps1"] {
+        for relative in [MANIFEST_PATH, "bridge-package.json", "start-bridge.ps1"] {
             assert_eq!(
                 std::fs::read(source.join(id).join(relative)).unwrap(),
                 std::fs::read(installed.join(relative)).unwrap(),

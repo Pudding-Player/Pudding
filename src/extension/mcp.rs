@@ -464,6 +464,17 @@ fn normalize_output(value: Value, schema: Option<&Value>, trusted_local: bool) -
             .chars()
             .take(2000)
             .collect::<String>();
+        if let Some(receipt) = value
+            .get("structuredContent")
+            .filter(|receipt| super::plugins::is_not_submitted_receipt(receipt))
+        {
+            let reason = receipt
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .filter(|message| !message.trim().is_empty())
+                .unwrap_or(&detail);
+            return Err(Error::NotSubmitted(reason.chars().take(2000).collect()));
+        }
         return Err(Error::Tool(format!("MCP 工具返回失败：{detail}")));
     }
     if let Some(schema) = schema {

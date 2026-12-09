@@ -698,8 +698,31 @@ impl PluginManager {
         &self.plugins
     }
 
-    pub fn public_list(&self) -> Value {
-        serde_json::json!(self.plugins.iter().map(|p|serde_json::json!({"id":p.manifest.id,"name":p.manifest.name,"version":p.manifest.version,"description":p.manifest.description,"status":p.state.as_str(),"toolNames":p.manifest.http_tools.iter().map(|t|&t.name).collect::<Vec<_>>(),"adapterIds":p.manifest.adapters.iter().map(|a|&a.id).collect::<Vec<_>>()})).collect::<Vec<_>>())
+    pub fn public_list(&self, tools: &ToolRegistry) -> Value {
+        let mut names_by_provider = HashMap::<String, Vec<String>>::new();
+        for tool in tools.definitions() {
+            if let Some(provider) = providers::provider_of_tool(&tool.name, &tool.source) {
+                names_by_provider
+                    .entry(provider)
+                    .or_default()
+                    .push(tool.name);
+            }
+        }
+        for names in names_by_provider.values_mut() {
+            names.sort();
+        }
+        serde_json::json!(self.plugins.iter().map(|plugin| {
+            let manifest = &plugin.manifest;
+            serde_json::json!({
+                "id": manifest.id,
+                "name": manifest.name,
+                "version": manifest.version,
+                "description": manifest.description,
+                "status": plugin.state.as_str(),
+                "toolNames": names_by_provider.remove(&manifest.id).unwrap_or_default(),
+                "adapterIds": manifest.adapters.iter().map(|adapter| &adapter.id).collect::<Vec<_>>()
+            })
+        }).collect::<Vec<_>>())
     }
 
     pub fn adapters(&self) -> &[std::sync::Arc<AdapterClient>] {
@@ -782,12 +805,7 @@ fn call_http(definition: &HttpToolManifest, arguments: &Value) -> Result<Value> 
         // 只信明确的拒绝提交回执；HTTP 状态、executed:false 或普通错误均不足以
         // 证明服务没有接纳异步任务。未携带回执的写入错误仍按结果未知处理。
         let receipt = serde_json::from_str::<Value>(&detail).ok();
-        let rejected = receipt.as_ref().is_some_and(|value| {
-            value["submissionStatus"] == "notSubmitted"
-                && value["error"].is_object()
-                && value["accepted"] != true
-                && value.get("jobId").is_none()
-        });
+        let rejected = receipt.as_ref().is_some_and(is_not_submitted_receipt);
         Err(if rejected {
             Error::NotSubmitted(
                 receipt
@@ -801,6 +819,13 @@ fn call_http(definition: &HttpToolManifest, arguments: &Value) -> Result<Value> 
             Error::Tool(message)
         })
     }
+}
+
+pub(super) fn is_not_submitted_receipt(value: &Value) -> bool {
+    value["submissionStatus"] == "notSubmitted"
+        && value["error"].is_object()
+        && value["accepted"] != true
+        && value.get("jobId").is_none()
 }
 
 pub(crate) fn expand_env(value: &str) -> String {

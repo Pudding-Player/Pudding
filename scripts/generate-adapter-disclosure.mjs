@@ -1,71 +1,134 @@
-// 清单是调用契约事实源；公共 C++ 协议生成到自包含插件中以支持独立拆仓。
+// 生成独立桥仓自包含的 MCP 工具表和渐进披露目录。
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { pluginManifestFile } from "./plugin-manifest.mjs";
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const check = process.argv.includes("--check");
 const selected = process.argv
-  .find((a) => a.startsWith("--plugin="))
+  .find((argument) => argument.startsWith("--plugin="))
   ?.split("=")[1];
 const bridgeLock = JSON.parse(
   readFileSync(resolve(root, "scripts/bridges.lock.json"), "utf8"),
 );
-// By default every enabled lock entry without an external provider; an explicit --plugin must be in the lock.
+
+function cppJson(value) {
+  const encoded = Array.from(JSON.stringify(value));
+  const chunks = [];
+  for (let offset = 0; offset < encoded.length; offset += 3000) {
+    chunks.push(
+      'R"PD(' + encoded.slice(offset, offset + 3000).join("") + ')PD"',
+    );
+  }
+  return chunks.join("\n");
+}
+
 const plugins = selected
   ? [selected]
   : bridgeLock.bridges
       .filter((bridge) => bridge.enabled !== false && !bridge.provider)
       .map((bridge) => bridge.id);
+
 for (const id of plugins) {
   const bridge = bridgeLock.bridges.find((item) => item.id === id);
-  if (!bridge) throw new Error(`Unknown adapter: ${id}`);
+  if (!bridge) throw new Error("Unknown adapter: " + id);
   const base = resolve(root, bridge.path, "plugins", id);
   const manifest = JSON.parse(readFileSync(pluginManifestFile(base), "utf8"));
-  if (!Array.isArray(manifest.httpTools))
-    throw new Error(`Adapter manifest has no HTTP tools: ${id}`);
-  const methods = manifest.httpTools.map((t) => ({
-    id: `tool.${t.name}`,
-    title: t.title,
-    kind: "tool",
-    summary: t.description,
-    source: "pluginManifest",
-    availability: "registered",
-    bridgeSupported: true,
-    callable: null,
-    callabilityVerified: false,
-    executionVerified: false,
-    agentCall: { tool: `${id}.http.${t.name}`, inputSchema: t.inputSchema },
-    effect: t.execution.effect,
-    exposure: t.execution.exposure,
-    fallbackOnly: t.name.startsWith("host."),
-    next: t.name.startsWith("host.")
-      ? "仅补足本轮常规接口缺口；先取得桥签发的 gapId、现场 memberId 并预览，不作为常规使用。"
-      : "按 inputSchema 取得当前对象与版本证据；已登记不等于宿主当前可用。",
-  }));
-  const json = JSON.stringify(methods);
-  const revision = createHash("sha256").update(json).digest("hex");
-  const chunks = [];
-  for (let i = 0; i < json.length; i += 3000)
-    chunks.push(`R"PD(${json.slice(i, i + 3000)})PD"`);
+  const tools = JSON.parse(
+    readFileSync(resolve(base, "bridge/tools.json"), "utf8"),
+  );
+  const execution = manifest.entry?.toolExecution;
+  const endpoint = new URL(manifest.entry?.run);
+  if (
+    manifest.schemaVersion !== 2 ||
+    manifest.id !== id ||
+    endpoint.origin !== "http://127.0.0.1:" + endpoint.port ||
+    endpoint.pathname !== "/mcp" ||
+    !execution ||
+    !Array.isArray(tools) ||
+    tools.length !== Object.keys(execution).length
+  ) {
+    throw new Error("Invalid MCP adapter configuration: " + id);
+  }
+
+  const names = new Set();
+  const methods = tools.map(
+    ({ path, name, title, description, inputSchema }) => {
+      const policy = execution[name];
+      if (
+        !policy ||
+        names.has(name) ||
+        !/^[a-z0-9_.-]+$/.test(name) ||
+        !/^\/[a-z]+(?:\/[a-z]+)*$/.test(path) ||
+        path === "/mcp" ||
+        inputSchema?.type !== "object"
+      ) {
+        throw new Error("Invalid MCP tool: " + id + "/" + name);
+      }
+      names.add(name);
+      const fallbackOnly = name.startsWith("host.");
+      return {
+        id: "tool." + name,
+        title,
+        kind: "tool",
+        summary: description,
+        source: "mcp",
+        availability: "registered",
+        bridgeSupported: true,
+        callable: null,
+        callabilityVerified: false,
+        executionVerified: false,
+        agentCall: { tool: "plugin." + id + "." + name, inputSchema },
+        effect: policy.effect,
+        exposure: policy.exposure,
+        fallbackOnly,
+        next: fallbackOnly
+          ? "仅补足本轮常规接口缺口；先取得桥签发的 gapId、现场 memberId 并预览，不作为常规使用。"
+          : "按 inputSchema 取得当前对象与版本证据；已登记不等于宿主当前可用。",
+      };
+    },
+  );
+  const revision = createHash("sha256")
+    .update(JSON.stringify(methods))
+    .digest("hex");
+  const bindings = tools.map(({ path, ...tool }) => ({ path, tool }));
   const outputs = {
     "disclosure.hpp": readFileSync(
       resolve(root, "packages/bridge-disclosure/disclosure.hpp"),
       "utf8",
     ),
-    "contracts.hpp":
-      '#pragma once\nnamespace pudding::disclosure {\ninline constexpr const char* kContractVersion = "' +
-      revision +
-      '";\ninline constexpr const char* kContracts =\n' +
-      chunks.join("\n") +
-      ";\n}\n",
+    "mcp_http.hpp": readFileSync(
+      resolve(root, "packages/bridge-disclosure/mcp_http.hpp"),
+      "utf8",
+    ),
+    "contracts.hpp": [
+      "#pragma once",
+      "namespace pudding::disclosure {",
+      "inline constexpr const char* kContractVersion = " +
+        JSON.stringify(revision) +
+        ";",
+      "inline constexpr const char* kMcpServerName = " +
+        JSON.stringify(id) +
+        ";",
+      "inline constexpr const char* kMcpServerVersion = " +
+        JSON.stringify(manifest.version) +
+        ";",
+      "inline constexpr const char* kContracts =",
+      cppJson(methods) + ";",
+      "inline constexpr const char* kMcpBindings =",
+      cppJson(bindings) + ";",
+      "}",
+      "",
+    ].join("\n"),
   };
-  if (id !== "maaend")
+  if (id !== "maaend") {
     outputs["python_view.hpp"] = readFileSync(
       resolve(root, "packages/bridge-disclosure/python_view.hpp"),
       "utf8",
     );
+  }
   for (const [name, content] of Object.entries(outputs)) {
     const path = resolve(base, "bridge/generated", name);
     const text =
@@ -76,11 +139,13 @@ for (const id of plugins) {
       old = readFileSync(path, "utf8");
     } catch {}
     if (old === text) continue;
-    if (check) throw new Error(`Stale generated adapter source: ${path}`);
+    if (check) throw new Error("Stale generated adapter source: " + path);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, text);
   }
 }
 console.log(
-  `Adapter disclosure ${check ? "verified" : "generated"}: ${plugins.join(", ")}`,
+  "Adapter disclosure " +
+    (check ? "verified: " : "generated: ") +
+    plugins.join(", "),
 );

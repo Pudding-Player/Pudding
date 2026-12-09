@@ -44,11 +44,17 @@ function Assert-NoLink([string]$Path) {
 function Get-PluginManifestFile([string]$Directory) {
     $current = Join-Path $Directory $pluginManifestPath
     Assert-NoLink $current
-    if (Test-Path -LiteralPath $current) { return $current }
-    $legacy = Join-Path $Directory '.pudding-plugin/plugin.json'
-    Assert-NoLink $legacy
-    if (Test-Path -LiteralPath $legacy) { return $legacy }
     return $current
+}
+
+function Assert-AdapterManifest($Manifest, [string]$Id, [string]$Path) {
+    $endpoint = "http://127.0.0.1:$($ports[$Id])/mcp"
+    $tokenReference = '$' + '{ENV:' + $tokenNames[$Id] + '}'
+    if ($Manifest.schemaVersion -ne 2 -or $Manifest.id -ne $Id -or
+        $Manifest.entry.run -cne $endpoint -or
+        $Manifest.entry.headers.'X-Pudding-Token' -cne $tokenReference) {
+        throw "Invalid Streamable HTTP adapter manifest: $Path"
+    }
 }
 
 function Assert-Package([string]$Directory, [string]$Id) {
@@ -78,12 +84,8 @@ function Assert-Package([string]$Directory, [string]$Id) {
         } elseif ($relative -notin $expected) { throw "Unknown package file: $relative" }
     }
     $manifest = Get-Content -LiteralPath (Get-PluginManifestFile $Directory) -Raw -Encoding UTF8 | ConvertFrom-Json
-    $mcpServers = $manifest.PSObject.Properties['mcpServers']
-    $adapters = $manifest.PSObject.Properties['adapters']
-    if ($manifest.id -ne $Id -or $manifest.version -ne $metadata.version -or
-        ($mcpServers -and @($mcpServers.Value).Count) -or ($adapters -and @($adapters.Value).Count)) {
-        throw "Adapter manifest mismatch: $Directory"
-    }
+    Assert-AdapterManifest $manifest $Id $Directory
+    if ($manifest.version -ne $metadata.version) { throw "Adapter version mismatch: $Directory" }
     $expectedBinaries = @($binaries[$Id])
     if (-not $expectedBinaries.Count) { throw "Unknown adapter package: $Id" }
     foreach ($name in $expectedBinaries) {
@@ -108,15 +110,11 @@ foreach ($id in $Plugin) {
     $source = Join-Path $root "bridges/$id/plugins/$id"
     $manifestPath = Get-PluginManifestFile $source
     $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($manifest.id -ne $id) { throw "Source plugin ID mismatch: $source" }
+    Assert-AdapterManifest $manifest $id $manifestPath
     $directory = Join-Path $output $id
-    $relativeManifest = $pluginManifestPath
-    if (Test-Path -LiteralPath $directory) {
-        Assert-Package $directory $id
-        $relativeManifest = (Get-PluginManifestFile $directory).Substring($directory.Length + 1).Replace('\','/')
-    }
+    if (Test-Path -LiteralPath $directory) { Assert-Package $directory $id }
     $files = @{}
-    $files[$relativeManifest] = $manifestPath
+    $files[$pluginManifestPath] = $manifestPath
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $source 'skills') -Recurse -File) {
         if ($file.Extension -ne '.md') { throw "Unsupported skill package file: $($file.FullName)" }
         $files[$file.FullName.Substring($source.Length + 1).Replace('\','/')] = $file.FullName
@@ -161,7 +159,7 @@ foreach ($id in $Plugin) {
     })
     $skillTable = @($skillRows | Sort-Object Order, Name | ForEach-Object { "| $($_.Role) | [$($_.Name)]($($_.Relative)) | $($_.Description) |" })
     $skillGuide = "## 技能与按需资料`n`n领域入口说明对象与证据边界，操作技能按任务选择一份专题资料；不一次加载整套手册。具体任务、接口和参数由当前工具契约与宿主目录提供。`n`n| 层次 | 技能入口 | 说明 |`n| --- | --- | --- |`n" + ($skillTable -join "`n")
-    $generated['README.md'] = "# $($manifest.name)`n`n版本：$($manifest.version)。这是独立插件目录；在 Pudding 的插件导入入口选择本目录，按需启用。`n`n$manual`n`nPudding 和启动桥的进程必须取得同一份 $token 环境变量，令牌不得写入插件包。默认桥地址为 http://127.0.0.1:$port。导入插件与启动桥分别操作；均不自动运行游戏任务。`n`n$skillGuide`n`n源码和开发说明位于正式工程 plugins/$id/。包内只含本插件的原生桥、清单、技能和说明，不含第三方工具、用户配置或测试程序。`n`n包内文件按 bridge-package.json 校验，原生文件各有对应 .sha256。编译、静态核对、伪宿主和实机验收是不同证据层，具体以对应记录为准；本包不表示真实宿主注入、接口或游戏执行已验收。`n"
+    $generated['README.md'] = "# $($manifest.name)`n`n版本 $($manifest.version)。在 Pudding 的插件导入入口选择本目录。启动桥后启用插件。`n`n$manual`n`nPudding 和启动桥的进程必须取得同一份 $token 环境变量，令牌不得写入插件包。MCP 入口为 http://127.0.0.1:$port/mcp。`n`n$skillGuide`n`n源码和开发说明位于正式工程 plugins/$id/。包内只含本插件的原生桥、清单、技能和说明，不含第三方工具、用户配置或测试程序。`n`n包内文件按 bridge-package.json 校验，原生文件各有对应 .sha256。编译、静态核对、伪宿主和实机验收是不同证据层，具体以对应记录为准；本包不表示真实宿主注入、接口或游戏执行已验收。`n"
     $expected = @($files.Keys) + @($generated.Keys) + @('bridge-package.json')
     if (Test-Path -LiteralPath $directory) {
         foreach ($item in Get-ChildItem -LiteralPath $directory -Recurse -File -Force) {

@@ -1,6 +1,6 @@
 # 主仓插件
 
-本目录维护 windows-scheduler、web-search、example-weather 等通用插件。UI 继续留在主仓 monorepo。
+本目录维护 windows-scheduler、web-search、example-weather 等通用插件。对照[插件开发](https://pudding.restless-nh3.com/docs/plugin-development)声明 `.pudding-plugin/manifest.json` 和运行入口。技能文件格式见[技能开发](https://pudding.restless-nh3.com/docs/skill-development)。
 
 四套宿主桥独立维护于 `bridges/<ID>/`，各仓包含 plugins/<ID> 的清单、技能与桥源码。主仓通过 scripts/bridges.lock.json 固定提交，构建时自动获取、编译并按清单组装；三套附加桥默认停用。
 

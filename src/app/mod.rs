@@ -1857,13 +1857,14 @@ fn register_builtin_tools(
         })
         .map(|plugin| (plugin.manifest.id.clone(), plugin.manifest.version.clone()))
         .collect();
+    let plugin_list = plugins.public_list(registry);
     registry.register(
         FunctionTool::new(
             "plugins.list",
             "仅在任务明确涉及扩展时列出已安装插件及启用状态。",
             json!({"type":"object","properties":{},"additionalProperties":false}),
             "core:plugins",
-            move |_| Ok(plugins.public_list()),
+            move |_| Ok(plugin_list.clone()),
         )
         .with_label("读取插件列表")
         .with_execution(core_read()),

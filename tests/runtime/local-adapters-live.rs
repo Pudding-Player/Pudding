@@ -1,4 +1,4 @@
-//! 真实模型与正式插件装载；所有 HTTP 工具改指独立假宿主，不注册执行器。
+//! 真实模型与正式插件装载；各 MCP 提供者指向隔离假宿主。
 use super::*;
 use crate::extension::plugins::{MANIFEST_PATH, PluginManager, PluginState, read_manifest};
 use crate::runtime::host::hooks::{HookEventKind, HookOutcome};
@@ -457,25 +457,64 @@ async fn live_glm_currencywars_isolated_plugins() {
         let running = Arc::new(AtomicBool::new(false));
         let mut ports = Vec::new();
         for id in ["march7th", "maaend", "zzz"] {
-            let directory = workspace.join("plugins").join(id);
+            let directory = workspace.join("bridges").join(id).join("plugins").join(id);
             let mut manifest: Value = read_manifest(&directory).unwrap().unwrap();
             manifest["skills"] = json!([directory.join("skills")]);
-            for tool in manifest["httpTools"].as_array_mut().unwrap() {
-                let id = id.to_owned();
-                let name = tool["name"].as_str().unwrap().to_owned();
-                let catalog = tasks.clone();
-                let trace = intercepted.clone();
-                let running = running.clone();
-                let fixture = ModelFixture::new(move |args| {
-                    let response = reply(&id, &name, args, &catalog, case, &running);
-                    trace.lock().unwrap().push(json!({"plugin":id, "tool":name, "arguments":args, "httpStatus":response.0, "response":response.1}));
-                    response
-                });
-                tool["url"] = json!(fixture.url);
-                tool["headers"] = json!({"X-Pudding-Token":"isolation-only-no-real-token"});
-                ports.push(fixture.url.clone());
-                fixtures.push(fixture);
+            let mut definitions: Vec<Value> = serde_json::from_slice(
+                &std::fs::read(directory.join("bridge/tools.json")).unwrap(),
+            )
+            .unwrap();
+            for definition in &mut definitions {
+                definition.as_object_mut().unwrap().remove("path");
             }
+            let catalog = tasks.clone();
+            let trace = intercepted.clone();
+            let running = running.clone();
+            let fixture = ModelFixture::new(move |message| {
+                let request_id = &message["id"];
+                if request_id.is_null() {
+                    return (202, Value::Null);
+                }
+                let response = |result| json!({"jsonrpc":"2.0","id":request_id,"result":result});
+                match message["method"].as_str().unwrap_or("") {
+                    "initialize" => (
+                        200,
+                        response(json!({
+                            "protocolVersion":message["params"]["protocolVersion"],
+                            "capabilities":{"tools":{}},
+                            "serverInfo":{"name":id,"version":"1.0.0"},
+                        })),
+                    ),
+                    "tools/list" => (200, response(json!({"tools":definitions}))),
+                    "tools/call" => {
+                        let name = message["params"]["name"].as_str().unwrap_or("");
+                        let arguments = &message["params"]["arguments"];
+                        let (status, value) = reply(id, name, arguments, &catalog, case, &running);
+                        trace.lock().unwrap().push(json!({
+                            "plugin":id, "tool":name, "arguments":arguments,
+                            "httpStatus":status, "response":value,
+                        }));
+                        (
+                            200,
+                            response(json!({
+                                "isError":status >= 400,
+                                "structuredContent":value,
+                                "content":[{"type":"text","text":value.to_string()}],
+                            })),
+                        )
+                    }
+                    _ => (
+                        200,
+                        json!({"jsonrpc":"2.0","id":request_id,
+                                      "error":{"code":-32601,"message":"unknown method"}}),
+                    ),
+                }
+            });
+            manifest["entry"]["run"] = json!(fixture.url);
+            manifest["entry"]["headers"] =
+                json!({"X-Pudding-Token":"isolation-only-no-real-token"});
+            ports.push(fixture.url.clone());
+            fixtures.push(fixture);
             let destination = plugin_root.join(id).join(MANIFEST_PATH);
             std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
             std::fs::write(destination, serde_json::to_vec(&manifest).unwrap()).unwrap();
@@ -494,6 +533,7 @@ async fn live_glm_currencywars_isolated_plugins() {
             )
             .unwrap();
         assert!(manager.adapters().is_empty());
+        assert_eq!(manager.list().len(), 3, "显式运行前须启用三个桥的构建条目");
         assert!(
             manager
                 .list()
