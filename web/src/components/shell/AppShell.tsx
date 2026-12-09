@@ -12,6 +12,7 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import type { Page } from "../../App";
+import { isSettingsPage } from "../../app/navigation";
 import { UsageGuide } from "../../app/UsageGuide";
 import { api, framelessWindow } from "../../ipc/api";
 import {
@@ -182,6 +183,7 @@ interface Props {
   details?: ReactNode | undefined;
   children?: ReactNode | undefined;
   onPage(page: Page): void;
+  onExitSettings(): void;
   onNew(): void;
   onConversation(id: string): void;
   onToggleDetails(): void;
@@ -206,6 +208,7 @@ export function AppShell({
   details,
   children,
   onPage,
+  onExitSettings,
   onNew,
   onConversation,
   onToggleDetails,
@@ -893,8 +896,7 @@ export function AppShell({
     window.addEventListener("blur", stop);
     handle.addEventListener("lostpointercapture", stop);
   };
-  const mobileSettings =
-    touchCompact && page !== "chat" && !NAV.some((item) => item.page === page);
+  const mobileSettings = touchCompact && isSettingsPage(page);
   const showHeader =
     touchCompact || page === "chat" || (!frameless && (collapsed || compact));
   const swipeStateRef = useRef({ collapsed, detailsPane, dragging: false });
@@ -1372,8 +1374,9 @@ export function AppShell({
               <header className="app-header app-header-mobile">
                 {mobileSettings ? (
                   <IconButton
-                    aria-label={t.titlebar.back}
-                    onClick={navigation.canGoBack ? navigation.onBack : () => onPage("chat")}
+                    aria-label={t.settings.exit}
+                    title={t.settings.exit}
+                    onClick={onExitSettings}
                   >
                     <ChevronIcon className="button-icon" />
                   </IconButton>

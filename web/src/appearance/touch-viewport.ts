@@ -11,7 +11,8 @@ export function installTouchViewport() {
   if (!viewport) return;
   const update = () => {
     if (viewport.scale === 1) {
-      root.style.setProperty("--pudding-viewport-height", `${Math.round(viewport.height)}px`);
+      const height = Math.floor(Math.min(viewport.height, window.innerHeight));
+      root.style.setProperty("--pudding-viewport-height", `${height}px`);
     } else {
       root.style.removeProperty("--pudding-viewport-height");
     }

@@ -15,12 +15,19 @@ type History = {
 type Action =
   | { type: "visit"; destination: Partial<Destination>; replace: boolean }
   | { type: "step"; offset: -1 | 1 }
+  | { type: "exitSettings" }
   | { type: "delete"; conversationId: string };
 
 const initial: History = {
   entries: [{ page: "chat", extensionsTab: "skills" }],
   index: 0,
 };
+
+const settingsPages = new Set<Page>(["settings", "models", "bridge", "sponsor", "about"]);
+
+export function isSettingsPage(page: Page) {
+  return settingsPages.has(page);
+}
 
 function sameDestination(a: Destination, b: Destination) {
   return (
@@ -48,6 +55,16 @@ function reduce(history: History, action: Action): History {
       return next >= 0 && next < entries.length
         ? { entries, index: next }
         : history;
+    }
+    case "exitSettings": {
+      const current = entries[index]!;
+      if (!isSettingsPage(current.page)) return history;
+      // 关闭整次设置访问，同时保留进入前的页面和会话。
+      let origin = index - 1;
+      while (origin >= 0 && isSettingsPage(entries[origin]!.page)) origin--;
+      return origin >= 0
+        ? { entries: entries.slice(0, origin + 1), index: origin }
+        : { entries: [{ ...current, page: "chat" }], index: 0 };
     }
     case "delete": {
       if (!entries.some((item) => item.conversationId === action.conversationId))
@@ -79,6 +96,7 @@ export function useAppNavigation() {
   const step = useCallback((offset: -1 | 1) => {
     dispatch({ type: "step", offset });
   }, []);
+  const exitSettings = useCallback(() => dispatch({ type: "exitSettings" }), []);
   const forget = useCallback((conversationId: string) => {
     dispatch({ type: "delete", conversationId });
   }, []);
@@ -88,6 +106,7 @@ export function useAppNavigation() {
     canGoForward: history.index + 1 < history.entries.length,
     visit,
     step,
+    exitSettings,
     forget,
   };
 }

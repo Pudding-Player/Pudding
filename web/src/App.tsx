@@ -16,7 +16,7 @@ import { SchedulesPage } from "./pages/tasks/SchedulesPage";
 import { UpdateDialog, hasReleaseNotes } from "./app/UpdateDialog";
 import { ReleaseNotifications } from "./app/ReleaseSettings";
 import { AiSetupWelcome } from "./app/AiSetupWelcome";
-import { useAppNavigation } from "./app/navigation";
+import { isSettingsPage, useAppNavigation } from "./app/navigation";
 import { usageGuideKey } from "./app/UsageGuide";
 import { restoreTheme } from "./appearance";
 import { restoreLocale } from "./appearance/locale";
@@ -47,7 +47,7 @@ export type Page =
 export default function App() {
   const t = useT();
   // 每次启动都从对话页开始；要记住的是窗口在桌面上的位置与尺寸，由桌面壳负责。
-  const { destination, canGoBack, canGoForward, visit, step, forget } =
+  const { destination, canGoBack, canGoForward, visit, step, exitSettings, forget } =
     useAppNavigation();
   const { page, conversationId: conversation, extensionsTab } = destination;
   const setPage = useCallback((next: Page) => visit({ page: next }), [visit]);
@@ -374,6 +374,10 @@ export default function App() {
       onPage={(next) => {
         setPage(next);
       }}
+      onExitSettings={() => {
+        if (guide === "model") setGuide("idle");
+        exitSettings();
+      }}
       onNew={() => openConversation("")}
       onConversation={openConversation}
       onToggleDetails={() => {
@@ -406,21 +410,7 @@ export default function App() {
         } else setGuide("idle");
       }}
     >
-      <MotionSwitch
-        viewKey={
-          visiblePage === "chat"
-            ? "chat"
-            : visiblePage === "tasks"
-              ? "tasks"
-              : visiblePage === "schedules"
-                ? "schedules"
-                : visiblePage === "extensions"
-                  ? "extensions"
-                  : visiblePage === "memory"
-                    ? "memory"
-                    : "settings"
-        }
-      >
+      <MotionSwitch viewKey={isSettingsPage(visiblePage) ? "settings" : visiblePage}>
         {visiblePage === "chat" ? (
           <ChatPage
             bootstrap={bootstrap}

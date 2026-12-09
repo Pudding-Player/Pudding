@@ -277,6 +277,7 @@ const zh = {
 
   settings: {
     entry: "设置",
+    exit: "退出设置",
     general: "通用",
     models: "模型",
     bettergi: "BetterGI",
@@ -899,6 +900,7 @@ const en: Dict = {
 
   settings: {
     entry: "Settings",
+    exit: "Exit settings",
     general: "General",
     models: "Models",
     bettergi: "BetterGI",

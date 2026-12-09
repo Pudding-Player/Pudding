@@ -7,6 +7,7 @@
   --layout-gap: 14px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   height: 100%;
   /* 自绘标题栏是固定层，这里让出它的高度。 */
   padding-top: var(--title-bar-height);
@@ -720,6 +721,7 @@
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 0px;
+  grid-template-rows: minmax(0, 1fr);
   column-gap: 0;
   overflow: hidden;
   transition:
@@ -735,7 +737,7 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  overflow: clip;
   border: 1px solid var(--border);
   border-radius: var(--layout-radius);
   background: var(--surface);

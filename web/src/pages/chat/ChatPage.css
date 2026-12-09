@@ -4,11 +4,13 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  container-type: size;
 }
 
 .chat-workspace > .chat-scene-switch {
   flex: 1;
   min-height: 0;
+  overflow: clip;
   display: flex;
   flex-direction: column;
 }
@@ -209,11 +211,14 @@
   position: relative;
   width: 100%;
   max-width: var(--chat-prose-width);
+  max-block-size: 100%;
+  min-block-size: 0;
   align-self: center;
   padding: 12px var(--page-padding) 28px;
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   gap: 10px;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
 }
 
 /* 问答/审批 dock：与 composer 同宽同 padding，正常文档流，
@@ -252,6 +257,13 @@
    释放后操作行才能按上面的收缩规则截断，而不是把 dock 横向撑出滚动。 */
 .composer-dock > * {
   min-width: 0;
+  min-block-size: 0;
+}
+
+.composer-dock .sd-composer-editor {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
 }
 
 .composer-actions {
@@ -259,6 +271,7 @@
   align-items: center;
   gap: 8px;
   min-height: 32px;
+  flex: 0 0 auto;
 }
 
 .composer-submit {
@@ -328,21 +341,6 @@
 
   .composer-dock {
     padding-bottom: 12px;
-  }
-}
-
-@media (pointer: coarse) and (max-height: 540px) {
-  .app-shell[data-compact-web="true"] .composer-dock {
-    padding: 6px 12px 8px;
-  }
-
-  .app-shell[data-compact-web="true"] .sd-composer-deck {
-    padding: 9px 12px;
-    gap: 6px;
-  }
-
-  .app-shell[data-compact-web="true"] .chat-scroll {
-    padding: 12px 14px 16px;
   }
 }
 
@@ -471,14 +469,29 @@
 }
 
 .app-shell[data-touch-compact="true"] .composer-dock {
-  padding: 6px var(--page-padding) 10px;
+  padding: 6px var(--page-padding) 16px;
 }
 
 .app-shell[data-touch-compact="true"] .sd-composer-deck {
   gap: 6px;
 }
 
+/* 短窗或键盘弹出时，长草稿在文本框里滚动，给操作行和底部留白保留空间。 */
+.app-shell[data-compact-web="true"] .composer-dock textarea.sd-composer-field {
+  max-height: clamp(24px, 40cqh, 180px);
+}
+
+@media (max-height: 680px) {
+  .app-shell[data-compact-web="true"] .composer-dock[data-waiting="true"] textarea.sd-composer-field {
+    max-height: clamp(24px, 40cqh, 72px);
+  }
+}
+
 @media (max-height: 540px) {
+  .app-shell[data-touch-compact="true"] .sd-composer-deck {
+    padding: 9px 12px;
+  }
+
   .app-shell[data-touch-compact="true"] .welcome-mascot.app-brand-icon {
     width: clamp(52px, 18dvh, 104px);
   }
