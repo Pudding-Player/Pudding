@@ -264,7 +264,7 @@ fn removals(archive: &Archive, directory: &Path) -> Vec<PathBuf> {
     archive
         .files()
         .into_iter()
-        .map(|(path, _)| super::install::destination(directory, archive, path))
+        .map(|(path, _)| super::install::destination(directory, path))
         .collect()
 }
 
