@@ -186,38 +186,25 @@ try {
     });
   });
   await page.goto(`http://127.0.0.1:${port}`);
-  // 侧栏不再随启动打开，先点标题栏开关唤出。
-  await page.locator("button[data-details-trigger]").click();
+  const trigger = page.locator("[data-details-trigger]");
   const shelf = page.locator(".details-panel");
+  const sourceChat = page.locator('[data-sd-id="chat-a"] > button');
+  await sourceChat.waitFor();
+  assert.equal(await trigger.count(), 0);
+
+  await sourceChat.click();
+  await trigger.click();
   await shelf.getByRole("button", { name: "血斛采集", exact: true }).waitFor();
-  await page
-    .locator('[data-sd-id="chat-b"]')
-    .locator(":scope > button")
-    .click();
-  await shelf.getByRole("button", { name: "血斛采集", exact: true }).waitFor();
-  assert.equal(await shelf.getByText("原配置对话", { exact: true }).count(), 0);
-  await page.locator(".app-new").click();
-  assert.equal(
-    await page.locator(".app-shell").getAttribute("data-details"),
-    "false",
-  );
-  assert.equal(
-    await page.locator("[data-details-trigger]").getAttribute("aria-pressed"),
-    "false",
-  );
-  await shelf.waitFor({ state: "detached" });
-  await page.getByRole("heading", { name: "开始一项新任务" }).waitFor();
-  // 已在主页时再次新建也必须关闭刚主动打开的任务栏。
-  await page.locator("[data-details-trigger]").click();
-  await shelf.waitFor();
-  await page.locator(".app-new").click();
-  await shelf.waitFor({ state: "detached" });
   await page.locator('[data-sd-id="chat-b"] > button').click();
-  assert.equal(
-    await page.locator(".app-shell").getAttribute("data-details"),
-    "false",
-  );
-  await page.locator("[data-details-trigger]").click();
+  await trigger.waitFor({ state: "detached" });
+  await shelf.waitFor({ state: "detached" });
+
+  await page.locator(".app-new").click();
+  await page.getByRole("heading", { name: "开始一项新任务" }).waitFor();
+  assert.equal(await trigger.count(), 0);
+  await sourceChat.click();
+  assert.equal(await trigger.getAttribute("aria-pressed"), "false");
+  await trigger.click();
   await shelf.waitFor();
   const before = requests.filter(
     (q) => q.method === "task.submit" || q.method === "shortcut.configure",
@@ -234,12 +221,7 @@ try {
     await page.locator('.app-nav button[aria-current="page"]').count(),
     0,
   );
-  assert.equal(
-    await page
-      .locator('[data-sd-id="chat-b"] > button')
-      .getAttribute("aria-current"),
-    "page",
-  );
+  assert.equal(await sourceChat.getAttribute("aria-current"), "page");
   await shelf.getByRole("button", { name: "停止", exact: true }).click();
   await shelf.getByRole("button", { name: "运行", exact: true }).waitFor();
   assert(
@@ -305,7 +287,7 @@ try {
   events.push({
     sequence: events.length + 1,
     runId: "chat-save",
-    conversationId: "chat-b",
+    conversationId: "chat-a",
     kind: "shortcut.saved",
     data: { taskId: "mint" },
   });

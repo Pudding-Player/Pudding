@@ -14,6 +14,7 @@ import { ErrorDetailsButton, useMessage } from "@pudding/ui/overlay/Message";
 import "./details-panel.css";
 
 export function DetailsPanel({
+  shortcuts,
   bootstrap,
   selectedTask,
   onSelectTask,
@@ -23,6 +24,7 @@ export function DetailsPanel({
   reload,
   onClose,
 }: {
+  shortcuts: readonly TaskSummary[];
   bootstrap: Bootstrap;
   selectedTask?: string | undefined;
   onSelectTask(id: string | undefined): void;
@@ -41,21 +43,17 @@ export function DetailsPanel({
   const [removing, setRemoving] = useState<TaskSummary | null>(null);
   const [renaming, setRenaming] = useState<TaskSummary | null>(null);
   const [newName, setNewName] = useState("");
-  const tasks = bootstrap.workflows
-    .filter((task) => task.shortcut && task.state !== "deleted")
-    .sort(
-      (a, b) =>
-        Number(b.pinned) - Number(a.pinned) || a.name.localeCompare(b.name),
-    );
-  const selected = bootstrap.workflows.find(
-    (task) =>
-      task.shortcut && task.state !== "deleted" && task.id === selectedTask,
+  const tasks = [...shortcuts].sort(
+    (a, b) =>
+      Number(b.pinned) - Number(a.pinned) || a.name.localeCompare(b.name),
   );
+  const selected = shortcuts.find((task) => task.id === selectedTask);
   const updatedAt = formatTime(selected?.updatedAt);
+  const needle = query.trim().toLowerCase();
   const visible = tasks.filter((task) =>
     (task.name + task.description + task.shortcut?.applicationName)
       .toLowerCase()
-      .includes(query.trim().toLowerCase()),
+      .includes(needle),
   );
   useEffect(() => {
     const element = panel.current;
@@ -206,7 +204,7 @@ export function DetailsPanel({
           </>
         ) : (
           <>
-            {tasks.length > 4 && (
+            {(tasks.length > 4 || query !== "") && (
               <SearchField
                 aria-label="搜索快捷任务"
                 placeholder="搜索任务"

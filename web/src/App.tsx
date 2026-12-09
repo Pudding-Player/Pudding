@@ -327,6 +327,26 @@ export default function App() {
     };
   }, [reload, setPage]);
 
+  const shortcuts =
+    bootstrap?.workflows.filter(
+      (task) =>
+        task.shortcut &&
+        task.state !== "deleted" &&
+        (page === "tasks" ||
+          (page === "chat" &&
+            conversation &&
+            task.sourceConversationId === conversation &&
+            !task.sourceDeleted)),
+    ) ?? [];
+  const showShortcutEntry = page === "chat" && shortcuts.length > 0;
+
+  useEffect(() => {
+    if (page === "chat" && detailsOpen && !showShortcutEntry) {
+      setSelectedTask(undefined);
+      setDetailsOpen(false);
+    }
+  }, [page, detailsOpen, showShortcutEntry]);
+
   if (!bootstrap) {
     return (
       <div className="product-loading">
@@ -375,9 +395,13 @@ export default function App() {
       bootstrap={bootstrap}
       page={visiblePage}
       conversationId={conversation}
-      detailsOpen={detailsOpen}
+      detailsOpen={
+        detailsOpen && (visiblePage === "tasks" || showShortcutEntry)
+      }
       details={
         <DetailsPanel
+          key={visiblePage === "tasks" ? "tasks" : `chat:${conversation ?? ""}`}
+          shortcuts={shortcuts}
           bootstrap={bootstrap}
           selectedTask={selectedTask}
           onSelectTask={setSelectedTask}
@@ -397,10 +421,14 @@ export default function App() {
       }}
       onNew={() => openConversation("")}
       onConversation={openConversation}
-      onToggleDetails={() => {
-        if (!detailsOpen) setSelectedTask(undefined);
-        setDetailsOpen(!detailsOpen);
-      }}
+      onToggleDetails={
+        showShortcutEntry
+          ? () => {
+              if (!detailsOpen) setSelectedTask(undefined);
+              setDetailsOpen(!detailsOpen);
+            }
+          : undefined
+      }
       reload={reload}
       composingNewChat={composingNewChat}
       navigation={{

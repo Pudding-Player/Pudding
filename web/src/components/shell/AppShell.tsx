@@ -186,7 +186,7 @@ interface Props {
   onExitSettings(): void;
   onNew(): void;
   onConversation(id: string): void;
-  onToggleDetails(): void;
+  onToggleDetails?: (() => void) | undefined;
   reload(): Promise<void>;
   navigation: {
     canGoBack: boolean;
@@ -748,13 +748,16 @@ export function AppShell({
     captureTarget.addEventListener("lostpointercapture", cancel);
   };
 
-  const detailsToggle = page === "chat";
   const detailsPane = detailsOpen && (page === "chat" || page === "tasks");
   const detailsPresent = useCssPresence(
     detailsPane,
     compact ? detailsSlot : body,
   );
-  const detailsVisible = detailsPane || detailsPresent;
+  const previousDetails = useRef<ReactNode>(null);
+  useLayoutEffect(() => {
+    if (detailsPane) previousDetails.current = details;
+    else if (!detailsPresent) previousDetails.current = null;
+  }, [details, detailsPane, detailsPresent]);
   // 宽窗口未折叠时侧栏占布局列，其余情况靠左缘悬停唤出悬浮抽屉。
   const docked = wide && !collapsed;
   const overlayOpen = !docked && (peek || !collapsed);
@@ -1135,15 +1138,14 @@ export function AppShell({
       container.removeEventListener("touchcancel", onTouchCancel);
     };
   }, [touchCompact]);
-  const chatTitle = detailsToggle
-    ? (conversation?.title ?? t.nav.newConversation)
-    : null;
+  const chatTitle =
+    page === "chat" ? (conversation?.title ?? t.nav.newConversation) : null;
   const previousHeaderTitle = useRef(chatTitle);
   useLayoutEffect(() => {
     if (showHeader) previousHeaderTitle.current = chatTitle;
   }, [showHeader, chatTitle]);
   const headerTitle = showHeader ? chatTitle : previousHeaderTitle.current;
-  const detailsTrigger = (
+  const detailsTrigger = onToggleDetails ? (
     <IconButton
       aria-pressed={detailsOpen}
       data-details-trigger=""
@@ -1153,7 +1155,7 @@ export function AppShell({
     >
       <PanelIcon className="button-icon" />
     </IconButton>
-  );
+  ) : null;
   const conversationAct = async (action: () => Promise<unknown>) => {
     message.dismiss();
     try {
@@ -1447,7 +1449,7 @@ export function AppShell({
                       <PlusIcon className="button-icon" />
                     </IconButton>
                   )}
-                  {detailsToggle && detailsTrigger}
+                  {detailsTrigger}
                 </div>
               </header>
             ) : (
@@ -1480,7 +1482,7 @@ export function AppShell({
                   )}
                   {headerTitle !== null && <h1>{headerTitle}</h1>}
                 </div>
-                {headerTitle !== null && (
+                {detailsTrigger && (
                   <div className="app-header-actions">{detailsTrigger}</div>
                 )}
               </header>
@@ -1498,7 +1500,11 @@ export function AppShell({
               aria-hidden={!detailsPane}
               inert={!detailsPane}
             >
-              {detailsVisible ? details : null}
+              {detailsPane
+                ? details
+                : detailsPresent
+                  ? previousDetails.current
+                  : null}
             </div>
           </div>
         </main>
