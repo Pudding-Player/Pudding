@@ -413,7 +413,8 @@
   padding: 8px 12px max(12px, env(safe-area-inset-bottom));
 }
 
-.app-shell[data-compact-web="true"] :is(.pending-request-dock, .composer-waiting) {
+.app-shell[data-compact-web="true"]
+  :is(.pending-request-dock, .composer-waiting) {
   padding-inline: 12px;
 }
 
@@ -423,26 +424,75 @@
 }
 
 .app-shell[data-compact-web="true"] .composer-actions {
-  flex-wrap: wrap;
-  gap: 4px 6px;
-}
-
-.app-shell[data-compact-web="true"] .composer-submit {
-  flex: 1 1 auto;
-  justify-content: flex-end;
+  position: relative;
+  flex-wrap: nowrap;
   gap: 4px;
 }
 
-.app-shell[data-compact-web="true"] .composer-menu [data-ui="select-trigger"] {
-  padding-inline: 6px;
+.app-shell[data-compact-web="true"] .composer-submit {
+  display: contents;
+}
+
+.app-shell[data-compact-web="true"] .composer-submit > :first-child {
+  margin-inline-start: auto;
+}
+
+.app-shell[data-compact-web="true"] .composer-actions > .skill-menu,
+.app-shell[data-compact-web="true"] .composer-submit > :not(.composer-menu) {
+  flex-shrink: 0;
+}
+
+.app-shell[data-compact-web="true"] .composer-actions .sd-context {
+  position: static;
+  width: 28px;
+}
+
+:root:has([data-ui="select-menu"], .skill-menu-popover)
+  .app-shell[data-compact-web="true"]
+  .composer-actions
+  .sd-context-hint {
+  visibility: hidden;
+  opacity: 0;
+}
+
+.app-shell[data-compact-web="true"] .composer-actions .composer-menu {
+  min-inline-size: 32px;
+  max-inline-size: min(168px, 40%);
 }
 
 .app-shell[data-compact-web="true"] .composer-approval {
-  max-width: min(180px, 60%);
+  flex-shrink: 0;
 }
 
-.app-shell[data-compact-web="true"] .composer-model {
-  max-width: min(168px, 100%);
+.app-shell[data-compact-web="true"]
+  .composer-actions:has(.composer-submit > button:not(.send-action))
+  .composer-approval {
+  flex-shrink: 1;
+}
+
+.app-shell[data-compact-web="true"] .composer-menu [data-ui="select-trigger"] {
+  gap: 3px;
+  padding-inline: 4px;
+}
+
+.app-shell[data-compact-web="true"]
+  .chat-workspace.is-welcome
+  > .chat-scene-switch {
+  container: chat-welcome-area / size;
+}
+
+.app-shell[data-compact-web="true"] .chat-welcome {
+  transition:
+    opacity var(--motion-fast) var(--ease-standard),
+    visibility 0s linear;
+}
+
+@container chat-welcome-area (max-height: 100px) {
+  .chat-welcome {
+    opacity: 0;
+    visibility: hidden;
+    transition-delay: 0s, var(--motion-fast);
+  }
 }
 
 .app-shell[data-touch-compact="true"] .chat-scroll {
@@ -472,18 +522,25 @@
   padding: 6px var(--page-padding) 16px;
 }
 
+.app-shell[data-touch-compact="true"]
+  :is(.pending-request-dock, .composer-waiting) {
+  padding-inline: var(--page-padding);
+}
+
 .app-shell[data-touch-compact="true"] .sd-composer-deck {
   gap: 6px;
 }
 
 /* 短窗或键盘弹出时，长草稿在文本框里滚动，给操作行和底部留白保留空间。 */
 .app-shell[data-compact-web="true"] .composer-dock textarea.sd-composer-field {
-  max-height: clamp(24px, 40cqh, 180px);
+  max-height: round(down, clamp(1lh, 40cqh, 180px), 1lh);
 }
 
 @media (max-height: 680px) {
-  .app-shell[data-compact-web="true"] .composer-dock[data-waiting="true"] textarea.sd-composer-field {
-    max-height: clamp(24px, 40cqh, 72px);
+  .app-shell[data-compact-web="true"]
+    .composer-dock[data-waiting="true"]
+    textarea.sd-composer-field {
+    max-height: round(down, clamp(1lh, 40cqh, 72px), 1lh);
   }
 }
 
@@ -494,5 +551,25 @@
 
   .app-shell[data-touch-compact="true"] .welcome-mascot.app-brand-icon {
     width: clamp(52px, 18dvh, 104px);
+  }
+}
+
+@container (max-width: 360px) {
+  .app-shell[data-compact-web="true"] .sd-composer-deck {
+    padding-inline: 8px;
+  }
+
+  .app-shell[data-compact-web="true"] .composer-actions {
+    gap: 3px;
+  }
+
+  .app-shell[data-compact-web="true"] .sd-composer-leading-action {
+    inset-inline-start: 0;
+  }
+
+  .app-shell[data-compact-web="true"]
+    .composer-menu
+    [data-ui="select-trigger"] {
+    padding-inline: 3px;
   }
 }
