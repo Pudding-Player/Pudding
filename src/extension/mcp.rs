@@ -317,6 +317,7 @@ impl McpClient {
             method,
             params,
             CancellationToken::new(),
+            PeerRequestOptions::with_timeout(self.timeout),
         ))
     }
 
@@ -325,6 +326,7 @@ impl McpClient {
         method: &str,
         params: Value,
         cancel: CancellationToken,
+        options: PeerRequestOptions,
     ) -> Result<Value> {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
@@ -333,7 +335,7 @@ impl McpClient {
             serde_json::from_value(json!({"method":method,"params":params}))?;
         let handle = self
             .session
-            .send_cancellable_request(request, PeerRequestOptions::with_timeout(self.timeout))
+            .send_cancellable_request(request, options)
             .await
             .map_err(request_error)?;
         let id = handle.id.clone();
@@ -410,39 +412,51 @@ struct McpTool {
     output_schema: Option<Value>,
     definition: ToolDefinition,
 }
-impl Tool for McpTool {
-    fn definition(&self) -> ToolDefinition {
-        self.definition.clone()
-    }
-    fn call(&self, args: &Value) -> Result<Value> {
-        normalize_output(
-            self.client.request(
+impl McpTool {
+    async fn invoke(
+        &self,
+        args: &Value,
+        cancel: CancellationToken,
+        options: PeerRequestOptions,
+    ) -> Result<Value> {
+        let result = self
+            .client
+            .request_async(
                 "tools/call",
                 json!({"name":self.remote_name,"arguments":args}),
-            )?,
+                cancel,
+                options,
+            )
+            .await?;
+        normalize_output(
+            result,
             self.output_schema.as_ref(),
             self.client.trusted_local,
         )
     }
+}
+
+impl Tool for McpTool {
+    fn definition(&self) -> ToolDefinition {
+        self.definition.clone()
+    }
+
+    fn call(&self, args: &Value) -> Result<Value> {
+        crate::runtime::executor().block_on(self.invoke(
+            args,
+            CancellationToken::new(),
+            PeerRequestOptions::with_timeout(self.client.timeout),
+        ))
+    }
+
     fn call_async(
         self: Arc<Self>,
         args: Value,
         cancel: CancellationToken,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>> {
         Box::pin(async move {
-            let result = self
-                .client
-                .request_async(
-                    "tools/call",
-                    json!({"name":self.remote_name,"arguments":args}),
-                    cancel,
-                )
-                .await?;
-            normalize_output(
-                result,
-                self.output_schema.as_ref(),
-                self.client.trusted_local,
-            )
+            self.invoke(&args, cancel, PeerRequestOptions::no_options())
+                .await
         })
     }
 }

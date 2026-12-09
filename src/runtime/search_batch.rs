@@ -269,9 +269,16 @@ impl Supervisor {
                 .collect::<HashMap<_, _>>();
             let token = cancel.child_token();
             let _cancel_on_drop = token.clone().drop_guard();
-            let remaining_ms = (run.deadline - unix_now()).max(0) as u64 * 1000;
-            let deadline = tokio::time::Instant::now()
-                + Duration::from_millis(batch.timeout_ms.unwrap_or(remaining_ms).min(remaining_ms));
+            let deadline = batch
+                .timeout_ms
+                .map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
+            let timeout = async {
+                match deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::pin!(timeout);
             type Job<'job> = BoxFuture<'job, (usize, Result<Value>, HashSet<String>)>;
             let mut active: FuturesUnordered<Job<'_>> = FuturesUnordered::new();
             let mut arrival_order = Vec::new();
@@ -280,7 +287,7 @@ impl Supervisor {
                 if cancel.is_cancelled() {
                     break "cancelled";
                 }
-                if tokio::time::Instant::now() >= deadline {
+                if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
                     break "timeout";
                 }
                 for (i, request) in batch.requests.iter().enumerate() {
@@ -323,33 +330,20 @@ impl Supervisor {
                     };
                     let token = token.clone();
                     let policy = &policy;
-                    let source_timeout = definitions
-                        .iter()
-                        .find(|tool| tool.name == request.tool)
-                        .map(|tool| tool.execution.timeout_ms.min(remaining_ms))
-                        .unwrap_or(remaining_ms);
                     active.push(Box::pin(async move {
                         let request_token = token.child_token();
                         let _cancel_request = request_token.clone().drop_guard();
                         let result = if child.name == "tools.search" {
                             self.discover_tools(&child.arguments, &mut local_exposed, web_search)
                         } else {
-                            tokio::time::timeout(
-                                Duration::from_millis(source_timeout),
-                                Box::pin(self.tool(
-                                    &mut local_run,
-                                    &child,
-                                    policy,
-                                    &request_token,
-                                    &mut local_exposed,
-                                )),
-                            )
+                            Box::pin(self.tool(
+                                &mut local_run,
+                                &child,
+                                policy,
+                                &request_token,
+                                &mut local_exposed,
+                            ))
                             .await
-                            .unwrap_or_else(|_| {
-                                Err(Error::Timeout(
-                                    "此检索来源没有在自身等待期限内响应。".into(),
-                                ))
-                            })
                         };
                         (i, result, local_exposed)
                     }));
@@ -362,7 +356,7 @@ impl Supervisor {
                 }
                 let completed = tokio::select! {
                     _ = cancel.cancelled() => { break "cancelled"; },
-                    _ = tokio::time::sleep_until(deadline) => { break "timeout"; },
+                    _ = &mut timeout => { break "timeout"; },
                     value = active.next() => value,
                 };
                 let Some((i, result, discovered)) = completed else {

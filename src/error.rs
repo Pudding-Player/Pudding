@@ -23,6 +23,8 @@ pub enum Error {
         input_tokens: u64,
         output_tokens: u64,
     },
+    #[error("工具结果待核对：{0}")]
+    ExecutionUnconfirmed(String),
     #[error("工具错误：{0}")]
     Tool(String),
     /// 外部工具明确回执拒绝提交；已确认本次动作没有进入执行阶段。
@@ -79,6 +81,9 @@ impl Error {
             Self::Http(message) if message.starts_with("模型") => message.clone(),
             Self::Http(_) => "连接中断或服务未响应，请稍后核对运行结果。".into(),
             Self::Timeout(message) => message.clone(),
+            Self::ExecutionUnconfirmed(message) => {
+                format!("执行结果待核对：{message} 已保留本次执行记录。")
+            }
             Self::Storage(_) => "本地记录无法保存，请检查磁盘空间和目录权限。".into(),
             Self::Cancelled => "已停止。".into(),
             Self::Io(_) => "本地文件或插件进程无法访问，请检查路径与权限。".into(),

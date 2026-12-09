@@ -272,6 +272,15 @@ impl<'a> TaskExecutor<'a> {
                     }
                 }
                 Err(error @ Error::Cancelled) => return Err(error),
+                Err(error @ Error::ExecutionUnconfirmed(_)) => {
+                    self.report(
+                        node.id(),
+                        node.title(),
+                        StepResult::Unknown,
+                        error.user_message(),
+                    )?;
+                    *stopped = Some(node.id().to_owned());
+                }
                 Err(error) => {
                     let message = error.user_message();
                     self.fail(node.id(), message.clone())?;
@@ -767,7 +776,8 @@ impl<'a> TaskExecutor<'a> {
 
 /// 是否为外部影响或停止状态未确认的冲突。
 fn is_unconfirmed(error: &Error) -> bool {
-    matches!(error, Error::Conflict(message) if message.contains("未确认"))
+    matches!(error, Error::ExecutionUnconfirmed(_))
+        || matches!(error, Error::Conflict(message) if message.contains("未确认"))
 }
 
 /// 快捷任务的收尾状态：任何未确认都进待核对，只有全部步骤成功才算完成；

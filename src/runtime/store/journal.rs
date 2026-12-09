@@ -1469,6 +1469,35 @@ impl Journal {
             params![a.instance_id, a.id],
         )? == 1)
     }
+    pub fn lease_needs_review(&self, instance: &str) -> Result<bool> {
+        let owner = self
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT r.state, json_extract(a.payload,'$.outcome')
+             FROM runtime_leases l
+             LEFT JOIN runtime_attempts a ON a.id=l.attempt_id
+             LEFT JOIN runtime_runs r ON r.id=a.run_id
+             WHERE l.instance_id=?1",
+                [instance],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        match owner {
+            None => Ok(false),
+            Some((Some(state), Some(outcome))) => {
+                Ok(outcome == "unknown" || serde_json::from_str::<RunState>(&state)?.terminal())
+            }
+            Some(_) => Ok(true),
+        }
+    }
+
     pub fn release(&self, a: &Attempt) -> Result<()> {
         self.connection
             .lock()

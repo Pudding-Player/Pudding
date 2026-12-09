@@ -30,7 +30,7 @@ use crate::{
     config::AppConfig,
     error::{Error, Result},
     extension::skills::SkillRegistry,
-    extension::{ToolDefinition, ToolEffect, ToolExecution, ToolRegistry},
+    extension::{ToolDefinition, ToolEffect, ToolExecution, ToolRegistry, VerificationMode},
     model::{Message, Role, ToolCall},
 };
 use context::message;
@@ -1103,6 +1103,16 @@ impl Supervisor {
             let s = self.clone();
             executor().spawn(async move {
                 let mut run = run;
+                if run.state == RunState::Queued
+                    && let Ok(queued_at) = time::OffsetDateTime::parse(
+                        &run.updated_at,
+                        &time::format_description::well_known::Rfc3339,
+                    )
+                {
+                    run.deadline = unix_now().saturating_add(
+                        run.deadline.saturating_sub(queued_at.unix_timestamp()),
+                    );
+                }
                 let started = std::time::Instant::now();
                 log::info!(
                     "运行 {} 开始：会话 {}，模型 {}，{} 字",
@@ -1525,18 +1535,14 @@ impl Supervisor {
             let result = if oversized {
                 Err(Error::Http("context length exceeded".into()))
             } else {
-                tokio::time::timeout(
-                    Duration::from_secs((run.deadline - unix_now()).max(1) as u64),
-                    self.complete_auxiliary(
-                        run,
-                        "compaction",
-                        summary_model.clone(),
-                        &messages,
-                        cancel,
-                    ),
-                )
-                .await
-                .map_err(|_| Error::Timeout("上下文压缩等待模型超时".into()))?
+                let remaining = run.deadline.saturating_sub(unix_now());
+                let result = self
+                    .complete_auxiliary(run, "compaction", summary_model.clone(), &messages, cancel)
+                    .await;
+                if result.is_ok() {
+                    run.deadline = unix_now().saturating_add(remaining);
+                }
+                result
             };
             let response = match result {
                 Err(error)
@@ -1805,10 +1811,9 @@ impl Supervisor {
                 || (policy.max_decisions > 0 && run.decisions >= policy.max_decisions)
                 || (policy.max_tools > 0 && run.tool_calls >= policy.max_tools)
             {
-                // 时限是默认的唯一硬约束；轮次/工具次数仅在用户显式配置时生效
-                //（0 表示不限制），防失控交给停止按钮与急停热键。
+                // 可用时间只检查空闲阶段。轮次和工具上限由用户配置。
                 let reason = if unix_now() > run.deadline {
-                    "本轮可用时间已用完。"
+                    "本轮已超过无活动时限。"
                 } else {
                     "已达到配置的运行轮次或工具上限。"
                 };
@@ -1970,8 +1975,7 @@ impl Supervisor {
                 model.options.reasoning_effort = Some(effort.clone());
             }
             let remaining = Duration::from_secs((run.deadline - unix_now()).max(1) as u64);
-            // Leave enough time for one measured response after exploration. The request idle
-            // timeout still comes from the provider config, and the overall deadline stays firm.
+            // 接近空闲期限时优先整理已取得的证据，模型连接由网关按进展检测。
             let reserve = response_latency
                 .unwrap_or(Duration::from_millis(model.options.timeout_ms) / 4)
                 .saturating_mul(2)
@@ -2478,20 +2482,9 @@ impl Supervisor {
                     estimated,
                     output_reserve,
                 )?;
-                let request_remaining =
-                    Duration::from_secs((run.deadline - unix_now()).max(1) as u64);
-                let request_budget = if can_finish_from_evidence && !closing {
-                    request_remaining
-                        .saturating_sub(reserve)
-                        .max(Duration::from_secs(1))
-                } else {
-                    request_remaining
-                };
                 let request_trace = trace::Trace::new(&self.journal, run).with_request(&request_id);
                 let mut gateway_activity = request_trace.activity("model-gateway", "模型请求");
-                let result = tokio::time::timeout(
-                    request_budget,
-                    request_trace.scoped(gateway::complete_with_allowed(
+                let result = request_trace.scoped(gateway::complete_with_allowed(
                         candidate.clone(),
                         candidate_messages,
                         candidate_definitions,
@@ -2520,12 +2513,11 @@ impl Supervisor {
                                 json!({"text":text,"turn":run.decisions,"model":candidate.id,"requestId":request_id}),
                             )
                         },
-                    )),
-                )
-                .await
-                .map_err(|_| Error::Timeout("模型未在本轮可用时间内完成响应。".into()))
-                .and_then(|result| result);
+                    )).await;
                 gateway_activity.finish(trace::result_outcome(&result), Value::Null);
+                if result.is_ok() || emitted {
+                    run.deadline = unix_now().saturating_add(session_budget.as_secs() as i64);
+                }
                 if let Err(Error::ModelProtocol(reason) | Error::ModelFormat(reason)) = &result {
                     self.journal.emit(
                         run,
@@ -4330,6 +4322,22 @@ impl Supervisor {
         cancel: &CancellationToken,
         exposed: &mut HashSet<String>,
     ) -> Result<Value> {
+        let remaining = run.deadline.saturating_sub(unix_now());
+        let result = self.execute_tool(run, call, policy, cancel, exposed).await;
+        if !run.state.terminal() {
+            run.deadline = unix_now().saturating_add(remaining);
+        }
+        result
+    }
+
+    async fn execute_tool(
+        &self,
+        run: &mut Run,
+        call: &ToolCall,
+        policy: &policy::RuntimeConfig,
+        cancel: &CancellationToken,
+        exposed: &mut HashSet<String>,
+    ) -> Result<Value> {
         let a = &call.arguments;
         let current = self.config.read().unwrap().clone();
         let web_search = self.run_web_search_available(run, &current);
@@ -4532,7 +4540,7 @@ impl Supervisor {
                             let _ = self.operations.cancel(&operation.id);
                             return Err(Error::Cancelled);
                         }
-                        if unix_now() > approval.expires_at || unix_now() > run.deadline {
+                        if unix_now() > approval.expires_at {
                             let _ = self.operations.cancel(&operation.id);
                             self.journal.save(run, RunState::Executing)?;
                             return Err(Error::Tool("等待操作授权超时".into()));
@@ -4772,10 +4780,6 @@ impl Supervisor {
                         self.journal.supersede_question_requests(run, "cancelled")?;
                         return Err(Error::Cancelled);
                     }
-                    if unix_now() > run.deadline {
-                        self.journal.supersede_question_requests(run, "expired")?;
-                        return Err(Error::Conflict("等待回复超时".into()));
-                    }
                     // 专用答复通道：只消费这次请求的答案，不新增用户消息。
                     if let Some((_, Some(answers))) = self
                         .journal
@@ -5001,7 +5005,7 @@ impl Supervisor {
                         if cancel.is_cancelled() {
                             return Err(Error::Cancelled);
                         }
-                        if unix_now() > approval.expires_at || unix_now() > run.deadline {
+                        if unix_now() > approval.expires_at {
                             self.journal.save(run, RunState::Executing)?;
                             return Err(Error::Tool("等待操作授权超时".into()));
                         }
@@ -5068,17 +5072,13 @@ impl Supervisor {
                         json!({"tool":call.name,"plugin":plugin,"declaredEffect":"readOnly"}),
                     )?;
                     let registry = self.tools().clone();
-                    let call = call.clone();
-                    return match tokio::time::timeout(
-                        Duration::from_millis(definition.execution.timeout_ms),
-                        registry.call_async(&call.name, &call.arguments, cancel.clone()),
-                    )
-                    .await
+                    return match registry
+                        .call_async(&call.name, &call.arguments, cancel.clone())
+                        .await
                     {
-                        Ok(Ok(value)) => Ok(value),
-                        Ok(Err(Error::Cancelled)) => Err(Error::Cancelled),
-                        Ok(Err(error)) => Err(Error::Tool(error.user_message())),
-                        Err(_) => Err(Error::Tool("只读插件等待超时".into())),
+                        Ok(value) => Ok(value),
+                        Err(Error::Cancelled) => Err(Error::Cancelled),
+                        Err(error) => Err(Error::Tool(error.user_message())),
                     };
                 }
                 let instance = if (matches!(run.source, RunSource::BoundWorkflow { .. })
@@ -5102,6 +5102,11 @@ impl Supervisor {
                     "plugins-global".into()
                 };
                 let attempts = self.journal.attempts(&run.id)?;
+                if attempts.iter().any(|attempt| attempt.outcome == "unknown") {
+                    return Err(Error::NotSubmitted(
+                        "本轮有外部操作尚待核对，此次写入未提交。".into(),
+                    ));
+                }
                 let plan = self.journal.plan(&run.id)?;
                 let completed = |step: &str| {
                     attempts.iter().any(|attempt| {
@@ -5186,7 +5191,7 @@ impl Supervisor {
                         if cancel.is_cancelled() {
                             return Err(Error::Cancelled);
                         }
-                        if unix_now() > approval.expires_at || unix_now() > run.deadline {
+                        if unix_now() > approval.expires_at {
                             self.journal.save(run, RunState::Executing)?;
                             return Err(Error::Tool("等待插件授权超时".into()));
                         }
@@ -5214,108 +5219,145 @@ impl Supervisor {
                     }
                     self.journal.save(run, RunState::Executing)?;
                 }
-                // 提交前复核：等待期间切到只读则本次插件写入不再提交。
-                if self.execution_permission_mode(run)
-                    == operation::permissions::PermissionMode::PlanOnly
-                {
-                    return Err(Error::Tool(
-                        operation::permissions::plan_only_blocked_message().into(),
-                    ));
-                }
-                if !self.config.read().unwrap().plugin_enabled(plugin) {
-                    return Err(Error::Tool("插件已停用".into()));
-                }
-                let current_definition = self
-                    .definition(&call.name, exposed)
-                    .ok_or_else(|| Error::Tool("插件工具已被移除，需要重新确认".into()))?;
-                let approved_catalog = request["catalogVersion"].as_str().unwrap_or_default();
-                if current_definition.source != definition.source
-                    || current_definition.provider_version != definition.provider_version
-                    || hash(&json!(&current_definition)) != approved_catalog
-                {
-                    return Err(Error::Conflict(
-                        "插件版本或工具契约已变化，旧授权已失效".into(),
-                    ));
-                }
-                let definition = &current_definition;
-                let instance = request["instanceId"].as_str().unwrap();
-                self.journal.ensure_current_goal(run)?;
-                let mut attempt = self
-                    .journal
-                    .prepare(run, &call.id, request.clone(), instance)?;
-                while !self.journal.acquire(&attempt)? {
-                    if matches!(run.source, RunSource::BoundWorkflow { .. }) {
-                        attempt.outcome = "notSubmitted".into();
-                        self.journal.attempt(&attempt)?;
-                        return Err(Error::Tool("本项所需资源仍被占用，未重复提交".into()));
-                    }
-                    if cancel.is_cancelled() || unix_now() > run.deadline {
-                        attempt.outcome = "notSubmitted".into();
-                        self.journal.attempt(&attempt)?;
-                        return Err(Error::Cancelled);
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-                attempt.outcome = "running".into();
-                self.journal.attempt(&attempt)?;
-                let registry = self.tools().clone();
-                let call = call.clone();
-                let outcome = tokio::time::timeout(
-                    Duration::from_millis(definition.execution.timeout_ms),
-                    registry.call_async(&call.name, &call.arguments, cancel.clone()),
-                )
-                .await;
-                match outcome {
-                    Ok(Ok(value)) => {
-                        attempt.outcome = match value
-                            .pointer("/verification/status")
-                            .and_then(Value::as_str)
-                        {
-                            Some("succeeded") => "verifiedSucceeded",
-                            Some("failed") => "verifiedFailed",
-                            _ => "completed",
-                        }
-                        .into();
-                        attempt.evidence = value.clone();
-                        self.journal.attempt(&attempt)?;
-                        self.journal.release(&attempt)?;
-                        Ok(value)
-                    }
-                    Ok(Err(Error::NotSubmitted(message))) => {
-                        attempt.outcome = "notSubmitted".into();
-                        attempt.evidence =
-                            json!({"submissionStatus":"notSubmitted","error":message});
-                        self.journal.attempt(&attempt)?;
-                        self.journal.release(&attempt)?;
-                        Err(Error::NotSubmitted(message))
-                    }
-                    Ok(Err(error))
-                        if definition.execution.cancellation
-                            == crate::extension::CancellationMode::Reliable
-                            && !matches!(
-                                error,
-                                Error::Conflict(_) | Error::Http(_) | Error::Timeout(_)
-                            ) =>
-                    {
-                        attempt.outcome = "failed".into();
-                        attempt.evidence =
-                            json!({"error":error.user_message(),"termination":"confirmed"});
-                        self.journal.attempt(&attempt)?;
-                        self.journal.release(&attempt)?;
-                        Err(Error::Tool(error.user_message()))
-                    }
-                    other => {
-                        attempt.outcome = "unknown".into();
-                        attempt.evidence =
-                            json!({"termination":"unconfirmed","result":format!("{other:?}")});
-                        self.journal.attempt(&attempt)?;
-                        Err(Error::Conflict(
-                            "暂时无法确认任务已完成或停止，没有重复运行。".into(),
-                        ))
-                    }
-                }
+                self.invoke_plugin_write(run, call, definition, request, cancel, exposed)
+                    .await
             }
         }
+    }
+
+    async fn invoke_plugin_write(
+        &self,
+        run: &mut Run,
+        call: &ToolCall,
+        definition: &ToolDefinition,
+        request: Value,
+        cancel: &CancellationToken,
+        exposed: &HashSet<String>,
+    ) -> Result<Value> {
+        let instance = request["instanceId"].as_str().unwrap().to_owned();
+        self.journal.ensure_current_goal(run)?;
+        let mut attempt = self.journal.prepare(run, &call.id, request, &instance)?;
+        while !self.journal.acquire(&attempt)? {
+            let error = if cancel.is_cancelled() {
+                Error::Cancelled
+            } else if self.journal.lease_needs_review(&instance)? {
+                Error::NotSubmitted("此执行资源上的前一次操作仍待核对，本次未提交。".into())
+            } else if matches!(run.source, RunSource::BoundWorkflow { .. }) {
+                Error::NotSubmitted("本项所需资源仍被占用，本次未提交。".into())
+            } else {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            };
+            attempt.outcome = "notSubmitted".into();
+            self.journal.attempt(&attempt)?;
+            return Err(error);
+        }
+
+        let ready = (|| {
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            self.journal.ensure_current_goal(run)?;
+            if self.execution_permission_mode(run)
+                == operation::permissions::PermissionMode::PlanOnly
+            {
+                return Err(Error::Tool(
+                    operation::permissions::plan_only_blocked_message().into(),
+                ));
+            }
+            let plugin = definition.source.split(':').nth(1).unwrap_or_default();
+            if !self.config.read().unwrap().plugin_enabled(plugin) {
+                return Err(Error::Tool("插件已停用".into()));
+            }
+            let current = self
+                .definition(&call.name, exposed)
+                .ok_or_else(|| Error::Tool("插件工具已被移除，需要重新确认".into()))?;
+            if current.source != definition.source
+                || current.provider_version != definition.provider_version
+                || attempt.request["catalogVersion"] != hash(&json!(&current))
+            {
+                return Err(Error::Conflict(
+                    "插件版本或工具契约已变化，旧授权已失效".into(),
+                ));
+            }
+            Ok(())
+        })();
+        if let Err(error) = ready {
+            attempt.outcome = "notSubmitted".into();
+            self.journal.attempt(&attempt)?;
+            self.journal.release(&attempt)?;
+            return Err(error);
+        }
+
+        let show_wait = definition.execution.verification == VerificationMode::Job
+            && run.state == RunState::Executing;
+        if show_wait && let Err(error) = self.journal.save(run, RunState::WaitingJob) {
+            self.journal.release(&attempt)?;
+            return Err(error);
+        }
+        attempt.outcome = "running".into();
+        self.journal.attempt(&attempt)?;
+        let registry = self.tools().clone();
+        let response = registry
+            .call_async(&call.name, &call.arguments, cancel.clone())
+            .await;
+        let result = match response {
+            Ok(value) => {
+                attempt.outcome = match value
+                    .pointer("/verification/status")
+                    .and_then(Value::as_str)
+                {
+                    Some("succeeded") => "verifiedSucceeded",
+                    Some("failed") => "verifiedFailed",
+                    _ => "completed",
+                }
+                .into();
+                attempt.evidence = value.clone();
+                self.journal.attempt(&attempt)?;
+                self.journal.release(&attempt)?;
+                Ok(value)
+            }
+            Err(Error::NotSubmitted(message)) => {
+                attempt.outcome = "notSubmitted".into();
+                attempt.evidence = json!({"submissionStatus":"notSubmitted","error":message});
+                self.journal.attempt(&attempt)?;
+                self.journal.release(&attempt)?;
+                Err(Error::NotSubmitted(message))
+            }
+            Err(error)
+                if definition.execution.cancellation
+                    == crate::extension::CancellationMode::Reliable
+                    && !matches!(
+                        &error,
+                        Error::Conflict(_) | Error::Http(_) | Error::Timeout(_) | Error::Storage(_)
+                    ) =>
+            {
+                let message = error.user_message();
+                attempt.outcome = "failed".into();
+                attempt.evidence = json!({"error":message,"termination":"confirmed"});
+                self.journal.attempt(&attempt)?;
+                self.journal.release(&attempt)?;
+                Err(Error::Tool(message))
+            }
+            Err(error) => {
+                let message = error.user_message();
+                attempt.outcome = "unknown".into();
+                attempt.evidence = json!({"termination":"unconfirmed","error":message,"result":format!("{error:?}")});
+                self.journal.attempt(&attempt)?;
+                if matches!(error, Error::Storage(_)) {
+                    Err(error)
+                } else {
+                    Err(Error::ExecutionUnconfirmed(message))
+                }
+            }
+        };
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if show_wait {
+            self.journal.save(run, RunState::Executing)?;
+        }
+        result
     }
 }
 
@@ -5347,6 +5389,12 @@ fn tool_outcome(result: Result<Value>, observed: &str, name: &str) -> Result<Val
             Ok(json!({"ok":true,"observedAt":observed,"value":value}))
         }
         Err(error @ (Error::Cancelled | Error::Storage(_) | Error::Conflict(_))) => Err(error),
+        Err(error @ Error::ExecutionUnconfirmed(_)) => {
+            log::warn!("工具 {name} 的执行结果待核对：{error}");
+            Ok(
+                json!({"ok":false,"observedAt":observed,"outcome":"unknown","retryable":false,"error":error.user_message()}),
+            )
+        }
         Err(error @ Error::NotSubmitted(_)) => {
             log::warn!("工具 {name} 未提交：{error}");
             Ok(

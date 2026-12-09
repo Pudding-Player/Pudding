@@ -98,7 +98,9 @@ impl RunState {
             ),
             Self::AwaitingApproval => matches!(next, Self::Executing | Self::Blocked),
             Self::AwaitingUser => matches!(next, Self::Deciding | Self::Executing),
-            Self::WaitingJob => matches!(next, Self::Verifying | Self::Recovering),
+            Self::WaitingJob => {
+                matches!(next, Self::Executing | Self::Verifying | Self::Recovering)
+            }
             Self::Verifying => matches!(next, Self::Deciding | Self::Executing),
             Self::Recovering => matches!(
                 next,

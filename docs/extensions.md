@@ -256,6 +256,8 @@ BGI 桥仓的 `plugins/bgi` 清单使用 schemaVersion 2，`entry.run` 指向包
 
 插件写工具在调用动作之前明确拒绝时，可返回 `{"submissionStatus":"notSubmitted","error":{"code":"…","message":"…"}}`。MCP 工具通过 `isError: true` 与 `structuredContent` 传递该回执。运行时记录未提交、释放本次执行占用并交给模型解释。该回执不能同时返回 `accepted:true` 或 `jobId`。仅有 HTTP 409、`executed:false`、超时或断线均不构成未提交证明，仍保留结果未知与防重放约束。三月七桥仅为已核实在动作之前拒绝的错误码发出该回执。
 
+Agent 的插件执行和等待不消耗对话的空闲时限。声明 `verification: "job"` 的写工具在同一次调用中等待提供方的任务结果。MCP 执行等待提供方返回、连接结束或用户取消。结果未知时保留执行记录和资源占用，并交给对话继续核对。本轮后续插件写入等待核对。
+
 对声明不可重试的写工具，明确未提交后，同一目标版本、步骤、工具契约和相同参数不会再次派发；执行器直接保留拒绝原因结束，不依赖模型自行记住限制。参数或用户目标变化后重新校验，既定独立步骤使用各自的步骤标识。
 
 启动/提交回执的核验范围与业务结果分开：已确认启动或接纳提交时，桥可返回 `verification.status=succeeded`，并以 `verification.scope=launch/submission` 说明本次工具的完成范围；未确认启动不得带已成功核验。此范围不能证明游戏任务完成。运行时对明确未提交及这两种有限范围的回执复用现有交付复核，核对最终答复中的结果、操作建议和重试次数；只读查询不因此增加复核轮次。
@@ -304,7 +306,7 @@ skills.search、skills.read 和 skills.reference 从首轮可用。名称及简�
 | `completion` | `all` 等全部结束或按条件跳过；`firstHit` 遇首个有效候选即返回，不再等待其他结果。 |
 | `after` | 单项引用前面请求的 ID；所有前置项都有结果后才判断条件，禁止前向引用和循环依赖。 |
 | `when` | `always`、`allSuccess`、`allHits`、`anyHit`、`allEmpty`、`anyError`；除 `always` 外必须有前置项。 |
-| `timeoutMs` | 可选整批等待预算，最少 1000 毫秒。省略时按各来源的等待期限推进，整批受当前任务剩余时间约束。 |
+| `timeoutMs` | 可选整批等待预算，最少 1000 毫秒。省略时等待各来源返回、连接结束或取消。 |
 
 串行与并行、等待全部与提前命中是独立选择。例如并行检索多个必要来源时，应选择 `parallel + all`；多个等价替代来源抢先取得候选时，才适合 `parallel + firstHit`。
 
