@@ -22,6 +22,7 @@ import "./Transcript.css";
 import { useT } from "../../i18n";
 import { useTimestampFormatter } from "../../timestamps";
 import { usePresentedText } from "./usePresentedText";
+import { remarkBareLinkBoundary } from "./remarkBareLinkBoundary";
 import { prepareCjkStrong, remarkCjkStrong } from "./remarkCjkStrong";
 import { useCssPresence } from "@pudding/ui/motion";
 import { useMessage } from "@pudding/ui/overlay/Message";
@@ -501,14 +502,20 @@ const markdownComponents: Components = {
 export const MarkdownText = memo(function MarkdownText({
   text,
   streaming = false,
+  userMessage = false,
 }: {
   text: string;
   streaming?: boolean;
+  userMessage?: boolean;
 }) {
   const prepared = prepareCjkStrong(streaming ? stabilizeMarkdown(text) : text);
   return (
     <Markdown
-      remarkPlugins={[remarkGfm, [remarkCjkStrong, prepared.starts]]}
+      remarkPlugins={[
+        remarkGfm,
+        [remarkCjkStrong, prepared.starts],
+        ...(userMessage ? [remarkBareLinkBoundary] : []),
+      ]}
       components={markdownComponents}
     >
       {prepared.text}
@@ -712,7 +719,7 @@ export const Transcript = memo(function Transcript({
             <div className="message-content">
               {turn.role === "user" ? (
                 <div className="user-message">
-                  <MarkdownText text={copy} />
+                  <MarkdownText text={copy} userMessage />
                 </div>
               ) : (
                 [
