@@ -5081,6 +5081,7 @@ impl Supervisor {
                         Err(error) => Err(Error::Tool(error.user_message())),
                     };
                 }
+                let idle_remaining = run.deadline.saturating_sub(unix_now());
                 let instance = if (matches!(run.source, RunSource::BoundWorkflow { .. })
                     && definition.execution.concurrency
                         != crate::extension::ConcurrencyMode::GameExclusive)
@@ -5219,6 +5220,7 @@ impl Supervisor {
                     }
                     self.journal.save(run, RunState::Executing)?;
                 }
+                run.deadline = unix_now().saturating_add(idle_remaining);
                 self.invoke_plugin_write(run, call, definition, request, cancel, exposed)
                     .await
             }
@@ -5237,19 +5239,48 @@ impl Supervisor {
         let instance = request["instanceId"].as_str().unwrap().to_owned();
         self.journal.ensure_current_goal(run)?;
         let mut attempt = self.journal.prepare(run, &call.id, request, &instance)?;
-        while !self.journal.acquire(&attempt)? {
-            let error = if cancel.is_cancelled() {
-                Error::Cancelled
-            } else if self.journal.lease_needs_review(&instance)? {
-                Error::NotSubmitted("此执行资源上的前一次操作仍待核对，本次未提交。".into())
-            } else if matches!(run.source, RunSource::BoundWorkflow { .. }) {
-                Error::NotSubmitted("本项所需资源仍被占用，本次未提交。".into())
-            } else {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                continue;
-            };
+        let idle_wait = Duration::from_secs(run.deadline.saturating_sub(unix_now()).max(0) as u64);
+        let mut wait_deadline = None;
+        let acquired = loop {
+            if cancel.is_cancelled() {
+                break Err(Error::Cancelled);
+            }
+            if wait_deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+                break Err(Error::NotSubmitted("等待执行资源超过空闲时限。".into()));
+            }
+            if self.journal.acquire(&attempt)? {
+                break Ok(());
+            }
+            if self.journal.lease_needs_review(&instance)? {
+                break Err(Error::NotSubmitted(
+                    "此执行资源上的前一次操作仍待核对。".into(),
+                ));
+            }
+            if matches!(run.source, RunSource::BoundWorkflow { .. }) {
+                break Err(Error::NotSubmitted("本项所需资源仍被占用。".into()));
+            }
+            if run.state == RunState::Executing {
+                self.journal.save(run, RunState::WaitingResource)?;
+            }
+            let now = tokio::time::Instant::now();
+            let deadline = *wait_deadline.get_or_insert_with(|| now + idle_wait);
+            tokio::select! {
+                _ = cancel.cancelled() => break Err(Error::Cancelled),
+                _ = tokio::time::sleep_until(deadline.min(now + Duration::from_millis(100))) => {}
+            }
+        };
+        if let Err(error) = acquired {
             attempt.outcome = "notSubmitted".into();
             self.journal.attempt(&attempt)?;
+            if run.state == RunState::WaitingResource && !cancel.is_cancelled() {
+                self.journal.save(run, RunState::Executing)?;
+            }
+            return Err(error);
+        }
+        if run.state == RunState::WaitingResource
+            && let Err(error) = self.journal.save(run, RunState::Executing)
+        {
+            self.journal.release(&attempt)?;
             return Err(error);
         }
 

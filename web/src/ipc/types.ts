@@ -198,6 +198,7 @@ export interface TaskInfo {
     | "executing"
     | "awaitingUser"
     | "awaitingApproval"
+    | "waitingResource"
     | "waitingJob"
     | "verifying"
     | "recovering"

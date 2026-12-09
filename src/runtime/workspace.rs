@@ -30,7 +30,6 @@ use crate::{
 
 const WRITE_LIMIT: usize = 2 * 1024 * 1024;
 const COMMAND_LIMIT: usize = 32 * 1024;
-const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const MAX_TIMEOUT_MS: u64 = 3_600_000;
 const DEFAULT_OUTPUT_LIMIT: usize = 256 * 1024;
 const MAX_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
@@ -225,8 +224,7 @@ impl Workspace {
         }
         let timeout_ms = arguments["timeoutMs"]
             .as_u64()
-            .unwrap_or(DEFAULT_TIMEOUT_MS)
-            .clamp(1_000, MAX_TIMEOUT_MS);
+            .map(|ms| ms.clamp(1_000, MAX_TIMEOUT_MS));
         let output_limit = arguments["maxOutputChars"]
             .as_u64()
             .unwrap_or(DEFAULT_OUTPUT_LIMIT as u64)
@@ -292,48 +290,39 @@ impl Workspace {
 
         // 先丢 Job 让它连带终止所有派生进程，再收 PowerShell 本体；派生进程若仍
         // 持有 stdout 句柄，reader 会等到管道关闭才退出。
-        let wait = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
+        let wait = async {
             tokio::select! {
                 _ = cancel.cancelled() => Err(Error::Cancelled),
                 status = child.wait() => status.map_err(Error::from),
             }
-        });
-        let status = match wait.await {
-            Ok(Ok(status)) => status,
-            Ok(Err(Error::Cancelled)) => {
+        };
+        let outcome = match timeout_ms {
+            Some(ms) => tokio::time::timeout(Duration::from_millis(ms), wait)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(Error::Timeout(format!(
+                        "PowerShell 已达到本次指定的执行时限（{ms} ms）"
+                    )))
+                }),
+            None => wait.await,
+        };
+        let status = match outcome {
+            Ok(status) => status,
+            Err(error) => {
                 drop(constraint);
                 let _ = child.kill().await;
                 let _ = child.wait().await;
                 if let Some(span) = &mut observed {
-                    span.finish("cancelled", Value::Null);
-                }
-                let _ = stdout_task.await;
-                let _ = stderr_task.await;
-                return Err(Error::Cancelled);
-            }
-            Ok(Err(error)) => {
-                drop(constraint);
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                if let Some(span) = &mut observed {
-                    span.finish("failed", Value::Null);
+                    let outcome = match &error {
+                        Error::Cancelled => "cancelled",
+                        Error::Timeout(_) => "timeout",
+                        _ => "failed",
+                    };
+                    span.finish(outcome, Value::Null);
                 }
                 let _ = stdout_task.await;
                 let _ = stderr_task.await;
                 return Err(error);
-            }
-            Err(_) => {
-                drop(constraint);
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                if let Some(span) = &mut observed {
-                    span.finish("timeout", Value::Null);
-                }
-                let _ = stdout_task.await;
-                let _ = stderr_task.await;
-                return Err(Error::Tool(format!(
-                    "PowerShell 执行超时（{timeout_ms} ms）"
-                )));
             }
         };
         if let Some(span) = &mut observed {
@@ -718,7 +707,7 @@ impl Tool for WorkspaceShellTool {
         ToolDefinition {
             name: "workspace.shell".into(),
             label: "执行 PowerShell".into(),
-            description: "执行一段 PowerShell；此工具可写入和启动进程，按高风险操作核对目标范围。只读文件定位优先用 workspace.list/search/read，应用资源优先用其专用接口；必要时才在已确认的相关目录执行命令，不为查应用配置递归扫描整个用户目录或磁盘。可选 cwd（默认软件目录）、timeoutMs（默认 120000，最大 3600000）与 maxOutputChars（默认 262144，最大 8388608）。".into(),
+            description: "执行一段 PowerShell；此工具可写入和启动进程，按高风险操作核对目标范围。只读文件定位优先用 workspace.list/search/read，应用资源优先用其专用接口；必要时才在已确认的相关目录执行命令，不为查应用配置递归扫描整个用户目录或磁盘。可选 cwd（默认软件目录）与 maxOutputChars（默认 262144，最大 8388608）。timeoutMs 仅在显式指定执行时限时生效，省略时等待命令退出或用户停止。".into(),
             input_schema: json!({"type":"object","properties":{
                 "command":{"type":"string","description":"一段 PowerShell 脚本"},
                 "cwd":{"type":"string","description":"工作目录，绝对或相对路径，默认软件目录"},
@@ -735,9 +724,6 @@ impl Tool for WorkspaceShellTool {
                 concurrency_safe: false,
                 deferred: false,
                 always_load: true,
-                // 外层运行时按这个预算包住调用（runtime/mod.rs 的写路径 timeout），
-                // 因此取最大值，让 shell 自身的 timeoutMs 决定真实超时。
-                timeout_ms: MAX_TIMEOUT_MS,
                 max_result_chars: 32_000,
                 search_hint: Some("执行 PowerShell".into()),
                 cancellation: crate::extension::CancellationMode::Reliable,

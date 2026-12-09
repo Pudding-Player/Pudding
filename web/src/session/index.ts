@@ -27,6 +27,7 @@ export const taskLabels: Record<string, string> = {
   executing: "正在执行",
   awaitingUser: "等待补充信息",
   awaitingApproval: "等待确认操作",
+  waitingResource: "等待执行资源",
   waitingJob: "等待工具完成",
   verifying: "正在核对结果",
   recovering: "正在恢复运行状态",
@@ -67,8 +68,10 @@ export function phaseLabel(task?: TaskInfo): string | undefined {
       return "正在检查运行条件";
     case "cancelling":
       return "正在停止";
+    case "waitingResource":
+      return taskLabels.waitingResource;
     case "waitingJob":
-      return "等待工具完成";
+      return taskLabels.waitingJob;
     case "verifying":
       return "正在核对结果";
     case "recovering":

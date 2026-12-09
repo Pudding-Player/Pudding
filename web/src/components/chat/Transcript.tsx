@@ -685,14 +685,21 @@ export const Transcript = memo(function Transcript({
             part.kind === "context" && part.activity.state === "running",
         );
         const knownTool = runningTool && knownCalls.get(runningTool.id);
-        const label = runningTool
-          ? (knownTool?.displayLabel ??
-            toolLabels[runningTool.name] ??
-            runningTool.name)
-          : compacting
-            ? t.context.compacting
-            : (phase ?? t.transcript.thinkingRunning);
-        const subject = runningTool && subjectOf(runningTool.arguments);
+        const waitingForResource = active && task?.state === "waitingResource";
+        const label =
+          waitingForResource && phase
+            ? phase
+            : runningTool
+              ? (knownTool?.displayLabel ??
+                toolLabels[runningTool.name] ??
+                runningTool.name)
+              : compacting
+                ? t.context.compacting
+                : (phase ?? t.transcript.thinkingRunning);
+        const subject =
+          !waitingForResource &&
+          runningTool &&
+          subjectOf(runningTool.arguments);
         const elapsed = isRunLast[index]
           ? elapsedLabel(turn, task, t)
           : undefined;

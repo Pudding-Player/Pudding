@@ -11,6 +11,7 @@ pub enum RunState {
     AwaitingUser,
     AwaitingApproval,
     Executing,
+    WaitingResource,
     WaitingJob,
     Verifying,
     Recovering,
@@ -58,6 +59,7 @@ impl RunState {
             Self::AwaitingUser => "等待你补充信息",
             Self::AwaitingApproval => "等待你确认更改",
             Self::Executing => "正在执行",
+            Self::WaitingResource => "等待执行资源",
             Self::WaitingJob => "等待工具完成",
             Self::Verifying => "正在核对结果",
             Self::Recovering => "正在恢复运行状态",
@@ -92,12 +94,14 @@ impl RunState {
                 next,
                 Self::AwaitingApproval
                     | Self::AwaitingUser
+                    | Self::WaitingResource
                     | Self::WaitingJob
                     | Self::Deciding
                     | Self::Verifying
             ),
             Self::AwaitingApproval => matches!(next, Self::Executing | Self::Blocked),
             Self::AwaitingUser => matches!(next, Self::Deciding | Self::Executing),
+            Self::WaitingResource => next == Self::Executing,
             Self::WaitingJob => {
                 matches!(next, Self::Executing | Self::Verifying | Self::Recovering)
             }
