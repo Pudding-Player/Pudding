@@ -71,6 +71,59 @@ async fn web_diff_reads_changes_without_extraction_and_tracks_unread_lines() {
     assert!(fixture.requests.lock().unwrap().is_empty());
     supervisor.shutdown();
 }
+
+#[tokio::test]
+async fn attached_diff_continues_before_tool_discovery_and_stops_repeated_checkpoint() {
+    let fixture = ModelFixture::new(|_| panic!("cached diff must not call a model"));
+    let supervisor = supervisor(&fixture);
+    let mut run = supervisor
+        .journal
+        .create("核对改动", "attached-diff", "attached-diff", 60, None)
+        .unwrap();
+    let url = "https://github.com/org/project/pull/24.diff";
+    let diff = "diff --git a/view.js b/view.js\n--- a/view.js\n+++ b/view.js\n@@ -1 +1 @@\n-old()\n+newValue()\n";
+    source_at(&supervisor, &run, url, diff);
+    let call = ToolCall {
+        id: "attached-page".into(),
+        name: "web.fetch".into(),
+        arguments: json!({"url":url,"mode":"diff","lineCount":3}),
+    };
+    let cancel = CancellationToken::new();
+    let first = supervisor.web_tool(&run, &call, &cancel).await.unwrap();
+    supervisor
+        .record_retrieval_page(&run, &call, &json!({"ok":true,"value":first}))
+        .unwrap();
+    assert!(
+        supervisor
+            .retrieval_checkpoint(&run, json!("先下结论"))
+            .unwrap()
+            .is_some()
+    );
+    let error = supervisor
+        .retrieval_checkpoint(&run, json!("还是下结论"))
+        .unwrap_err();
+    assert!(error.user_message().contains("检索范围没有推进"));
+    let continued = supervisor
+        .continue_retrieval(&mut run, &json!({}), 4096, &cancel, &mut HashSet::new())
+        .await
+        .unwrap();
+    assert_eq!(continued["stopReason"], "exhausted");
+    assert_eq!(continued["pages"][0]["arguments"]["startLine"], 4);
+    assert!(
+        continued["pages"][0]["value"]["pageText"]
+            .as_str()
+            .unwrap()
+            .contains("+newValue()")
+    );
+    assert!(
+        supervisor
+            .retrieval_checkpoint(&run, json!("完整结论"))
+            .unwrap()
+            .is_none()
+    );
+    assert!(fixture.requests.lock().unwrap().is_empty());
+    supervisor.shutdown();
+}
 fn call() -> ToolCall {
     ToolCall {
         id: "web-fetch".into(),

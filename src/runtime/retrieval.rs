@@ -162,10 +162,31 @@ impl Supervisor {
         if pending.is_empty() {
             return Ok(None);
         }
+        let last_observation = self
+            .journal
+            .latest_run_event_data(run, "tool.completed")?
+            .map(|event| contracts::progress_value(&event["result"]));
+        let state = hash(
+            &json!({"goalRevision":run.goal_revision,"pending":pending,"lastObservation":last_observation}),
+        );
+        if self
+            .journal
+            .latest_run_event_data(run, "retrieval.completion.reopened")?
+            .is_some_and(|event| event["state"].as_str() == Some(state.as_str()))
+        {
+            self.journal.emit(
+                run,
+                "retrieval.completion.stalled",
+                json!({"pending":pending,"state":state}),
+            )?;
+            return Err(Error::Tool(
+                "检索范围没有推进，资料未读完，未提交结论。".into(),
+            ));
+        }
         self.journal.emit(
             run,
             "retrieval.completion.reopened",
-            json!({"pending":pending,"uncommittedDraft":draft}),
+            json!({"pending":pending,"uncommittedDraft":draft,"state":state}),
         )?;
         Ok(Some(message(
             Role::Context,
@@ -340,7 +361,20 @@ impl Supervisor {
                     "retrieval.page.started",
                     json!({"scopeId":id,"tool":call.name,"arguments":call.arguments}),
                 )?;
-                let result = match self.tool(run, &call, &policy, cancel, exposed).await {
+                let result = if call.name == "web.fetch"
+                    && call.arguments["sourceId"].is_string()
+                    && call.arguments["refresh"] == false
+                    && matches!(call.arguments["mode"].as_str(), Some("raw" | "diff"))
+                {
+                    // The active goal already has this exact immutable source. Continue
+                    // it through the web reader's permission and artifact checks even
+                    // when the initial page was attached before model tool discovery.
+                    self.journal.ensure_execution_scope(run, false)?;
+                    self.web_tool(run, &call, cancel).await
+                } else {
+                    self.tool(run, &call, &policy, cancel, exposed).await
+                };
+                let result = match result {
                     Ok(value) => value,
                     Err(Error::Cancelled) => return Err(Error::Cancelled),
                     Err(error) => {
