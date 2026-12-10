@@ -239,7 +239,7 @@ export function useConversationScroll(
     const onActivityToggle = (event: MouseEvent) => {
       if (!(event.target instanceof Element)) return;
       const summary = event.target.closest(
-        ".process-disclosure-summary[aria-expanded]",
+        ".process-disclosure-summary[aria-expanded], .operation-row[aria-expanded]",
       );
       if (!summary) return;
       if (summary.getAttribute("aria-expanded") === "true") {
@@ -262,6 +262,7 @@ export function useConversationScroll(
       detached = true;
       velocity = 0;
       userScroll = false;
+      newContent = false;
       request();
     };
     const observer = new ResizeObserver(request);
@@ -272,7 +273,9 @@ export function useConversationScroll(
       newContent ||= records.some((record) => {
         const node = record.target;
         const element = node instanceof Element ? node : node.parentElement;
-        return !element?.closest(".process-disclosure");
+        return !element?.closest(
+          ".process-disclosure, .activity-disclosure-motion",
+        );
       });
       request();
     });

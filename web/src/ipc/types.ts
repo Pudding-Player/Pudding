@@ -167,6 +167,8 @@ export interface MessageInfo {
     protocol: string;
     blocks?: unknown[];
     text?: string;
+    /** 流式响应的思考用时（秒）；非流式响应没有。 */
+    seconds?: number;
   };
 }
 export interface ContextActivity {

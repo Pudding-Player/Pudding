@@ -165,11 +165,13 @@
   background: transparent;
 }
 
+.process-row,
 .process-disclosure,
 .process-disclosure-body {
   min-width: 0;
 }
 
+.process-row,
 .process-disclosure-body {
   margin-block-end: 2px;
 }
@@ -217,11 +219,14 @@
   font-variant-numeric: tabular-nums;
 }
 
-.process-disclosure-label[role="status"] {
+.process-disclosure-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.process-disclosure-label[role="status"] {
   animation: none;
 }
 
@@ -257,6 +262,7 @@
 }
 
 .process-caret {
+  flex: none;
   opacity: 0.6;
 }
 
@@ -266,8 +272,18 @@
   }
 }
 
+/* 工具组和单行操作本身就是折叠入口，箭头保持可见。 */
+.tool-group .process-caret,
+.operation .process-caret {
+  opacity: 0.6;
+}
+
 .process-disclosure-summary:is(:hover, :focus-visible) .process-caret,
-.process-disclosure[data-expanded="true"] .process-caret {
+.operation-row:is(:hover, :focus-visible) .process-caret,
+.process-disclosure-body[data-expanded="true"]
+  > .process-disclosure-summary
+  .process-caret,
+.operation[data-expanded="true"] .process-caret {
   opacity: 1;
 }
 
@@ -344,50 +360,139 @@
   overflow-wrap: anywhere;
 }
 
-.activity-item-heading {
+/* 单行操作 */
+.operation {
+  min-width: 0;
+}
+
+.operation-row {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 8px;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% + 16px);
+  max-width: none;
+  min-height: 28px;
+  margin-inline: -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--secondary);
+  text-align: left;
+  font-size: var(--font-meta);
+}
+
+/* 工具组摘要与它下面的操作行共用同一套悬停和聚焦区域。 */
+.tool-group > .process-disclosure-body > .process-disclosure-summary {
+  width: calc(100% + 16px);
+  max-width: none;
+  margin-inline: -8px;
+  padding: 0 8px;
+}
+
+.tool-group
+  > .process-disclosure-body
+  > .process-disclosure-summary:is(:hover, :focus-visible),
+.operation-row:is(:hover, :focus-visible) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.tool-group
+  > .process-disclosure-body
+  > .process-disclosure-summary:focus-visible,
+.operation-row:focus-visible {
+  outline: 0;
+  box-shadow: inset 0 0 0 2px
+    color-mix(in srgb, var(--chat-user) 68%, transparent);
+}
+
+.operation-row > .activity-spinner {
+  margin: 1px;
+}
+
+.operation-marker {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 4px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+
+.operation-marker[data-failed="true"] {
+  background: var(--text);
+}
+
+.operation-label {
+  flex: none;
+}
+
+.operation-subject {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.operation-status {
+  flex: none;
+  color: var(--muted);
+}
+
+.operation-caret {
+  margin-left: auto;
+}
+
+.operation-detail {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  margin: 2px 0 8px 22px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.operation-invocation {
   margin: 0;
   color: var(--muted);
   font-size: var(--font-meta);
 }
 
-.activity-item-heading strong {
+.operation-tool {
   color: var(--secondary);
-  font-weight: 500;
 }
 
-.activity-subdetails + .activity-subdetails {
-  margin-top: 8px;
-}
-
-.activity-subsummary {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 26px;
+.operation-output {
+  max-height: 320px;
   padding: 0;
   border: 0;
   background: transparent;
+  color: var(--muted);
+  font:
+    14px/1.65 "Cascadia Code",
+    Consolas,
+    monospace;
+}
+
+/* 思考 */
+.thinking-title {
+  flex: none;
   color: var(--secondary);
-  font-size: 14px;
-  cursor: pointer;
 }
 
-.activity-subsummary:hover {
-  color: var(--text);
+.thinking-seconds {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
-.activity-subdetails .sd-chevron {
-  width: 14px;
-  height: 14px;
-}
-
-.activity-item pre {
-  max-height: 240px;
-  overflow: auto;
+/* 运行状态行 */
+.process-status {
+  cursor: default;
 }
 
 .activity-spinner {

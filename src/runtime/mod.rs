@@ -47,6 +47,27 @@ use types::*;
 /// 增量帧攒够一批再写 SQLite。
 const DELTA_BATCH_CHARS: usize = 240;
 const DELTA_BATCH_INTERVAL: Duration = Duration::from_millis(150);
+/// 攒批中的增量；用普通 Mutex 保持 future 为 Send。
+struct DeltaBatch(Mutex<(String, std::time::Instant)>);
+
+impl DeltaBatch {
+    fn new() -> Self {
+        Self(Mutex::new((String::new(), std::time::Instant::now())))
+    }
+    /// 攒够字数或间隔到期时交出这一段，否则继续攒。
+    fn push(&self, text: &str) -> Option<String> {
+        let mut guard = self.0.lock().unwrap();
+        guard.0.push_str(text);
+        if guard.0.chars().count() < DELTA_BATCH_CHARS && guard.1.elapsed() < DELTA_BATCH_INTERVAL {
+            return None;
+        }
+        guard.1 = std::time::Instant::now();
+        Some(std::mem::take(&mut guard.0))
+    }
+    fn take(&self) -> String {
+        std::mem::take(&mut self.0.lock().unwrap().0)
+    }
+}
 /// 输出被截断后最多再续写几次。
 const MAX_TRUNCATION_RECOVERIES: usize = 3;
 
@@ -2473,8 +2494,8 @@ impl Supervisor {
                 )?;
                 let mut emitted = false;
                 let mut partial_text = String::new();
-                // 增量帧攒批写 SQLite；用普通 Mutex 保持 future 为 Send。
-                let batch = std::sync::Mutex::new((String::new(), std::time::Instant::now()));
+                let text_batch = DeltaBatch::new();
+                let mut reasoning_started = false;
                 let model_started = std::time::Instant::now();
                 let request_id = self.journal.begin_model_request(
                     run,
@@ -2491,28 +2512,35 @@ impl Supervisor {
                         candidate_definitions,
                         gateway::supports_tool_mask(&candidate).then_some(candidate_names),
                         cancel,
-                        |text| {
-                            if text.is_empty() {
-                                return Ok(());
-                            }
-                            emitted = true;
-                            partial_text.push_str(text);
-                            let text = {
-                                let mut guard = batch.lock().unwrap();
-                                guard.0.push_str(text);
-                                if guard.0.chars().count() < DELTA_BATCH_CHARS
-                                    && guard.1.elapsed() < DELTA_BATCH_INTERVAL
-                                {
+                        |delta| match delta {
+                            gateway::Delta::Text(text) => {
+                                if text.is_empty() {
                                     return Ok(());
                                 }
-                                guard.1 = std::time::Instant::now();
-                                std::mem::take(&mut guard.0)
-                            };
-                            self.journal.emit(
-                                run,
-                                "assistant.delta",
-                                json!({"text":text,"turn":run.decisions,"model":candidate.id,"requestId":request_id}),
-                            )
+                                emitted = true;
+                                partial_text.push_str(text);
+                                // 攒够一批再写事件库。
+                                match text_batch.push(text) {
+                                    Some(text) => self.journal.emit(
+                                        run,
+                                        "assistant.delta",
+                                        json!({"text":text,"turn":run.decisions,"model":candidate.id,"requestId":request_id}),
+                                    ),
+                                    None => Ok(()),
+                                }
+                            }
+                            // 界面只显示思考状态与用时，推理文本不离开运行时。
+                            gateway::Delta::Reasoning => {
+                                if !reasoning_started {
+                                    reasoning_started = true;
+                                    self.journal.emit(
+                                        run,
+                                        "assistant.reasoning.started",
+                                        json!({"turn":run.decisions,"model":candidate.id,"requestId":request_id}),
+                                    )?;
+                                }
+                                Ok(())
+                            }
                         },
                     )).await;
                 gateway_activity.finish(trace::result_outcome(&result), Value::Null);
@@ -2531,7 +2559,7 @@ impl Supervisor {
                 self.journal
                     .finish_model_request(&request_id, candidate.protocol, &result)?;
                 // 本轮失败或中途停止时，也把模型已经产生的正文发出去。
-                let tail = std::mem::take(&mut batch.lock().unwrap().0);
+                let tail = text_batch.take();
                 if !tail.is_empty() {
                     self.journal.emit(
                         run,

@@ -153,6 +153,7 @@ export function ChatPage({
     messages,
     task,
     stream,
+    thinking,
     contextActivities,
     toolActivities,
     contextUsage,
@@ -611,6 +612,7 @@ export function ChatPage({
                 <Transcript
                   messages={messages}
                   stream={stream}
+                  thinking={thinking}
                   phase={phase}
                   seconds={elapsed}
                   running={busy}

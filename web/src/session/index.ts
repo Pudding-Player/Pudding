@@ -99,6 +99,8 @@ export interface Snapshot {
   messages: MessageInfo[];
   task: TaskInfo | undefined;
   stream: string;
+  /** 当前运行的模型正在思考；每次响应结束后清掉，用时随消息里的 reasoning 给出。 */
+  thinking: boolean;
   contextActivities: ContextActivity[];
   toolActivities: ReadonlyMap<string, ToolActivity>;
   executionReviews: ExecutionReview[];
@@ -116,6 +118,7 @@ const empty: Snapshot = {
   messages: [],
   task: undefined,
   stream: "",
+  thinking: false,
   contextActivities: [],
   toolActivities: new Map(),
   executionReviews: [],
@@ -140,6 +143,7 @@ class Session {
     string,
     Array<{ sequence: number; text: string }>
   >();
+  private thinkingRuns = new Set<string>();
   private streamBoundaries = new Map<string, number>();
   private questions = new Map<string, string>();
   /** key = `${runId}:${requestId}`，只存 open 请求。 */
@@ -196,6 +200,7 @@ class Session {
     if (run.state === "cancelling" || run.state === "cancelled")
       this.cancelledRuns.add(run.id);
     if (!isRunning(run)) {
+      this.thinkingRuns.delete(run.id);
       this.approvals.delete(run.id);
       this.questions.delete(run.id);
       for (const key of [...this.questionRequests.keys()])
@@ -386,6 +391,7 @@ class Session {
     this.runs.clear();
     this.pendingRuns.clear();
     this.streams.clear();
+    this.thinkingRuns.clear();
     this.streamBoundaries.clear();
     this.questions.clear();
     this.questionRequests.clear();
@@ -417,6 +423,7 @@ class Session {
               messages: history.messages,
               executionReviews: history.executionReviews ?? [],
               stream: this.streamFor(task?.id),
+              thinking: task ? this.thinkingRuns.has(task.id) : false,
               questionRequests: [...this.questionRequests.values()],
               contextActivities: [...this.contextActivities.values()].map(
                 (activity) => ({ ...activity }),
@@ -431,6 +438,7 @@ class Session {
             // 事件窗口被裁过，游标已经对不上：重取消息快照并从头续流。
             this.cursor = 0;
             this.streams.clear();
+            this.thinkingRuns.clear();
             this.contextActivities.clear();
             this.contextActivityBoundary = 0;
             this.toolActivities.clear();
@@ -483,10 +491,14 @@ class Session {
               });
               this.streams.set(event.runId, stream);
             }
+            // 思考只报状态：每次模型响应开始时出现，由紧随其后的 assistant.completed 收尾。
+            if (event.kind === "assistant.reasoning.started")
+              this.thinkingRuns.add(event.runId);
             if (event.kind === "assistant.completed") {
               // Each completion closes only its own model response. A later
               // delta in this batch belongs to the next response, not this one.
               this.streams.delete(event.runId);
+              this.thinkingRuns.delete(event.runId);
               refresh = true;
             }
             if (event.kind === "shortcut.proposed")
@@ -615,6 +627,7 @@ class Session {
                 : {}),
               task,
               stream: this.streamFor(task?.id),
+              thinking: task ? this.thinkingRuns.has(task.id) : false,
               contextActivities: [...this.contextActivities.values()].map(
                 (activity) => ({ ...activity }),
               ),

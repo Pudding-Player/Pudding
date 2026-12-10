@@ -587,6 +587,7 @@ fn gemini_reasoning(parts: &[Value]) -> Option<Reasoning> {
         protocol: ModelProtocol::Gemini,
         blocks: signatures,
         text,
+        seconds: None,
     })
 }
 
@@ -597,6 +598,7 @@ fn display_reasoning(protocol: ModelProtocol, text: Option<&str>) -> Option<Reas
         protocol,
         blocks: vec![],
         text: text.to_owned(),
+        seconds: None,
     })
 }
 
@@ -617,6 +619,7 @@ fn chat_reasoning(message: &Value) -> Option<Reasoning> {
         protocol: ModelProtocol::OpenaiChat,
         blocks: vec![Value::Object(original)],
         text,
+        seconds: None,
     })
 }
 
@@ -642,6 +645,7 @@ fn responses_reasoning(output: &[Value]) -> Option<Reasoning> {
         protocol: ModelProtocol::OpenaiResponses,
         blocks: kept,
         text,
+        seconds: None,
     })
 }
 
@@ -672,6 +676,7 @@ fn anthropic_reasoning(blocks: &[Value]) -> Option<Reasoning> {
         protocol: ModelProtocol::AnthropicMessages,
         blocks: kept,
         text,
+        seconds: None,
     })
 }
 
