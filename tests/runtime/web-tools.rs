@@ -5,9 +5,15 @@ use super::*;
 async fn web_search_cache_is_independent_of_model_protocol_and_has_no_model_usage() {
     let fixture = ModelFixture::new(|_| panic!("search must not call the chat model"));
     let supervisor = supervisor(&fixture);
-    supervisor.config.write().unwrap().models[0]
-        .options
-        .legacy_web_provider = Some(json!("disabled"));
+    {
+        let mut config = supervisor.config.write().unwrap();
+        config.models[0].options.legacy_web_provider = Some(json!("disabled"));
+        config.runtime.web_search = Some(policy::WebSearchConfig {
+            provider: "fixture".into(),
+            endpoint: "http://127.0.0.1:1".into(),
+            api_key: String::new(),
+        });
+    }
     let run = supervisor
         .journal
         .create(
@@ -20,7 +26,8 @@ async fn web_search_cache_is_independent_of_model_protocol_and_has_no_model_usag
         .unwrap();
     let full = json!({"backend":"fixture","complete":true,"untrusted":true,"verified":false,"retrievedAt":unix_now(),
         "items":[{"title":"Primary source","url":"https://docs.example.org/contract","excerpt":"A contract condition is documented here. ".repeat(1800)}],"providerSummary":""});
-    let key = hash(&json!({"tool":"web.search","arguments":{"query":"contract"}}));
+    let key =
+        hash(&json!({"tool":"web.search","service":"fixture","arguments":{"query":"contract"}}));
     let compact = supervisor
         .compact_search(&run, &json!({"query":"contract","maxTokens":256}), full)
         .unwrap();
@@ -46,6 +53,7 @@ async fn web_search_cache_is_independent_of_model_protocol_and_has_no_model_usag
         .web_tool(&run, &call, &CancellationToken::new())
         .await
         .unwrap();
+    assert_eq!(short["cacheHit"], true);
     assert_eq!(large["cacheHit"], true);
     assert!(
         large["items"][0]["excerpt"].as_str().unwrap().len()

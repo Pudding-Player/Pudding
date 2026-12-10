@@ -395,7 +395,7 @@ async fn plugin_rejected_submission_is_distinct_from_unknown_write() {
                 "不同参数重新校验而不沿用拒绝"
             );
         } else {
-            assert!(matches!(outcome, Err(Error::Conflict(_))));
+            assert!(matches!(outcome, Err(Error::ExecutionUnconfirmed(_))));
             assert_eq!(attempts[0].outcome, "unknown");
         }
         supervisor.shutdown();

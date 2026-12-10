@@ -116,6 +116,8 @@ async fn context_usage_only_changes_after_a_completed_primary_response() {
     assert_eq!(run.context_tokens, 3000);
     assert_eq!(run.cache_read_tokens, 500);
     assert_eq!(fixture.task_requests().len(), 3);
+    assert_eq!(fixture.requests.lock().unwrap().len(), 3);
+    finish_memory_review(&supervisor, &run).await;
     assert_eq!(fixture.requests.lock().unwrap().len(), 4);
     let usage = supervisor.journal.model_usage(&run.id).unwrap();
     assert_eq!(
@@ -132,15 +134,16 @@ async fn context_usage_only_changes_after_a_completed_primary_response() {
 }
 
 #[tokio::test]
-async fn greeting_only_offers_discovery_and_does_not_load_plugin_manuals() {
+async fn greeting_keeps_tools_small_and_does_not_load_plugin_manuals() {
     let fixture = ModelFixture::new(|request| {
         let tools = request["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 5);
         for name in [
             "tools.search",
             "skills.search",
             "skills.read",
             "skills.reference",
+            "user.ask",
         ] {
             assert!(
                 tools
@@ -162,25 +165,13 @@ async fn greeting_only_offers_discovery_and_does_not_load_plugin_manuals() {
         .load_mcp_instructions("bgi", "bridge", &"PLUGIN_MANUAL_BODY".repeat(200))
         .unwrap();
     supervisor.extensions.write().unwrap().skills = Arc::new(skills);
-    {
-        let mut config = supervisor.config.write().unwrap();
-        config.plugins.enabled.push("bgi".into());
-    }
-    let definitions = supervisor.definitions(&HashSet::new());
-    let policy = tool_policy::TurnTools::new(
-        &definitions,
-        &[],
-        &HashSet::new(),
-        operation::permissions::PermissionMode::FullAccess,
-        false,
-    );
-    let previous = definitions
-        .iter()
-        .filter(|d| policy.allows(d))
-        .cloned()
-        .collect::<Vec<_>>();
-    let offered = policy.select(&definitions);
-    assert!(context::estimate_tool_tokens(&offered) < context::estimate_tool_tokens(&previous) / 4);
+    supervisor
+        .config
+        .write()
+        .unwrap()
+        .plugins
+        .enabled
+        .push("bgi".into());
     let mut run = supervisor
         .journal
         .create("你好", "light-greeting", "light-greeting", 60, None)
@@ -197,14 +188,15 @@ async fn greeting_only_offers_discovery_and_does_not_load_plugin_manuals() {
         .iter()
         .find(|event| event.kind == "context.request.profile")
         .unwrap();
-    assert_eq!(profile.data["declaredTools"], 4);
+    assert_eq!(profile.data["declaredTools"], 5);
     assert_eq!(
         profile.data["toolNames"],
         json!([
             "skills.read",
             "skills.reference",
             "skills.search",
-            "tools.search"
+            "tools.search",
+            "user.ask"
         ])
     );
     assert!(profile.data["toolSchemaEstimatedTokens"].as_u64().unwrap() < 1200);

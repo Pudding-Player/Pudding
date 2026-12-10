@@ -283,6 +283,29 @@ fn supervisor(fixture: &ModelFixture) -> Arc<Supervisor> {
     supervisor
 }
 
+async fn finish_memory_review(supervisor: &Arc<Supervisor>, run: &Run) {
+    assert_eq!(
+        supervisor.memory.pending().unwrap().as_deref(),
+        Some(run.id.as_str())
+    );
+    supervisor.schedule_memory_learning().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while supervisor.memory_learning.lock().unwrap().is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("background memory review must finish");
+    assert_eq!(
+        supervisor
+            .memory
+            .learning_status(&run.id)
+            .unwrap()
+            .as_deref(),
+        Some("complete")
+    );
+}
+
 #[tokio::test]
 async fn followup_skill_and_real_user_inputs_are_disclosed_only_when_requested() {
     let mut turn = 0;
@@ -800,6 +823,7 @@ async fn standalone_shortcut_skill_saves_once_without_scope_model_or_execution()
     assert_eq!(run.state, RunState::Succeeded);
     assert_eq!(changes.load(Ordering::SeqCst), 0);
     assert_eq!(fixture.task_requests().len(), 1);
+    assert_eq!(fixture.requests.lock().unwrap().len(), 1);
     let events = supervisor.journal.events(&run.conversation_id, 0).unwrap();
     let saved = events
         .iter()
@@ -827,7 +851,7 @@ async fn standalone_shortcut_skill_saves_once_without_scope_model_or_execution()
             .as_array()
             .unwrap()
             .len(),
-        2
+        1
     );
 }
 
@@ -1181,7 +1205,7 @@ async fn repeated_identical_calls_report_to_main_model_without_concluding_task()
             .unwrap();
         let result: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
         assert_eq!(result["ok"], false);
-        assert!(result["error"].as_str().unwrap().contains("没有带来进展"));
+        assert!(result["error"].as_str().unwrap().contains("未重复执行"));
         (200, answer("已取得当前环境，无需重复读取。"))
     });
     let supervisor = supervisor(&fixture);
@@ -1334,7 +1358,7 @@ fn old_memory_cannot_survive_inside_a_compaction_summary() {
 }
 
 #[tokio::test]
-async fn discarded_memory_response_is_charged_without_blocking_foreground() {
+async fn preempted_memory_review_keeps_usage_and_reuses_response() {
     let entered = Arc::new(AtomicBool::new(false));
     let release = Arc::new(AtomicBool::new(false));
     let observed = entered.clone();
@@ -1413,12 +1437,9 @@ async fn discarded_memory_response_is_charged_without_blocking_foreground() {
         foreground_lock.is_ok(),
         "background learner must not own the foreground/config writer gate"
     );
-    let (count, input, output) = worker.await.unwrap().unwrap();
-    assert_eq!((count, input, output), (0, 100, 30));
-    supervisor
-        .memory
-        .finish_learning(&run.id, true, input, output)
-        .unwrap();
+    assert!(matches!(worker.await.unwrap(), Err(Error::Cancelled)));
+    supervisor.memory.defer_learning(&run.id).unwrap();
+    finish_memory_review(&supervisor, &run).await;
     let usage = supervisor.journal.model_usage(&run.id).unwrap();
     assert_eq!(usage["byPurpose"][0]["purpose"], "memory");
     assert_eq!(usage["byPurpose"][0]["inputTokens"], 100);
@@ -1616,15 +1637,8 @@ async fn verified_experience_is_learned_and_recalled_in_a_new_conversation() {
         .unwrap();
     supervisor.session(&mut first, &cancel).await.unwrap();
     assert_eq!(first.state, RunState::Answered);
+    finish_memory_review(&supervisor, &first).await;
     assert_eq!(supervisor.memory.list(10).unwrap().len(), 1);
-    assert_eq!(
-        supervisor
-            .memory
-            .learning_status(&first.id)
-            .unwrap()
-            .as_deref(),
-        Some("complete")
-    );
     let mut second = supervisor
         .journal
         .create("读取另一个脚本配置", "second", "second", 600, None)
@@ -1986,24 +2000,19 @@ fn initial_builtin_tools_are_lightweight_and_expand_with_provider_evidence() {
         operation::permissions::PermissionMode::AskEach,
         false,
     );
-    assert_eq!(policy.select(&definitions).len(), 4);
-    assert!(
-        !policy
-            .select(&definitions)
+    let offered = policy.select(&definitions);
+    assert_eq!(
+        offered
             .iter()
-            .any(|tool| tool.name == "search.batch")
-    );
-    assert!(
-        policy
-            .select(&definitions)
-            .iter()
-            .any(|tool| tool.name == "tools.search")
-    );
-    assert!(
-        !policy
-            .select(&definitions)
-            .iter()
-            .any(|tool| tool.name.starts_with("memory."))
+            .map(|tool| tool.name.as_str())
+            .collect::<HashSet<_>>(),
+        HashSet::from([
+            "tools.search",
+            "skills.search",
+            "skills.read",
+            "skills.reference",
+            "user.ask",
+        ])
     );
     let alias = definitions
         .iter()

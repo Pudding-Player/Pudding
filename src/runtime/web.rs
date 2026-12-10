@@ -327,12 +327,16 @@ mod plugin_tests {
             .agent
             .disabled_skills
             .push("网络搜索".into());
+        let plugin = crate::extension::providers::WEB_PROVIDER;
+        let availability = || {
+            let environment = supervisor.skill_environment(&supervisor.config.read().unwrap());
+            (
+                environment.plugins.contains(plugin),
+                environment.capabilities.contains("web.fetch"),
+            )
+        };
         assert_eq!(supervisor.native_plugin_tool_definitions().len(), 2);
-        assert!(
-            supervisor
-                .introduced_providers()
-                .contains(crate::extension::providers::WEB_PROVIDER)
-        );
+        assert_eq!(availability(), (true, true));
         assert!(
             supervisor
                 .authorize_web(&run, false, &json!({"query":"fixture"}))
@@ -344,13 +348,9 @@ mod plugin_tests {
             .unwrap()
             .plugins
             .disabled
-            .push(crate::extension::providers::WEB_PROVIDER.into());
+            .push(plugin.into());
         assert!(supervisor.native_plugin_tool_definitions().is_empty());
-        assert!(
-            !supervisor
-                .introduced_providers()
-                .contains(crate::extension::providers::WEB_PROVIDER)
-        );
+        assert_eq!(availability(), (false, false));
         for fetch in [false, true] {
             let error = supervisor
                 .authorize_web(&run, fetch, &json!({}))
@@ -359,6 +359,7 @@ mod plugin_tests {
         }
         supervisor.config.write().unwrap().plugins.disabled.clear();
         assert_eq!(supervisor.native_plugin_tool_definitions().len(), 2);
+        assert_eq!(availability(), (true, true));
         supervisor.shutdown();
     }
 }

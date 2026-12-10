@@ -111,7 +111,7 @@ async fn memory_summary_supplement_invalidates_old_checkpoint_and_allows_fresh_r
 }
 
 #[tokio::test]
-async fn memory_summary_reviews_before_terminal_and_commits_reply_once() {
+async fn memory_summary_commits_reply_before_background_review() {
     let fixture = ModelFixture::new(|_| (200, answer(&reusable_read().to_string())));
     let supervisor = supervisor(&fixture);
     let mut run = observed(
@@ -133,6 +133,8 @@ async fn memory_summary_reviews_before_terminal_and_commits_reply_once() {
             .unwrap()
     );
     assert_eq!(run.state, RunState::Answered);
+    assert!(fixture.requests.lock().unwrap().is_empty());
+    finish_memory_review(&supervisor, &run).await;
     assert_eq!(supervisor.memory.list(10).unwrap().len(), 1);
     assert!(
         supervisor
@@ -154,7 +156,7 @@ async fn memory_summary_reviews_before_terminal_and_commits_reply_once() {
         .iter()
         .rposition(|e| e.kind == "run.changed")
         .unwrap();
-    assert!(learned < reply && reply < terminal);
+    assert!(reply < terminal && terminal < learned);
     assert_eq!(fixture.requests.lock().unwrap().len(), 1);
     supervisor.shutdown();
 }
@@ -195,6 +197,7 @@ async fn memory_summary_recovery_after_checkpoint_only_resumes_review() {
         .await
         .unwrap();
     assert_eq!(run.state, RunState::Answered);
+    finish_memory_review(&supervisor, &run).await;
     assert_eq!(supervisor.memory.list(10).unwrap().len(), 1);
     assert_eq!(fixture.requests.lock().unwrap().len(), 1);
     supervisor.shutdown();
@@ -257,6 +260,7 @@ async fn memory_summary_recovery_reuses_durable_response_without_business_or_mod
         .await
         .unwrap();
     assert_eq!(run.state, RunState::Answered);
+    finish_memory_review(&supervisor, &run).await;
     assert_eq!(supervisor.memory.list(10).unwrap().len(), 1);
     let history = supervisor.journal.run_history(&run).unwrap();
     assert_eq!(
@@ -267,14 +271,6 @@ async fn memory_summary_recovery_reuses_durable_response_without_business_or_mod
         1
     );
     assert!(fixture.requests.lock().unwrap().is_empty());
-    assert_eq!(
-        supervisor
-            .memory
-            .learning_status(&run.id)
-            .unwrap()
-            .as_deref(),
-        Some("complete")
-    );
     supervisor.shutdown();
 }
 
