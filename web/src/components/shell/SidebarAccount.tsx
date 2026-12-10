@@ -15,7 +15,7 @@ export function SidebarAccount({
 }) {
   const [open, setOpen] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
-  const present = usePresence(open, menu);
+  const present = usePresence(open, menu, { scale: 1 });
   const t = useT();
   const theme = useTheme();
   const root = useRef<HTMLDivElement>(null);

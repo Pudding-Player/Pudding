@@ -557,8 +557,6 @@
   background: var(--surface);
   box-shadow: var(--shadow);
   white-space: normal;
-  transform-origin: bottom center;
-  animation: menu-rise var(--motion-base) var(--ease-enter) both;
 }
 .app-account-menu-prefs {
   display: grid;
