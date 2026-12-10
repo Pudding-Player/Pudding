@@ -37,12 +37,9 @@ pub struct Reasoning {
     /// （如 `redacted_thinking.data`），丢键会被服务端拒绝。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<Value>,
-    /// 可读的推理文本，GLM 的 Chat 接口缺少原始块时回传它；界面不展示推理内容。
+    /// 界面展示用的可读文本。协议不返回可读推理时为空。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
-    /// 界面展示用的思考用时（秒），按流式帧的到达时刻估算；非流式响应没有。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seconds: Option<u64>,
 }
 
 impl Reasoning {

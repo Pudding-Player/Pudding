@@ -495,7 +495,6 @@ fn model_context_redacts_legacy_credentials_without_rewriting_signed_reasoning()
             json!({"type":"thinking","thinking":"核对当前任务","signature":"unaltered-signature"}),
         ],
         text: "核对当前任务".into(),
-        seconds: None,
     };
     let mut assistant = message(Role::Assistant, "保留原样的回复");
     assistant.reasoning = Some(reasoning.clone());

@@ -9,11 +9,7 @@ use crate::{
 };
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    sync::OnceLock,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, sync::OnceLock, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 fn model_output_error(value: &Value) -> Option<Error> {
@@ -28,20 +24,13 @@ fn model_output_error(value: &Value) -> Option<Error> {
         })
 }
 
-/// 流式响应逐帧交给运行时的内容。推理文本留在网关里组装回传载荷，
-/// 只向运行时报告它已经开始。
-pub enum Delta<'a> {
-    Text(&'a str),
-    Reasoning,
-}
-
 /// 每一次模型调用都从这里过，请求与结果的记录放在这一层。
 pub async fn complete(
     config: ModelConfig,
     messages: &[Message],
     tools: &[ToolDefinition],
     cancel: &CancellationToken,
-    emit: impl FnMut(Delta) -> Result<()>,
+    emit: impl FnMut(&str) -> Result<()>,
 ) -> Result<ModelResponse> {
     complete_with_allowed(config, messages, tools, None, cancel, emit).await
 }
@@ -70,7 +59,7 @@ pub async fn complete_with_allowed(
     tools: &[ToolDefinition],
     allowed: Option<&[String]>,
     cancel: &CancellationToken,
-    emit: impl FnMut(Delta) -> Result<()>,
+    emit: impl FnMut(&str) -> Result<()>,
 ) -> Result<ModelResponse> {
     complete_request(config, messages, tools, allowed, None, cancel, emit).await
 }
@@ -80,7 +69,7 @@ pub(super) async fn complete_tool(
     messages: &[Message],
     tool: &ToolDefinition,
     cancel: &CancellationToken,
-    emit: impl FnMut(Delta) -> Result<()>,
+    emit: impl FnMut(&str) -> Result<()>,
 ) -> Result<ModelResponse> {
     complete_request(
         config,
@@ -101,7 +90,7 @@ async fn complete_request(
     allowed: Option<&[String]>,
     required: Option<&str>,
     cancel: &CancellationToken,
-    emit: impl FnMut(Delta) -> Result<()>,
+    emit: impl FnMut(&str) -> Result<()>,
 ) -> Result<ModelResponse> {
     let started = std::time::Instant::now();
     let logged = format!("{}（{}）", config.model, config.protocol);
@@ -165,7 +154,7 @@ async fn complete_inner(
     allowed: Option<&[String]>,
     required: Option<&str>,
     cancel: &CancellationToken,
-    mut emit: impl FnMut(Delta) -> Result<()>,
+    mut emit: impl FnMut(&str) -> Result<()>,
 ) -> Result<ModelResponse> {
     // Anthropic 要求显式上限；可省略的协议沿用用户配置或服务端默认值。
     // 上下文预留是预算估计，不能冒充模型的生成上限。
@@ -351,7 +340,7 @@ async fn complete_inner(
             }
         }
         validate(&result)?;
-        emit(Delta::Text(&result.text))?;
+        emit(&result.text)?;
         return Ok(result);
     }
     let mut stream = response.bytes_stream();
@@ -424,12 +413,8 @@ async fn complete_inner(
                     .as_mut()
                     .reset(tokio::time::Instant::now() + idle);
             }
-            let increment = decoder.push(raw)?;
-            if increment.reasoning {
-                emit(Delta::Reasoning)?;
-            }
-            if !increment.text.is_empty() {
-                emit(Delta::Text(&increment.text))?;
+            if let Some(delta) = decoder.push(raw)? {
+                emit(&delta)?;
             }
             if decoder.completed
                 && matches!(
@@ -856,17 +841,8 @@ impl Pending {
             protocol,
             blocks,
             text: display,
-            seconds: None,
         })
     }
-}
-
-/// 一帧里可以交给运行时的增量；都为空时这一帧不产生输出。
-#[derive(Default)]
-pub struct Increment {
-    pub text: String,
-    /// 这一帧携带了推理内容。
-    pub reasoning: bool,
 }
 
 pub struct Decoder {
@@ -878,9 +854,6 @@ pub struct Decoder {
     usage: Usage,
     completed: bool,
     final_response: Option<ModelResponse>,
-    /// 思考的起止：首个推理增量开始，首个正文或工具参数增量结束。
-    reasoning_started: Option<Instant>,
-    reasoning_ended: Option<Instant>,
 }
 
 impl Decoder {
@@ -894,17 +867,7 @@ impl Decoder {
             usage: Usage::default(),
             completed: false,
             final_response: None,
-            reasoning_started: None,
-            reasoning_ended: None,
         }
-    }
-
-    /// 正文与工具参数已经接收到的字节数。
-    fn answered(&self) -> (usize, usize) {
-        (
-            self.text.len(),
-            self.calls.values().map(|c| c.2.len()).sum(),
-        )
     }
 
     /// 独立块表。当前协议不是块形态时返回 `None`。
@@ -925,7 +888,7 @@ impl Decoder {
         }
     }
 
-    pub fn push(&mut self, v: Value) -> Result<Increment> {
+    pub fn push(&mut self, v: Value) -> Result<Option<String>> {
         if let Some(error) = model_output_error(&v) {
             return Err(error);
         }
@@ -937,15 +900,10 @@ impl Decoder {
         if !v["error"].is_null() || v["type"] == "error" {
             return Err(Error::ModelProtocol("provider stream error".into()));
         }
-        let answered = self.answered();
         let mut delta = String::new();
-        let mut reasoning = false;
         match self.protocol {
             ModelProtocol::OpenaiResponses => match v["type"].as_str().unwrap_or("") {
                 "response.output_text.delta" => delta = v["delta"].as_str().unwrap_or("").into(),
-                "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
-                    reasoning = true
-                }
                 "response.completed" | "response.incomplete" => {
                     self.final_response = Some(parse_response(self.protocol, &v["response"])?);
                     self.completed = true;
@@ -959,11 +917,9 @@ impl Decoder {
                 let c = &v["choices"][0];
                 delta = c["delta"]["content"].as_str().unwrap_or("").into();
                 if let Pending::Chat(fields) = &mut self.pending {
-                    // 有的服务在正文分片里也带空的推理字段，空串不算思考。
                     for field in ["reasoning_content", "reasoning"] {
                         if let Some(thinking) = c["delta"][field].as_str() {
                             fields.entry(field.into()).or_default().push_str(thinking);
-                            reasoning |= !thinking.is_empty();
                         }
                     }
                 }
@@ -1026,17 +982,16 @@ impl Decoder {
                     let index = v["index"].as_u64().unwrap_or(0) as usize;
                     // 提供方可能不带 `delta.type`，此分支兜底。
                     match v["delta"]["type"].as_str().unwrap_or("") {
-                        // 推理内容只用于组装回传块，并标记思考开始；不混进正文。
+                        // 推理分支不写 `delta`，不会流进 assistant.delta。
                         "thinking_delta" => {
-                            if let Some(text) = v["delta"]["thinking"].as_str() {
-                                reasoning = !text.is_empty();
-                                if let Some(blocks) = self.blocks() {
-                                    blocks
-                                        .entry(index)
-                                        .or_insert_with(ReasoningBlock::orphan)
-                                        .text
-                                        .push_str(text);
-                                }
+                            if let (Some(text), Some(blocks)) =
+                                (v["delta"]["thinking"].as_str(), self.blocks())
+                            {
+                                blocks
+                                    .entry(index)
+                                    .or_insert_with(ReasoningBlock::orphan)
+                                    .text
+                                    .push_str(text);
                             }
                         }
                         "signature_delta" => {
@@ -1068,13 +1023,12 @@ impl Decoder {
             ModelProtocol::Gemini => {
                 let c = &v["candidates"][0];
                 for p in c["content"]["parts"].as_array().into_iter().flatten() {
-                    // 思考文本不进 `delta`，只用于组装回传内容。
+                    // 思考文本不进 `delta`，只留给界面。
                     if p["thought"] == true {
-                        if let Some(s) = p["text"].as_str() {
-                            reasoning = !s.is_empty();
-                            if let Pending::Gemini { text, .. } = &mut self.pending {
-                                text.push_str(s);
-                            }
+                        if let (Some(s), Pending::Gemini { text, .. }) =
+                            (p["text"].as_str(), &mut self.pending)
+                        {
+                            text.push_str(s);
                         }
                         continue;
                     }
@@ -1113,9 +1067,8 @@ impl Decoder {
             }
             ModelProtocol::OllamaChat => {
                 delta = v["message"]["content"].as_str().unwrap_or("").into();
-                // Ollama 不要求回传思考内容，这里只为与其他协议保持一致而保留。
+                // 只为界面：Ollama 不要求回传思考内容。
                 if let Some(thinking) = v["message"]["thinking"].as_str() {
-                    reasoning = !thinking.is_empty();
                     self.push_reasoning_text(thinking);
                 }
                 for c in v["message"]["tool_calls"].as_array().into_iter().flatten() {
@@ -1142,15 +1095,7 @@ impl Decoder {
         {
             return Err(Error::ModelProtocol("response exceeds limit".into()));
         }
-        if reasoning {
-            self.reasoning_started.get_or_insert_with(Instant::now);
-        } else if self.reasoning_started.is_some() && self.answered() != answered {
-            self.reasoning_ended.get_or_insert_with(Instant::now);
-        }
-        Ok(Increment {
-            text: delta,
-            reasoning,
-        })
+        Ok((!delta.is_empty()).then_some(delta))
     }
     pub fn finish(self) -> Result<ModelResponse> {
         if !self.completed {
@@ -1158,15 +1103,7 @@ impl Decoder {
                 "stream ended without completion".into(),
             ));
         }
-        // 四舍五入到秒；直接截断会把 4.9 秒报成 4 秒。
-        let seconds = self.reasoning_started.map(|started| {
-            self.reasoning_ended
-                .unwrap_or_else(Instant::now)
-                .duration_since(started)
-                .as_secs_f64()
-                .round() as u64
-        });
-        let mut result = if let Some(r) = self.final_response {
+        let result = if let Some(r) = self.final_response {
             r
         } else {
             let calls = self
@@ -1189,9 +1126,6 @@ impl Decoder {
                 reasoning,
             }
         };
-        if let Some(reasoning) = result.reasoning.as_mut() {
-            reasoning.seconds = seconds;
-        }
         validate(&result)?;
         Ok(result)
     }

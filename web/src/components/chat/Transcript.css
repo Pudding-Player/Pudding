@@ -165,15 +165,21 @@
   background: transparent;
 }
 
-.process-row,
 .process-disclosure,
 .process-disclosure-body {
   min-width: 0;
 }
 
-.process-row,
 .process-disclosure-body {
+  display: flex;
+  flex-direction: column;
   margin-block-end: 2px;
+}
+
+/* 状态行铺开时跟在过程后面；折起后回到上面，作为展开入口。 */
+.process-disclosure-body[data-summary-last="true"]
+  > .process-disclosure-summary {
+  order: 1;
 }
 
 .process-disclosure-summary {
@@ -181,9 +187,10 @@
   align-items: center;
   gap: 7px;
   min-height: 28px;
-  width: 100%;
-  max-width: 100%;
-  padding: 0;
+  width: calc(100% + 16px);
+  max-width: none;
+  margin-inline: -8px;
+  padding: 0 8px;
   border: 0;
   border-radius: var(--radius);
   background: transparent;
@@ -207,6 +214,7 @@
 }
 
 .process-disclosure-summary[aria-disabled="false"]:is(:hover, :focus-visible) {
+  background: var(--hover);
   color: var(--text);
 }
 
@@ -219,14 +227,11 @@
   font-variant-numeric: tabular-nums;
 }
 
-.process-disclosure-label {
+.process-disclosure-label[role="status"] {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.process-disclosure-label[role="status"] {
   animation: none;
 }
 
@@ -261,29 +266,16 @@
   }
 }
 
+/* 单行操作本身就是折叠入口，箭头常驻；悬停与展开时提亮。 */
 .process-caret {
   flex: none;
   opacity: 0.6;
 }
 
-@media (hover: hover) {
-  .process-caret {
-    opacity: 0;
-  }
-}
-
-/* 工具组和单行操作本身就是折叠入口，箭头保持可见。 */
-.tool-group .process-caret,
-.operation .process-caret {
-  opacity: 0.6;
-}
-
-.process-disclosure-summary:is(:hover, :focus-visible) .process-caret,
 .operation-row:is(:hover, :focus-visible) .process-caret,
-.process-disclosure-body[data-expanded="true"]
-  > .process-disclosure-summary
-  .process-caret,
-.operation[data-expanded="true"] .process-caret {
+.operation[data-expanded="true"] .process-caret,
+.process-disclosure-summary:is(:hover, :focus-visible) .process-caret,
+.process-disclosure-summary[aria-expanded="true"] .process-caret {
   opacity: 1;
 }
 
@@ -334,6 +326,15 @@
   overflow: hidden;
 }
 
+/* 过程区的行两侧各多出 8px 悬停区域，裁剪框跟着放宽，圆角不被切掉。 */
+.process-disclosure > .activity-disclosure-motion > .activity-disclosure-inner,
+.process-disclosure-body
+  > .activity-disclosure-motion
+  > .activity-disclosure-inner {
+  padding-inline: 8px;
+  margin-inline: -8px;
+}
+
 .activity-icon {
   width: 15px;
   height: 15px;
@@ -351,18 +352,10 @@
   border-radius: 8px;
 }
 
-.activity-detail {
-  display: grid;
-  gap: 8px;
-  margin: 3px 0 5px 4px;
-  padding-left: 12px;
-  border-left: 1px solid var(--chat-detail-rule);
-  overflow-wrap: anywhere;
-}
-
-/* 单行操作 */
+/* 单行操作：每次工具调用各占一行 */
 .operation {
   min-width: 0;
+  margin-block-end: 2px;
 }
 
 .operation-row {
@@ -382,25 +375,11 @@
   font-size: var(--font-meta);
 }
 
-/* 工具组摘要与它下面的操作行共用同一套悬停和聚焦区域。 */
-.tool-group > .process-disclosure-body > .process-disclosure-summary {
-  width: calc(100% + 16px);
-  max-width: none;
-  margin-inline: -8px;
-  padding: 0 8px;
-}
-
-.tool-group
-  > .process-disclosure-body
-  > .process-disclosure-summary:is(:hover, :focus-visible),
 .operation-row:is(:hover, :focus-visible) {
   background: var(--hover);
   color: var(--text);
 }
 
-.tool-group
-  > .process-disclosure-body
-  > .process-disclosure-summary:focus-visible,
 .operation-row:focus-visible {
   outline: 0;
   box-shadow: inset 0 0 0 2px
@@ -476,23 +455,6 @@
     14px/1.65 "Cascadia Code",
     Consolas,
     monospace;
-}
-
-/* 思考 */
-.thinking-title {
-  flex: none;
-  color: var(--secondary);
-}
-
-.thinking-seconds {
-  flex: none;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-/* 运行状态行 */
-.process-status {
-  cursor: default;
 }
 
 .activity-spinner {
