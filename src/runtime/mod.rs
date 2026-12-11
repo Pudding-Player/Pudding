@@ -5356,7 +5356,12 @@ impl Supervisor {
                 } else {
                     attempt.outcome = "unknown".into();
                     self.journal.attempt(&attempt)?;
-                    Err(Error::ExecutionUnconfirmed("插件尚未给出执行终态。".into()))
+                    let reason = value
+                        .pointer("/verification/reason")
+                        .and_then(Value::as_str)
+                        .filter(|reason| !reason.trim().is_empty())
+                        .unwrap_or("插件尚未给出执行终态。");
+                    Err(Error::ExecutionUnconfirmed(reason.into()))
                 }
             }
             Err(Error::NotSubmitted(message)) => {
