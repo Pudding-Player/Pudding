@@ -5,12 +5,12 @@ import { api } from "../../ipc/api";
 import { readError } from "../../session";
 import { useMessage } from "@pudding/ui/overlay/Message";
 import { Select } from "@pudding/ui/controls/Select";
-import { ChevronIcon } from "@pudding/ui/icons";
 import type {
   BridgeCatalog,
   BridgeMethod,
   BridgeMethodDetail,
 } from "../../ipc/types";
+import { SubpageHeader } from "../shell/SubpageHeader";
 import "./BridgeApiExplorer.css";
 import { useT, type Text } from "../../i18n";
 
@@ -110,11 +110,12 @@ export function BridgeApiExplorer({
   const guide = selected?.guide;
   return (
     <div className="bridge-api-explorer" ref={root}>
-      <div className="bridge-api-heading">
-        <button
-          type="button"
-          className="page-back"
-          onClick={() => {
+      <div className="bridge-api-navigation">
+        <SubpageHeader
+          title={
+            selected?.displayName ?? providerName + " " + t.bridge.methodCatalog
+          }
+          onBack={() => {
             if (selected) {
               setSelected(undefined);
               selectionGeneration.current++;
@@ -125,21 +126,47 @@ export function BridgeApiExplorer({
               );
             } else onBack();
           }}
-        >
-          <ChevronIcon className="button-icon" />
-          {selected ? t.bridge.methodCatalog : providerName}
-        </button>
-        <span className="muted">
-          {catalog && Number.isFinite(catalog.total)
-            ? t.bridge.methodsCount(catalog.total)
-            : t.bridge.connectToView}
-        </span>
+          actions={
+            !selected && (
+              <span className="muted">
+                {catalog && Number.isFinite(catalog.total)
+                  ? t.bridge.methodsCount(catalog.total)
+                  : t.bridge.connectToView}
+              </span>
+            )
+          }
+        />
+        {!selected && (
+          <div className="list-toolbar">
+            <SearchField
+              compact
+              aria-label={t.bridge.searchMethods}
+              placeholder={t.common.search}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            <div className="bridge-api-group">
+              <Select
+                label={t.bridge.methodCategory}
+                value={group}
+                onChange={setGroup}
+                options={[
+                  { value: "", label: t.bridge.allCategories },
+                  ...(catalog?.groups ?? []).map((entry) => ({
+                    value: entry.id,
+                    label:
+                      (groups(t)[entry.id] ?? entry.id) + " · " + entry.count,
+                  })),
+                ]}
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       {selected ? (
         <article className="bridge-api-detail">
           <header>
-            <h2>{selected.displayName}</h2>
             <code>{selected.methodId}</code>
             <p>{guide?.purpose ?? selected.summary}</p>
             <Badge>
@@ -259,35 +286,6 @@ export function BridgeApiExplorer({
         </article>
       ) : (
         <>
-          <div className="page-title">
-            <h2>
-              {providerName} · {t.bridge.methodCatalog}
-            </h2>
-          </div>
-          <div className="list-toolbar">
-            <SearchField
-              compact
-              aria-label={t.bridge.searchMethods}
-              placeholder={t.common.search}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-            <div className="bridge-api-group">
-              <Select
-                label={t.bridge.methodCategory}
-                value={group}
-                onChange={setGroup}
-                options={[
-                  { value: "", label: t.bridge.allCategories },
-                  ...(catalog?.groups ?? []).map((entry) => ({
-                    value: entry.id,
-                    label:
-                      (groups(t)[entry.id] ?? entry.id) + " · " + entry.count,
-                  })),
-                ]}
-              />
-            </div>
-          </div>
           <div className="bridge-api-list">
             {items.map((item) => (
               <button

@@ -1,0 +1,28 @@
+.page-title.subpage-header {
+  gap: 16px;
+}
+
+.subpage-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.subpage-heading h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.subpage-back.icon-button {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius);
+}
+
+.subpage-back .button-icon {
+  width: 20px;
+  height: 20px;
+}

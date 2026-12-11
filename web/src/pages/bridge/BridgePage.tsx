@@ -1,4 +1,4 @@
-import { Button } from "@pudding/ui";
+import { Button, MotionSwitch } from "@pudding/ui";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../ipc/api";
 import { readError } from "../../session";
@@ -117,21 +117,23 @@ export function BridgePage({
   // 子页只属于当前提供方；按提供方重建，换提供方时不沿用上一家的数据。
   if (selected && page === "recovery" && canRecover) {
     return (
-      <BridgeRecovery
-        key={selectedKey}
-        providerId={selected.manifest.id}
-        onBack={() => setPage("root")}
-      />
+      <MotionSwitch viewKey={selected.manifest.id + ":recovery"} kind="panel">
+        <BridgeRecovery
+          providerId={selected.manifest.id}
+          onBack={() => setPage("root")}
+        />
+      </MotionSwitch>
     );
   }
   if (selected && page === "catalog" && canBrowse) {
     return (
-      <BridgeApiExplorer
-        key={selectedKey}
-        providerId={selected.manifest.id}
-        providerName={manifestName(selected)}
-        onBack={() => setPage("root")}
-      />
+      <MotionSwitch viewKey={selected.manifest.id + ":catalog"} kind="panel">
+        <BridgeApiExplorer
+          providerId={selected.manifest.id}
+          providerName={manifestName(selected)}
+          onBack={() => setPage("root")}
+        />
+      </MotionSwitch>
     );
   }
 
@@ -167,7 +169,7 @@ export function BridgePage({
     : status
       ? status.reason || t.connection.disconnectedDetail
       : t.common.loading;
-  return (
+  const overview = (
     <div className="page-sheet bridge-page">
       <header className="bridge-overview" data-motion="panel">
         <h2>{candidates.length === 1 ? manifest.name : t.connection.title}</h2>
@@ -248,5 +250,10 @@ export function BridgePage({
         </div>
       )}
     </div>
+  );
+  return (
+    <MotionSwitch viewKey="connection" kind="panel">
+      {overview}
+    </MotionSwitch>
   );
 }

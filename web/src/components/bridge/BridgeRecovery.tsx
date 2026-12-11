@@ -1,4 +1,4 @@
-import { Button, IconButton, SearchField } from "@pudding/ui";
+import { Button, SearchField } from "@pudding/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../ipc/api";
 import { readError } from "../../session";
@@ -6,11 +6,11 @@ import { Dialog } from "@pudding/ui/overlay/Dialog";
 import { useMessage } from "@pudding/ui/overlay/Message";
 import { SlidingTabs } from "@pudding/ui/controls/SlidingTabs";
 import { Checkbox } from "@pudding/ui/controls/Checkbox";
-import { ChevronIcon } from "@pudding/ui/icons";
 import type { RecoveryRecord, RecoveryPreview } from "../../ipc/types";
 import { useT, type Text } from "../../i18n";
 import { useLocale, type LocaleId } from "../../appearance/locale";
 import { formatTimestamp, useTimestampFormatter } from "../../timestamps";
+import { SubpageHeader } from "../shell/SubpageHeader";
 import "./BridgeRecovery.css";
 
 const fields = (record: RecoveryRecord) =>
@@ -265,28 +265,21 @@ export function BridgeRecovery({
   });
   return (
     <div className="bridge-recovery">
-      <div className="page-title">
-        <div className="recovery-heading">
-          <IconButton
-            className="recovery-back"
-            title={t.titlebar.back}
-            aria-label={t.titlebar.back}
-            onClick={onBack}
+      <SubpageHeader
+        title={t.bridge.recoveryHeading}
+        onBack={onBack}
+        actions={
+          <Button
+            variant="secondary"
+            disabled={loading || restoring}
+            onClick={() => void refresh()}
           >
-            <ChevronIcon className="button-icon" />
-          </IconButton>
-          <h2>{t.bridge.recoveryHeading}</h2>
-        </div>
-        <Button
-          variant="secondary"
-          disabled={loading || restoring}
-          onClick={() => void refresh()}
-        >
-          {loading
-            ? t.bridgeRecovery.loadingShort
-            : t.bridgeRecovery.refreshRecords}
-        </Button>
-      </div>
+            {loading
+              ? t.bridgeRecovery.loadingShort
+              : t.bridgeRecovery.refreshRecords}
+          </Button>
+        }
+      />
       <div className="list-toolbar">
         <SlidingTabs
           ariaLabel={t.bridgeRecovery.scopeTabs}
