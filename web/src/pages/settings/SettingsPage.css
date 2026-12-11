@@ -32,7 +32,7 @@
 
 .settings-nav {
   flex: 0 0 auto;
-  padding: 12px 0 14px;
+  padding: 13px 0;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
 }
@@ -43,6 +43,20 @@
   max-width: 100%;
   margin-inline-start: 0;
   justify-content: flex-start;
+}
+
+.settings-nav .sd-tabs > button {
+  /* 用图标和文字的可见轮廓对齐，保持页签总宽度。 */
+  --settings-tab-optical-offset: 1px;
+  padding-block: 0 1px;
+  padding-inline:
+    calc(13px - var(--settings-tab-optical-offset))
+    calc(13px + var(--settings-tab-optical-offset));
+  line-height: 20px;
+}
+
+.settings-nav .sd-tabs > button:is([data-tab-id="bridge"], [data-tab-id="sponsor"]) {
+  --settings-tab-optical-offset: 2px;
 }
 
 .settings-nav .app-brand-icon {
@@ -169,7 +183,7 @@
   .settings-nav {
     overflow-x: auto;
     scrollbar-width: none;
-    padding-block: 6px 8px;
+    padding-block: 7px;
   }
   .settings-nav::-webkit-scrollbar {
     display: none;
