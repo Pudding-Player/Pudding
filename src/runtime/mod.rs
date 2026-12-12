@@ -671,9 +671,7 @@ impl Supervisor {
         Ok(run)
     }
 
-    /// 发送前的完整校验与归一：空/超长消息、时限、模型选择都在这里判，
-    /// 不产生任何副作用。打断式发送必须在取消旧运行之前先通过它——
-    /// 无效输入不能取消旧任务。
+    /// 发送前校验消息、时限和模型选择，不改变已有运行。
     fn prepare_submission(
         &self,
         prompt: &str,
@@ -729,70 +727,6 @@ impl Supervisor {
             )));
         }
         Ok((conversation, duration, selected.id.clone()))
-    }
-
-    /// 打断式发送：新消息立即取消同一对话较早的 Agent 运行（active 取 token、
-    /// queued 置 Cancelled），再创建新 run。不碰其它对话、SavedWorkflow/
-    /// SavedStrategy 来源、已交接后台任务（交接后 run 已退出 active）。
-    pub fn submit_interrupted(
-        &self,
-        prompt: &str,
-        conversation: Option<&str>,
-        key: &str,
-        duration: Option<i64>,
-        model: Option<&str>,
-    ) -> Result<Run> {
-        // 1. 完整校验先行：无效 prompt/model/超长消息在这里失败，不取消任何旧任务。
-        let (conversation, duration, resolved) =
-            self.prepare_submission(prompt, conversation, key, duration, model, false)?;
-        // 2. 持 active 锁完成「幂等检查 → 新消息可靠入库 → 取消本对话较早 Agent」：
-        //    schedule 也取这把锁，新 queued run 不可能在旧 active 退出前被抢跑。
-        //    入库或模型绑定保存失败时直接报错，绝不在这种情况下打断旧消息。
-        let active = self.active.lock().unwrap();
-        if let Some(run) = self.journal.run_by_client_key(key, prompt, &conversation)? {
-            return Ok(run);
-        }
-        let previous = self.journal.pending()?;
-        let run = self.journal.create_configured(
-            prompt,
-            &conversation,
-            key,
-            duration,
-            Some(&resolved),
-            false,
-            None,
-            None,
-        )?;
-        for mut older in previous {
-            if older.id == run.id
-                || older.conversation_id != conversation
-                || !matches!(older.source, RunSource::Agent)
-            {
-                continue;
-            }
-            if let Some(token) = active.get(&older.id) {
-                // 立即中止旧模型 SSE、用户等待与工具执行；等待中的审批/问题循环
-                // 同靠该 token 退出。不等旧模型自然结束。
-                token.cancel();
-                let _ = self
-                    .journal
-                    .supersede_question_requests(&older, "interrupted");
-                let _ = self.journal.emit(
-                    &older,
-                    "interrupt.requested",
-                    json!({"reason":"newMessage","nextRunId":run.id,
-                        "preparationOnly":self.journal.preparation_only(&older).unwrap_or(false)}),
-                );
-            } else if matches!(older.state, RunState::Queued | RunState::Blocked) {
-                self.journal.save(&mut older, RunState::Cancelled)?;
-            }
-        }
-        drop(active);
-        // 3. 立即唤醒调度循环，不等 1s 兜底；新 run 在旧 active 退出后接续。
-        let notifier = self.journal.notifier();
-        notifier.notify_waiters();
-        notifier.notify_one();
-        Ok(run)
     }
 
     pub fn submit_strategy(&self, id: &str, key: &str, duration: Option<i64>) -> Result<Run> {
@@ -1071,8 +1005,7 @@ impl Supervisor {
             .map(|selected| selected.read().unwrap().clone());
         let mut occupied = HashSet::new();
         let mut active = self.active.lock().unwrap();
-        // Read after taking the dispatch lock: interrupting submissions may have
-        // cancelled queued runs while a scheduler was waiting for this lock.
+        // 在调度锁内读取队列，避免派发已取消的运行。
         let runs = self.journal.pending()?;
         for run in &runs {
             if active.contains_key(&run.id) {
@@ -1235,8 +1168,7 @@ impl Supervisor {
                     _=>{}
                 }
                 s.active.lock().unwrap().remove(&run.id);
-                // 旧 active 退出后立即唤醒调度：同会话排队的新消息（打断式发送）
-                // 不等 1s 兜底就接续。
+                // 运行退出后立即唤醒调度，让同会话排队的新消息接续。
                 let notifier = s.journal.notifier();
                 notifier.notify_waiters();
                 notifier.notify_one();
@@ -6081,7 +6013,7 @@ mod record_result_tests {
         );
     }
 
-    /// 打断式发送夹具：生产 Journal/Supervisor，落盘 target/.tmp/composer-interrupt。
+    /// 运行夹具：生产 Journal/Supervisor，落盘 target/.tmp/composer-interrupt。
     /// 配置一个 fake 模型（baseUrl 指向不存在的本地端口，测试不真正调用模型）。
     pub(super) fn interrupt_supervisor(name: &str) -> Arc<Supervisor> {
         let unique = format!("{name}-{}", uuid::Uuid::new_v4().simple());
@@ -6171,8 +6103,7 @@ mod record_result_tests {
         assert_eq!(
             supervisor
                 .journal
-                .run_by_client_key("original-key", "原始请求", "recover")
-                .unwrap()
+                .create("原始请求", "recover", "original-key", 300, None)
                 .unwrap()
                 .id,
             run.id
@@ -6213,10 +6144,9 @@ mod record_result_tests {
         supervisor.active.lock().unwrap().get(id).cloned().unwrap()
     }
 
-    // 同对话旧 active token 立即取消、其它对话不取消；同对话排队 Agent 置
-    // Cancelled；SavedWorkflow 来源与已入库聊天历史不受影响。
+    // 显式停止只影响指定运行。发送新消息不取消排队任务，也不改变历史。
     #[test]
-    fn interrupt_cancels_only_same_conversation_agent_runs() {
+    fn stop_then_submit_preserves_other_runs() {
         let supervisor = interrupt_supervisor("cancel-scope");
         let old_a = active_run(&supervisor, "旧消息", "conv-a", "key-old-a");
         let old_b = active_run(&supervisor, "其它对话", "conv-b", "key-old-b");
@@ -6237,22 +6167,27 @@ mod record_result_tests {
             .save(&mut workflow, RunState::Queued)
             .unwrap();
 
+        supervisor.cancel(&old_a.id).unwrap();
         let run = supervisor
-            .submit_interrupted("新消息", Some("conv-a"), "key-new", None, None)
+            .submit("新消息", Some("conv-a"), "key-new", None, None)
             .unwrap();
         assert_eq!(run.conversation_id, "conv-a");
         assert!(
             run_token(&supervisor, &old_a.id).is_cancelled(),
-            "同对话旧 active 必须立即取消"
+            "指定运行必须立即取消"
         );
         assert!(
             !run_token(&supervisor, &old_b.id).is_cancelled(),
             "其它对话不受影响"
         );
-        assert!(matches!(
+        assert_eq!(
             supervisor.journal.get(&queued.id).unwrap().state,
+            RunState::Queued
+        );
+        assert_eq!(
+            supervisor.cancel(&queued.id).unwrap().state,
             RunState::Cancelled
-        ));
+        );
         assert!(
             matches!(
                 supervisor.journal.get(&workflow.id).unwrap().state,
@@ -6274,12 +6209,12 @@ mod record_result_tests {
         );
     }
 
-    // 全新对话的打断式消息：新 run 历史只有这一条用户消息。
+    // 全新对话的历史只有这一条用户消息。
     #[test]
-    fn interrupted_message_starts_with_single_history_entry() {
+    fn first_message_starts_with_single_history_entry() {
         let supervisor = interrupt_supervisor("fresh-history");
         let run = supervisor
-            .submit_interrupted("第一条", Some("conv-fresh"), "key-fresh", None, None)
+            .submit("第一条", Some("conv-fresh"), "key-fresh", None, None)
             .unwrap();
         let history = supervisor.journal.history(&run).unwrap();
         assert_eq!(history.len(), 1);
@@ -6292,11 +6227,11 @@ mod record_result_tests {
     fn client_key_retry_returns_same_run_without_cancelling_newer() {
         let supervisor = interrupt_supervisor("retry-idempotent");
         let first = supervisor
-            .submit_interrupted("消息", Some("conv-r"), "same-key", None, None)
+            .submit("消息", Some("conv-r"), "same-key", None, None)
             .unwrap();
         let later = active_run(&supervisor, "更晚的运行", "conv-r", "key-later");
         let retry = supervisor
-            .submit_interrupted("消息", Some("conv-r"), "same-key", None, None)
+            .submit("消息", Some("conv-r"), "same-key", None, None)
             .unwrap();
         assert_eq!(retry.id, first.id, "重试必须返回同一 run");
         assert!(
@@ -6307,17 +6242,17 @@ mod record_result_tests {
 
     // 无效输入（空消息/不存在的模型）不取消任何旧任务。
     #[test]
-    fn invalid_interrupt_input_cancels_nothing() {
+    fn invalid_submission_cancels_nothing() {
         let supervisor = interrupt_supervisor("invalid-input");
         let old = active_run(&supervisor, "正在跑", "conv-i", "key-i1");
         assert!(
             supervisor
-                .submit_interrupted("   ", Some("conv-i"), "k-empty", None, None)
+                .submit("   ", Some("conv-i"), "k-empty", None, None)
                 .is_err()
         );
         assert!(
             supervisor
-                .submit_interrupted(
+                .submit(
                     "正常",
                     Some("conv-i"),
                     "k-model",
@@ -6333,7 +6268,7 @@ mod record_result_tests {
     }
 
     #[tokio::test]
-    async fn interrupt_closes_model_stream_and_dispatches_new_message() {
+    async fn stop_closes_model_stream_and_following_message_is_dispatched() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
         use std::sync::mpsc;
@@ -6422,7 +6357,7 @@ mod record_result_tests {
         let supervisor = interrupt_supervisor("live-stream");
         supervisor.config.write().unwrap().models[0].base_url = format!("http://{address}/v1");
         let old = supervisor
-            .submit_interrupted("old request", Some("live"), "live-old", None, None)
+            .submit("old request", Some("live"), "live-old", None, None)
             .unwrap();
         supervisor.schedule().unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -6433,8 +6368,9 @@ mod record_result_tests {
             supervisor.journal.get(&old.id).unwrap().state,
             RunState::Deciding
         );
+        supervisor.cancel(&old.id).unwrap();
         let new = supervisor
-            .submit_interrupted("new request", Some("live"), "live-new", None, None)
+            .submit("new request", Some("live"), "live-new", None, None)
             .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         while !supervisor.journal.get(&new.id).unwrap().state.terminal()

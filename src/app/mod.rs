@@ -434,6 +434,10 @@ impl AppController {
             }
             "bootstrap" => self.bootstrap(),
             "task.submit" | "run.submit" => {
+                // 旧客户端的打断请求不能当作普通消息排队，也不能改为补充要求。
+                if params["interruptActive"] == true {
+                    return Err(Error::Config("请先停止当前任务，再发送新要求。".into()));
+                }
                 let prompt = params["prompt"]
                     .as_str()
                     .filter(|value| !value.trim().is_empty())
@@ -446,9 +450,6 @@ impl AppController {
                 let submitted_at = crate::runtime::types::now();
                 if let Some(target) = params["steerRunId"].as_str() {
                     let conversation = required(&params, "conversationId")?;
-                    if params["interruptActive"] == true {
-                        return Err(Error::Config("追加和替换不能同时使用".into()));
-                    }
                     if self.supervisor.journal.try_input(
                         target,
                         "supplement",
@@ -461,25 +462,13 @@ impl AppController {
                         ));
                     }
                 }
-                // interruptActive=true：用户运行中发送新消息，立即打断同一对话
-                // 较早的 Agent 运行；false 保留原排队行为。
-                let run = if params["interruptActive"].as_bool().unwrap_or(false) {
-                    self.supervisor.submit_interrupted(
-                        &prompt,
-                        params["conversationId"].as_str(),
-                        &key,
-                        params["durationSec"].as_i64(),
-                        params["modelId"].as_str(),
-                    )?
-                } else {
-                    self.supervisor.submit(
-                        &prompt,
-                        params["conversationId"].as_str(),
-                        &key,
-                        params["durationSec"].as_i64(),
-                        params["modelId"].as_str(),
-                    )?
-                };
+                let run = self.supervisor.submit(
+                    &prompt,
+                    params["conversationId"].as_str(),
+                    &key,
+                    params["durationSec"].as_i64(),
+                    params["modelId"].as_str(),
+                )?;
                 let mut submission = crate::runtime::trace::Trace::new(
                     &self.supervisor.journal,
                     &run,

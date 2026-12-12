@@ -266,7 +266,7 @@ BGI 桥仓的 `plugins/bgi` 清单使用 schemaVersion 2，`entry.run` 指向包
 
 ## 生命周期与交付检查
 
-原有运行、审批、工具调用、恢复和结束事件继续使用。普通对话可以向同一次运行追加要求，`runId` 保持不变，`goalRevision` 递增。使用 `/status` 或「查看进度」只读取状态，不改目标。只有明确替换任务才会请求中断旧运行。
+原有运行、审批、工具调用、恢复和结束事件继续使用。普通对话可以向同一次运行追加要求，`runId` 保持不变，`goalRevision` 递增。追加要求不会中断本轮处理，停止任务使用独立的取消接口。
 
 使用适配器的 `capabilities/list.hookEvents` 声明订阅，再通过 `hooks/handle` 接收事件。也可在配置的 `hooks` 中登记仅本机回环的 HTTP 接口。已有的 `beforeToolUse`、`beforePlanCommit` 和通道交付复核仍按原契约执行。
 

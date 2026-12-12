@@ -168,9 +168,7 @@ export function ChatPage({
   const en = useLocale() === "en";
   const steering =
     busy && task?.source?.kind === "agent" && !task?.shortcutConfiguration;
-  const [replaceTarget, setReplaceTarget] = useState<string>();
-  const [statusOpen, setStatusOpen] = useState(false);
-  const [showReviews, setShowReviews] = useState(false);
+  const [reviewsOpen, setReviewsOpen] = useState(false);
   const [reviews, setReviews] = useState<ExecutionReview[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const reviewSequence = useRef(0);
@@ -185,9 +183,9 @@ export function ChatPage({
   const inputId = useId();
   const [stopping, setStopping] = useState(false);
   const interrupting = stopping || task?.state === "cancelling";
-  const commandRow = useRef<HTMLDivElement>(null);
-  const showCommands = Boolean(steering && !interrupting) || reviews.length > 0;
-  const showRow = usePresence(showCommands, commandRow, {
+  const reviewRow = useRef<HTMLDivElement>(null);
+  const hasReviews = reviews.length > 0;
+  const showReviewRow = usePresence(hasReviews, reviewRow, {
     y: 4,
     duration: 180,
   });
@@ -264,10 +262,9 @@ export function ChatPage({
   }, [onComposerDraft]);
   useEffect(() => {
     setStopping(false);
-    setReplaceTarget(undefined);
   }, [task?.id, busy]);
   useEffect(() => {
-    setStatusOpen(false);
+    setReviewsOpen(false);
   }, [conversationId]);
   const refreshReviews = async (query = false) => {
     const sequence = ++reviewSequence.current;
@@ -320,7 +317,7 @@ export function ChatPage({
     reviewKey,
     data.executionReviews.length,
     reviews.length,
-    statusOpen,
+    reviewsOpen,
   ]);
   useEffect(() => {
     if (!busy && !approval && !questionRequests.length) return;
@@ -419,15 +416,9 @@ export function ChatPage({
     });
   };
   // 重试保留原目标和意图，防止丢失 ACK 后把同一条补充提交成新任务。
-  const send = async (replace = false) => {
+  const send = async () => {
     const value = prompt.trim();
     if (!value || sending || interrupting || !bootstrap.models.length) return;
-    if (steering && value === "/status") {
-      setShowReviews(false);
-      setStatusOpen(true);
-      setDraft("");
-      return;
-    }
     const origin = conversationId;
     const epoch = ++submissionEpoch.current;
     const retryKey = `${draftKey}:pending`;
@@ -440,21 +431,15 @@ export function ChatPage({
     } catch {
       /* 存的内容不是合法 JSON。 */
     }
+    // 旧版保存的替换请求不能作为普通发送重试。
     const retry =
-      pending?.prompt === value && Boolean(pending.replace) === replace
-        ? pending
-        : undefined;
+      pending?.prompt === value && !pending.replace ? pending : undefined;
     const clientKey = retry?.key ?? createId();
-    const target = retry
-      ? retry.target
-      : steering && !replace
-        ? task?.id
-        : undefined;
+    const target = retry ? retry.target : steering ? task?.id : undefined;
     const attempt = JSON.stringify({
       key: clientKey,
       prompt: value,
       target,
-      replace,
     });
     sessionStorage.setItem(retryKey, attempt);
     const submission = { edited: false };
@@ -469,7 +454,6 @@ export function ChatPage({
         origin,
         clientKey,
         origin ? undefined : selectedModel,
-        replace,
         target,
       );
       session(run.conversationId).start();
@@ -611,11 +595,7 @@ export function ChatPage({
         ? parseFloat(getComputedStyle(requestDock).paddingTop) || 0
         : 0;
       const available =
-        wsH -
-        dkH -
-        waitH -
-        requestPad -
-        (commandRow.current?.offsetHeight ?? 0);
+        wsH - dkH - waitH - requestPad - (reviewRow.current?.offsetHeight ?? 0);
       const historyReserve = Math.min(
         160,
         Math.max(112, Math.floor(wsH * 0.18)),
@@ -638,7 +618,7 @@ export function ChatPage({
       cancelAnimationFrame(frame);
       ws.style.removeProperty("--pending-request-max-height");
     };
-  }, [waitingForUser, showRow]);
+  }, [waitingForUser, showReviewRow]);
   // 结构化答复走专用 RPC；旧事件（无 journal 记录）保持 run.input 兼容。
   const answerQuestion = async (
     request: QuestionRequestInfo,
@@ -754,59 +734,23 @@ export function ChatPage({
           </button>
         </div>
       )}
-      {showRow && (
-        <div ref={commandRow} className="run-commands" inert={!showCommands}>
-          {steering && (
-            <Button
-              variant="subtle"
-              onClick={() => {
-                setShowReviews(false);
-                setStatusOpen(true);
-              }}
-            >
-              {en ? "Progress" : "查看进度"}
-            </Button>
-          )}
-          {reviews.length > 0 && (
-            <Button
-              variant="subtle"
-              onClick={() => {
-                setShowReviews(true);
-                setStatusOpen(true);
-              }}
-            >
-              {en ? "Pending actions" : "待核对操作"}{" "}
-              <span className="tag">{reviews.length}</span>
-            </Button>
-          )}
-          {steering && canSendDraft && (
-            <Button
-              variant="subtle"
-              disabled={sending}
-              onClick={() => setReplaceTarget(task?.id)}
-            >
-              {en ? "Replace task" : "替换任务"}
-            </Button>
-          )}
+      {showReviewRow && (
+        <div ref={reviewRow} className="run-reviews" inert={!hasReviews}>
+          <Button variant="subtle" onClick={() => setReviewsOpen(true)}>
+            {en ? "Pending actions" : "待核对操作"}{" "}
+            <span className="tag">{reviews.length}</span>
+          </Button>
         </div>
       )}
       <Dialog
-        open={statusOpen}
-        onClose={() => setStatusOpen(false)}
-        className="run-status-dialog"
-        title={
-          showReviews
-            ? en
-              ? "Pending actions"
-              : "待核对操作"
-            : en
-              ? "Task activity"
-              : "任务进度"
-        }
+        open={reviewsOpen}
+        onClose={() => setReviewsOpen(false)}
+        className="run-reviews-dialog"
+        title={en ? "Pending actions" : "待核对操作"}
         compact
         footer={
           <>
-            {showReviews && reviews.some((review) => review.canQuery) && (
+            {reviews.some((review) => review.canQuery) && (
               <Button
                 disabled={refreshing}
                 onClick={() => void refreshReviews(true)}
@@ -820,46 +764,18 @@ export function ChatPage({
                     : "重新核对"}
               </Button>
             )}
-            <Button variant="primary" onClick={() => setStatusOpen(false)}>
+            <Button variant="primary" onClick={() => setReviewsOpen(false)}>
               {t.common.close}
             </Button>
           </>
         }
       >
-        <div className="run-status-body">
-          {task && !showReviews && (
-            <div role="status">
-              <strong>
-                {phaseLabel(task) ?? taskLabels[task.state] ?? t.chat.stop}
-              </strong>
-              <p>
-                {en ? "Tool calls" : "工具调用"}{" "}
-                {task.toolCalls ?? toolActivities.size}
-                {busy && (
-                  <>
-                    {" "}
-                    <span className="tag">
-                      {Math.floor(elapsed / 60)}
-                      {en ? "m " : " 分 "}
-                      {elapsed % 60}
-                      {en ? "s" : " 秒"}
-                    </span>
-                  </>
-                )}
-              </p>
-              {busy &&
-                [...toolActivities.values()]
-                  .filter((call) => call.state === "running")
-                  .map((call) => (
-                    <p key={call.id}>{toolLabels[call.name] ?? call.name}</p>
-                  ))}
-            </div>
-          )}
-          {showReviews && !reviews.length && (
+        <div className="run-reviews-body">
+          {!hasReviews && (
             <p>{en ? "No pending actions." : "没有待核对的操作。"}</p>
           )}
           <ExecutionReviews
-            reviews={showReviews ? reviews : []}
+            reviews={reviews}
             labels={toolLabels}
             onResolved={() => {
               if (conversationId) session(conversationId).refresh();
@@ -868,22 +784,6 @@ export function ChatPage({
           />
         </div>
       </Dialog>
-      <ConfirmDialog
-        open={Boolean(replaceTarget)}
-        title={en ? "Replace the current task?" : "替换当前任务？"}
-        confirmLabel={en ? "Stop and send" : "停止并发送"}
-        onClose={() => setReplaceTarget(undefined)}
-        onConfirm={() => {
-          if (replaceTarget === task?.id && busy) void send(true);
-          setReplaceTarget(undefined);
-        }}
-      >
-        <p>
-          {en
-            ? "This stops the current reply and starts a new task. External actions may still be running."
-            : "将停止本轮处理，用输入框里的内容开始新任务。已交给外部软件的操作可能仍在执行。"}
-        </p>
-      </ConfirmDialog>
       {/* 等待期间明示在等什么；ContextMeter（上下文用量）照常保留，不画 spinner。 */}
       {waitingForUser && (
         <p className="composer-waiting" role="status">

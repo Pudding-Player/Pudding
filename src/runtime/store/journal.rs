@@ -1241,35 +1241,6 @@ impl Journal {
         )?;
         Ok(serde_json::from_str(&payload)?)
     }
-    /// clientKey 幂等预检（只读）：同 key 已有 run 时返回它，prompt/会话不一致
-    /// 视为冲突。打断式重发必须在取消旧运行之前先走这里，重试不能取消任何 run。
-    pub fn run_by_client_key(
-        &self,
-        key: &str,
-        prompt: &str,
-        conversation: &str,
-    ) -> Result<Option<Run>> {
-        let payload: Option<String> = self
-            .connection
-            .lock()
-            .unwrap()
-            .query_row(
-                "SELECT payload FROM runtime_runs WHERE client_key=?1",
-                [key],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(payload) = payload else {
-            return Ok(None);
-        };
-        let run: Run = serde_json::from_str(&payload)?;
-        if run.prompt != prompt || run.conversation_id != conversation {
-            return Err(Error::Conflict(
-                "submission key reused with different input".into(),
-            ));
-        }
-        Ok(Some(run))
-    }
     pub fn list(&self) -> Result<Vec<Run>> {
         self.query_runs("SELECT payload FROM runtime_runs ORDER BY rowid DESC LIMIT 100")
     }

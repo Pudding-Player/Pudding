@@ -256,7 +256,6 @@ export const api = {
     conversationId?: string,
     clientKey: string = createId(),
     modelId?: string | null,
-    interruptActive?: boolean,
     steerRunId?: string,
   ) =>
     invoke<TaskInfo>("task.submit", {
@@ -266,7 +265,6 @@ export const api = {
       // 新对话里先挑好的模型随第一条消息一起生效；留空表示跟随默认模型。
       ...(modelId ? { modelId } : {}),
       ...(steerRunId ? { steerRunId } : {}),
-      ...(interruptActive ? { interruptActive: true } : {}),
     }),
   task: (id: string) => invoke<TaskInfo>("task.get", { id }),
   executionReviews: (refresh = false) =>

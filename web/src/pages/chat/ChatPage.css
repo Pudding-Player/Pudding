@@ -241,7 +241,7 @@
   min-width: 0;
 }
 
-.run-commands {
+.run-reviews {
   display: flex;
   align-self: center;
   gap: 4px;
@@ -250,7 +250,7 @@
   flex-shrink: 0;
   flex-wrap: wrap;
 }
-.run-commands .subtle-action {
+.run-reviews .subtle-action {
   min-height: 32px;
   padding: 4px 10px;
   font-size: var(--font-meta);
@@ -266,29 +266,25 @@
     transform: translateY(0);
   }
 }
-.sd-dialog.run-status-dialog {
+.sd-dialog.run-reviews-dialog {
   width: min(480px, 100%);
 }
 .run-review-job,
-.run-status-body {
+.run-reviews-body {
   overflow-wrap: anywhere;
   font-size: var(--font-body);
   line-height: 1.6;
   color: var(--secondary);
 }
-.run-status-body strong {
-  font-size: 16px;
-  color: var(--text);
-}
-.run-status-body p {
+.run-reviews-body p {
   margin: 4px 0;
 }
-.run-status-body .detail-actions {
+.run-reviews-body .detail-actions {
   display: grid;
   gap: 8px;
   margin-top: 12px;
 }
-.run-status-body .detail-actions button {
+.run-reviews-body .detail-actions button {
   white-space: normal;
   height: auto;
   text-align: start;

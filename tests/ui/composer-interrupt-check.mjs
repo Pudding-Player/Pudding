@@ -15,7 +15,7 @@ const scratch =
   process.env.PUDDING_UI_CAPTURE_DIR ??
   path.join(root, "target/.tmp/composer-interrupt");
 fs.mkdirSync(scratch, { recursive: true });
-process.env.TEMP = process.env.TMP = scratch;
+process.env.TEMP = process.env.TMP = process.env.TMPDIR = scratch;
 const states = [
   "deciding",
   "executing",
@@ -27,6 +27,7 @@ const fixture = `
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { ChatPage } from '/src/pages/chat/ChatPage.tsx';
+import { MessageProvider } from '@pudding/ui/overlay/Message';
 import { PREVIEW_PERMISSION } from '/src/ipc/types.ts';
 import '${uiStylesheetUrl}';
 import '${uiMotionStylesheetUrl}';
@@ -39,17 +40,19 @@ function Fixture() {
  window.currentConv = id;
  return React.createElement('div',{style:{height:'100vh'}},React.createElement(ChatPage,{bootstrap,conversationId:id,onConversation:setId,reload:()=>window.holdReload ? new Promise(()=>{}) : Promise.resolve()}));
 }
-ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(Fixture));`;
-const run = (id, state = "deciding") => ({
+ReactDOM.createRoot(document.getElementById('root')).render(
+ React.createElement(MessageProvider, null, React.createElement(Fixture)));`;
+const run = (id) => ({
   id: `run-${id}`,
   conversationId: id,
   prompt: "old",
-  state,
+  source: { kind: "agent" },
+  state: states.includes(id) ? id : "deciding",
   createdAt: "2026-10-07T00:00:00Z",
   updatedAt: "2026-10-07T00:00:01Z",
 });
 const calls = [];
-const interrupted = new Set();
+const submissions = () => calls.filter((call) => call.method === "task.submit");
 let held;
 let server, browser;
 try {
@@ -64,6 +67,8 @@ try {
   const dom = entry.code.match(
     /from "([^"]*\/react-dom_client\.js\?[^"]*)"/,
   )[1];
+  const chat = await server.transformRequest("/src/pages/chat/ChatPage.tsx");
+  const message = chat.code.match(/useMessage\s*,?\s*}\s*from\s*"([^"]+)"/)[1];
   browser = await chromium.launch({
     headless: true,
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
@@ -84,7 +89,7 @@ try {
       result = {
         id,
         messages: [],
-        runs: [run(id, states.includes(id) ? id : "deciding")],
+        runs: [run(id)],
         questionRequests:
           id === "awaitingUser"
             ? [
@@ -116,31 +121,14 @@ try {
               },
             ]
           : [];
-      if (interrupted.has(id)) {
-        events.push({
-          sequence: 2,
-          runId: `run-${id}`,
-          kind: "interrupt.requested",
-          data: { reason: "newMessage" },
-        });
-        if (id === "awaitingApproval")
-          events.push({
-            sequence: 3,
-            runId: `run-${id}`,
-            kind: "approval.requested",
-            data: approval,
-          });
-      }
       result = {
         events: events.filter((event) => event.sequence > request.params.after),
       };
     }
     if (request.method === "task.submit") {
-      assert.equal(request.params.interruptActive, true);
       if (held) {
-        held.request = request;
-        await new Promise((resolve) => (held.release = resolve));
         const pending = held;
+        await pending.ack;
         held = undefined;
         if (pending.fail) {
           await route.fulfill({
@@ -154,8 +142,8 @@ try {
           return;
         }
       }
-      result = run(id ?? "accepted", "queued");
-      interrupted.add(id);
+      // 补充要求返回原运行，问答和审批仍需用户单独处理。
+      result = run(id ?? "accepted");
     }
     await route.fulfill({
       contentType: "application/json",
@@ -167,7 +155,8 @@ try {
       contentType: "text/javascript",
       body: fixture
         .replace("'react'", JSON.stringify(react))
-        .replace("'react-dom/client'", JSON.stringify(dom)),
+        .replace("'react-dom/client'", JSON.stringify(dom))
+        .replace("'@pudding/ui/overlay/Message'", JSON.stringify(message)),
     }),
   );
   const html = await server.transformIndexHtml(
@@ -183,16 +172,28 @@ try {
   const field = page.locator(".sd-composer-deck textarea");
   const plus = page.getByRole("button", { name: "快捷命令", exact: true });
   const send = page.getByRole("button", { name: "发送", exact: true });
+  const add = page.getByRole("button", { name: "补充到当前任务", exact: true });
   const pick = page.getByRole("menuitem", { name: "创建快捷任务" });
+  const pending = page.locator(
+    '.composer-submit .send-action[data-pending="true"]',
+  );
+  const waitForClear = () =>
+    page.waitForFunction(
+      () => document.querySelector(".sd-composer-deck textarea").value === "",
+    );
+  const holdSubmit = async (action, fail = false) => {
+    const { promise, resolve } = Promise.withResolvers();
+    held = { ack: promise, release: resolve, fail };
+    await action.click();
+    await pending.waitFor();
+  };
   for (const state of states) {
     await page.evaluate((id) => window.showConv(id), state);
     await page.waitForFunction((id) => window.currentConv === id, state);
-    await page.waitForFunction(
-      (state) =>
-        document.querySelector(".chat-workspace") &&
-        document.querySelector('.send-action[aria-label="发送"]') === null,
-      state,
-    );
+    await page.locator('.composer-submit [data-action="stop"]').waitFor();
+    const waiting = state === "awaitingUser" || state === "awaitingApproval";
+    const request = page.locator(".pending-request-card");
+    if (waiting) await request.waitFor();
     assert.ok(await field.isEditable(), `${state}: typing enabled`);
     assert.ok(await plus.isEnabled(), `${state}: + enabled`);
     await plus.click();
@@ -202,64 +203,92 @@ try {
     await pick.waitFor({ state: "visible" });
     await field.press("Enter");
     assert.equal(await field.inputValue(), "$创建快捷任务 ");
-    await field.fill(`interrupt ${state}`);
-    assert.ok(await send.isEnabled());
-    await send.click();
-    await page.waitForFunction(
-      () => document.querySelector(".sd-composer-deck textarea").value === "",
-    );
-    if (state === "awaitingUser" || state === "awaitingApproval")
-      await page.locator(".pending-request-card").waitFor({ state: "hidden" });
-    await field.fill("");
+    const prompt = `supplement ${state}`;
+    await field.fill(prompt);
+    if (state === "cancelling") {
+      // 停止中可以编辑草稿，但不能把内容送给正在取消的任务。
+      const stopping = page.getByRole("button", {
+        name: "正在停止",
+        exact: true,
+      });
+      assert.ok(await stopping.isDisabled());
+      await field.press("Enter");
+      assert.equal(await field.inputValue(), prompt);
+      continue;
+    }
+    assert.ok(await add.isEnabled());
+    await add.click();
+    await waitForClear();
+    if (waiting) assert.ok(await request.isVisible());
   }
-  assert.equal(calls.filter((x) => x.method === "task.submit").length, 5);
-  // A delayed submit must not block editing or either command entry.
+  assert.deepEqual(
+    submissions().map(({ params }) => [
+      params.conversationId,
+      params.steerRunId,
+    ]),
+    states
+      .filter((state) => state !== "cancelling")
+      .map((id) => [id, `run-${id}`]),
+  );
+
+  // 送达前保留原文，允许继续输入；失败时不能用旧内容覆盖新草稿。
   await page.evaluate(() => window.showConv("failure"));
   await page.waitForFunction(() => window.currentConv === "failure");
   await field.fill("first");
-  held = { fail: true };
-  await send.click();
-  await page.waitForFunction(
-    () => document.querySelector(".sd-composer-deck textarea").value === "",
-  );
+  await holdSubmit(add, true);
+  assert.equal(await field.inputValue(), "first");
   await field.fill("/");
   await pick.waitFor({ state: "visible" });
   await field.press("Enter");
   assert.ok(await plus.isEnabled());
   await field.fill("next draft");
-  while (!held.release) await new Promise((r) => setTimeout(r, 10));
   held.release();
-  await page.getByText("Rejected submission", { exact: true }).waitFor();
+  await page
+    .locator(".toast-message")
+    .filter({ hasText: "Rejected submission" })
+    .waitFor();
   assert.equal(await field.inputValue(), "next draft");
-  // New conversation ACK migrates only the unsent draft; reload cannot hold send.
+  const failed = submissions().at(-1).params;
+  await field.fill("first");
+  await add.click();
+  await waitForClear();
+  const retry = submissions().at(-1).params;
+  assert.ok(failed.clientKey);
+  assert.equal(failed.steerRunId, "run-failure");
+  assert.equal(retry.clientKey, failed.clientKey);
+  assert.equal(retry.steerRunId, failed.steerRunId);
+
+  // 新对话首条消息走普通发送，收到确认后只迁移未发送的草稿。
   await page.evaluate(() => {
     window.showConv(undefined);
     window.holdReload = true;
   });
   await page.waitForFunction(() => window.currentConv === undefined);
   await field.fill("new conversation");
-  held = {};
-  await send.click();
-  await page.waitForFunction(
-    () => document.querySelector(".sd-composer-deck textarea").value === "",
-  );
+  await holdSubmit(send);
+  assert.equal(await field.inputValue(), "new conversation");
   await field.fill("draft written before ACK");
-  while (!held.release) await new Promise((r) => setTimeout(r, 10));
   held.release();
   await page.waitForFunction(() => window.currentConv === "accepted");
+  assert.equal(submissions().at(-1).params.steerRunId, undefined);
   assert.equal(await field.inputValue(), "draft written before ACK");
-  assert.ok(await send.isEnabled(), "shell reload must not block next send");
-  // Switching away during ACK must not navigate back or overwrite other drafts.
-  held = {};
-  await send.click();
-  while (!held.release) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(await add.isEnabled(), "shell reload must not block next send");
+
+  // 补充的确认迟到时不跳回原会话，也不覆盖另一会话的草稿。
+  await holdSubmit(add);
   await page.evaluate(() => window.showConv("switch"));
   await page.waitForFunction(() => window.currentConv === "switch");
   await field.fill("other conversation draft");
   held.release();
-  await page.waitForTimeout(100);
+  await page.waitForFunction(
+    () => sessionStorage.getItem("pudding-draft:accepted:pending") === null,
+  );
+  assert.equal(submissions().at(-1).params.steerRunId, "run-accepted");
   assert.equal(await page.evaluate(() => window.currentConv), "switch");
   assert.equal(await field.inputValue(), "other conversation draft");
+  assert.ok(
+    submissions().every(({ params }) => !("interruptActive" in params)),
+  );
   assert.deepEqual(errors, []);
   console.log(
     JSON.stringify({
@@ -269,7 +298,7 @@ try {
         "typing",
         "plus",
         "slash",
-        "interrupt RPC",
+        "steerRunId",
         "failed submit draft",
         "new conversation draft",
         "reload independence",
