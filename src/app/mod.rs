@@ -1344,6 +1344,16 @@ impl AppController {
                 })
         }
         .ok_or_else(|| Error::Tool("该软件的连接组件尚未安装。".into()))?;
+        if !managed
+            && matches!(
+                method,
+                "softwareSupport.connect"
+                    | "softwareSupport.savePreferences"
+                    | "softwareSupport.installConnection"
+            )
+        {
+            return Err(Error::Tool("此插件由独立桥管理连接。".into()));
+        }
         match method {
             "softwareSupport.refresh" => self.software_support.refresh()?,
             "softwareSupport.download" => self.software_support.download(
@@ -1373,16 +1383,6 @@ impl AppController {
                 crate::config::atomic_write(&prefs_path, &serde_json::to_value(&prefs)?)?;
                 return Ok(json!({"saved":true}));
             }
-        if !managed
-            && matches!(
-                method,
-                "softwareSupport.connect"
-                    | "softwareSupport.savePreferences"
-                    | "softwareSupport.installConnection"
-            )
-        {
-            return Err(Error::Tool("此插件由独立桥管理连接。".into()));
-        }
             _ => {}
         }
         if matches!(
@@ -1412,6 +1412,8 @@ impl AppController {
             .software_support
             .view(app, &plugin, host, source.as_ref())?;
         state["connected"] = json!(status.is_some());
+        state["managedConnection"] = json!(managed);
+        state["pluginLoaded"] = json!(loaded);
         state["hostVersion"] = text("version").map_or(Value::Null, |version| json!(version));
         state["preferences"] = serde_json::to_value(self.software_preferences(app)?)?;
         Ok(state)
@@ -1439,8 +1441,6 @@ impl AppController {
         }
     }
 
-        state["managedConnection"] = json!(managed);
-        state["pluginLoaded"] = json!(loaded);
     /// 已启用且同时声明了 status 与 connect 控制的提供方；由运行时插件表决定。
     fn connection_providers(&self) -> Vec<String> {
         self.extensions
