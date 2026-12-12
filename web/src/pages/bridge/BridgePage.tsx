@@ -172,7 +172,10 @@ export function BridgePage({
   const overview = (
     <div className="page-sheet bridge-page">
       <header className="bridge-overview" data-motion="panel">
-        <h2>{candidates.length === 1 ? manifest.name : t.connection.title}</h2>
+        <h2>
+          {selected.icon && <img src={selected.icon} alt="" />}
+          {candidates.length === 1 ? manifest.name : t.connection.title}
+        </h2>
       </header>
       {candidates.length > 1 && (
         <section className="bridge-preferences" data-motion="panel">

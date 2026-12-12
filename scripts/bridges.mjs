@@ -352,6 +352,10 @@ function productFiles() {
     if (iconEntry && !iconEntry.isFile())
       throw Error(`Plugin icon is not a file: ${relative(root, icon)}`);
     if (iconEntry) {
+      if (iconEntry.size > 128 * 1024)
+        throw Error(
+          `Plugin icon exceeds the desktop limit: ${relative(root, icon)}`,
+        );
       if (
         !readFileSync(icon)
           .subarray(0, 8)

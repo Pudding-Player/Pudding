@@ -28,6 +28,14 @@
   align-self: flex-start;
 }
 
+.software-dialog
+  .sd-dialog-head:not(:has(.sd-dialog-description))
+  .software-icon {
+  width: 32px;
+  height: 32px;
+  align-self: center;
+}
+
 .software-dialog .sd-dialog-head > .icon-button {
   position: absolute;
   right: 16px;

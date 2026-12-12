@@ -562,23 +562,19 @@ export function SoftwareSupportDialog({
       compact
       className="extensions-dialog software-dialog"
       title={title[view]}
-      {...(view === "detail"
-        ? {
-            titleIcon: (
-              <>
-                {icon}
-                {onRemove && !busy && (
-                  <PluginActions
-                    name={product.name}
-                    enabled={enabled}
-                    onRemove={onRemove}
-                  />
-                )}
-              </>
-            ),
-            description: product.description,
-          }
-        : {})}
+      titleIcon={
+        <>
+          {icon}
+          {view === "detail" && onRemove && !busy && (
+            <PluginActions
+              name={product.name}
+              enabled={enabled}
+              onRemove={onRemove}
+            />
+          )}
+        </>
+      }
+      description={view === "detail" ? product.description : undefined}
       dismissible={!busy}
       onClose={close}
       footer={footer[view]}

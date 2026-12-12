@@ -8,11 +8,7 @@ import { useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
 import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
 import { PluginIcon, PlusIcon } from "@pudding/ui/icons";
 import { readError } from "../../session";
-import type {
-  Bootstrap,
-  PluginInfo,
-  PluginVersionResult,
-} from "../../ipc/types";
+import type { Bootstrap, PluginVersionResult } from "../../ipc/types";
 import { MotionSwitch } from "@pudding/ui/controls/MotionSwitch";
 import { SlidingTabs } from "@pudding/ui/controls/SlidingTabs";
 import { providerOfTool } from "../../ipc/providers";
@@ -22,8 +18,13 @@ import { PageListBody } from "../../components/shell/PageListBody";
 import { SoftwareSupportDialog } from "./SoftwareSupportDialog";
 import { PluginActions } from "./PluginActions";
 
-/** 后台随 PluginInfo 下发、尚未写进公共类型的两项。 */
-type SoftwareInfo = PluginInfo & { softwareSupport?: boolean; icon?: string };
+function pluginGlyph(icon?: string) {
+  return icon ? (
+    <img className="software-icon" src={icon} alt="" />
+  ) : (
+    <PluginIcon />
+  );
+}
 
 type VersionCheck =
   | { state: "checking" }
@@ -142,8 +143,8 @@ export function ExtensionsPage({
           error: plugin.error ?? "",
           host: plugin.host === true,
           bundled: plugin.bundled === true || plugin.host === true,
-          icon: (plugin as SoftwareInfo).icon ?? "",
-          softwareSupport: (plugin as SoftwareInfo).softwareSupport === true,
+          icon: plugin.icon,
+          softwareSupport: plugin.softwareSupport === true,
         }));
   const filtered = items.filter((item) =>
     (item.name + item.id + item.description)
@@ -193,9 +194,10 @@ export function ExtensionsPage({
     };
   }, [reload]);
   useErrorMessage(open && !install ? current?.error : undefined, current?.id);
-  const softwarePlugin = bootstrap.plugins.find(
-    (item) => item.manifest.id === softwareId,
-  ) as SoftwareInfo | undefined;
+  // 与宿主的加载顺序一致，同 ID 只使用先登记的插件。
+  const pluginById = (id: string) =>
+    bootstrap.plugins.find((plugin) => plugin.manifest.id === id);
+  const softwarePlugin = pluginById(softwareId);
   const software =
     softwarePlugin?.softwareSupport === true
       ? {
@@ -335,13 +337,7 @@ export function ExtensionsPage({
                   name={item.name}
                   meta={item.meta}
                   description={item.description}
-                  icon={
-                    item.icon ? (
-                      <img className="software-icon" src={item.icon} alt="" />
-                    ) : (
-                      <PluginIcon />
-                    )
-                  }
+                  icon={pluginGlyph(item.icon)}
                   error={item.error}
                   flag={
                     item.enabled && !item.available && item.unavailableReason
@@ -501,6 +497,9 @@ export function ExtensionsPage({
             <ul className="extension-version-list">
               {versionCheck.plugins.map((plugin) => (
                 <li key={plugin.id} className="extension-version-row">
+                  <div className="extension-glyph">
+                    {pluginGlyph(pluginById(plugin.id)?.icon)}
+                  </div>
                   <div className="extension-version-description">
                     <strong>{plugin.name}</strong>
                     <p className="muted">

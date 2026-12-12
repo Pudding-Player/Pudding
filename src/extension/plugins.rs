@@ -288,11 +288,10 @@ pub struct PluginStatus {
 }
 
 const ICON_PATH: &str = ".pudding-plugin/icon.png";
-const MAX_ICON_BYTES: u64 = 64 * 1024;
+const MAX_ICON_BYTES: u64 = 128 * 1024;
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 
-/// 只读插件目录内、与清单同目录的 icon.png：最多读 64 KiB，超限、不是 PNG
-/// 或读不到都按没有图标处理。
+/// 只读插件清单旁的 icon.png。超限、非 PNG 或读取失败时使用默认图标。
 fn plugin_icon(directory: &Path) -> Option<String> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use std::io::Read;

@@ -7,6 +7,7 @@ $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $output = Join-Path $root 'dist\plugins'
 $pluginManifestPath = '.pudding-plugin/manifest.json'
+$pluginIconPath = '.pudding-plugin/icon.png'
 $utf8 = [Text.UTF8Encoding]::new($false)
 $lock = Get-Content -LiteralPath (Join-Path $root 'scripts/bridges.lock.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 # Standalone adapters are the lock entries delivered outside the installer (bundled = false).
@@ -43,6 +44,18 @@ function Get-PluginManifestFile([string]$Directory) {
     $current = Join-Path $Directory $pluginManifestPath
     Assert-NoLink $current
     return $current
+}
+
+function Assert-PluginIcon([string]$Path) {
+    Assert-NoLink $Path
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.PSIsContainer -or $item.Length -gt 128 * 1024) {
+        throw "Invalid plugin icon or icon exceeds the desktop limit: $Path"
+    }
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -lt 8 -or [BitConverter]::ToString($bytes, 0, 8) -ne '89-50-4E-47-0D-0A-1A-0A') {
+        throw "Plugin icon is not a PNG: $Path"
+    }
 }
 
 function Assert-AdapterManifest($Manifest, [string]$Id, [string]$Path) {
@@ -102,6 +115,9 @@ function Assert-Package([string]$Directory, [string]$Id) {
     $manifest = Get-Content -LiteralPath (Get-PluginManifestFile $Directory) -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-AdapterManifest $manifest $Id $Directory
     if ($manifest.version -ne $metadata.version) { throw "Adapter version mismatch: $Directory" }
+    if ($pluginIconPath -in $expected) {
+        Assert-PluginIcon (Join-Path $Directory $pluginIconPath)
+    }
     if ('version.json' -in $expected) {
         Assert-VersionMetadata (Join-Path $Directory 'version.json') $manifest
     }
@@ -134,6 +150,11 @@ foreach ($id in $Plugin) {
     if (Test-Path -LiteralPath $directory) { Assert-Package $directory $id }
     $files = @{}
     $files[$pluginManifestPath] = $manifestPath
+    $icon = Join-Path $source $pluginIconPath
+    if (Test-Path -LiteralPath $icon) {
+        Assert-PluginIcon $icon
+        $files[$pluginIconPath] = $icon
+    }
     $deliveryPath = Join-Path $source 'bridge/delivery.json'
     Assert-NoLink $deliveryPath
     $delivery = Get-Content -LiteralPath $deliveryPath -Raw -Encoding UTF8 | ConvertFrom-Json

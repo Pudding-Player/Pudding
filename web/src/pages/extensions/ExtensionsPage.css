@@ -186,11 +186,10 @@ dialog::backdrop {
 }
 
 .extension-version-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 8px 16px;
+  gap: 8px 12px;
   padding: 10px 0;
 }
 
@@ -199,7 +198,6 @@ dialog::backdrop {
 }
 
 .extension-version-description {
-  flex: 1 1 180px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -209,8 +207,18 @@ dialog::backdrop {
 }
 
 .extension-version-row > a {
-  flex: 0 0 auto;
   color: var(--accent);
   font-size: 15px;
   text-underline-offset: 3px;
+}
+
+@media (max-width: 520px) {
+  .extension-version-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .extension-version-row > a {
+    grid-column: 2;
+    justify-self: start;
+  }
 }
