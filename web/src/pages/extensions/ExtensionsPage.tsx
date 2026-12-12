@@ -204,6 +204,7 @@ export function ExtensionsPage({
             description: softwarePlugin.manifest.description,
             ...(softwarePlugin.icon ? { icon: softwarePlugin.icon } : {}),
           },
+          bundled: softwarePlugin.bundled === true || softwarePlugin.host === true,
           enabled:
             softwarePlugin.configuredEnabled ??
             softwarePlugin.status === "enabled",
@@ -265,7 +266,7 @@ export function ExtensionsPage({
             setPendingRemove(current.id);
           }}
         >
-          移除插件
+          {t.extensions.remove}
         </Button>
       );
     }
@@ -403,6 +404,12 @@ export function ExtensionsPage({
           enabled={software.enabled}
           onClose={() => setSoftwareOpen(false)}
           onRefresh={reload}
+          {...(!software.bundled && {
+            onRemove: () => {
+              setSoftwareOpen(false);
+              setPendingRemove(software.plugin.id);
+            },
+          })}
         />
       )}
       <Dialog

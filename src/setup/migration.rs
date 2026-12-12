@@ -393,6 +393,56 @@ impl Migration {
         Ok(())
     }
 
+    /// 只有本次随包目录和现有新旧清单三者都能确认身份时，才归档被替换的旧声明。
+    /// 运行时不扫描隐藏目录；失败时与其他文件迁移一起撤回。
+    pub(super) fn retire_superseded_manifest(&mut self, id: &str) -> Result<(), Error> {
+        use crate::extension::plugins::{LEGACY_MANIFEST_PATH, MANIFEST_PATH};
+
+        let root = self.destination.join("plugins");
+        let current = root.join(id).join(MANIFEST_PATH);
+        let previous = root.join(id).join(LEGACY_MANIFEST_PATH);
+        if !previous.is_file() || !current.is_file() {
+            return Ok(());
+        }
+        check_path(&previous)?;
+        check_path(&current)?;
+        let read = |path: &Path| -> Option<Value> {
+            let bytes = fs::read(path).ok()?;
+            serde_json::from_slice(&bytes).ok()
+        };
+        let (Some(old), Some(new)) = (read(&previous), read(&current)) else {
+            return Ok(());
+        };
+        if old["id"] != id
+            || new["id"] != id
+            || old["schemaVersion"] != 1
+            || new["schemaVersion"] != 2
+        {
+            return Ok(());
+        }
+        let (Some(old_version), Some(new_version)) =
+            (old["version"].as_str(), new["version"].as_str())
+        else {
+            return Ok(());
+        };
+        if !crate::distribution::compare_versions(old_version, new_version)
+            .is_ok_and(|order| !order.is_gt())
+        {
+            return Ok(());
+        }
+        let archive = root.join(".retired");
+        if archive.exists() {
+            check_path(&archive)?;
+        } else {
+            fs::create_dir(&archive).map_err(failed("无法创建旧插件声明归档目录"))?;
+            self.created_directories.push(archive.clone());
+        }
+        let archived = archive.join(format!("{id}-{}.v1.json", uuid::Uuid::new_v4()));
+        fs::rename(&previous, &archived).map_err(failed("无法归档已替换的旧插件声明"))?;
+        self.renamed.push((previous, archived));
+        Ok(())
+    }
+
     pub(super) fn finish(&mut self) -> Result<(), Error> {
         if self.roots.is_empty() {
             self.committed = true;
@@ -642,4 +692,41 @@ fn check_path(path: &Path) -> Result<(), Error> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod manifest_migration_tests {
+    use super::*;
+    use crate::extension::plugins::{LEGACY_MANIFEST_PATH, MANIFEST_PATH};
+
+    #[test]
+    fn archive_only_matching_product_metadata_and_restore_on_abort() {
+        let root = crate::test_root("product-manifest");
+        let plugin = root.join("plugins/example");
+        let old = plugin.join(LEGACY_MANIFEST_PATH);
+        let new = plugin.join(MANIFEST_PATH);
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        let write = |path: &Path, schema: u8, id: &str, version: &str| {
+            fs::write(
+                path,
+                serde_json::json!({"schemaVersion":schema,"id":id,"version":version}).to_string(),
+            )
+            .unwrap();
+        };
+        write(&old, 1, "example", "1.0.0");
+        let mut migration = Migration::default();
+        migration.destination = root.clone();
+        for (id, version) in [("other", "2.0.0"), ("example", "0.9.0")] {
+            write(&new, 2, id, version);
+            migration.retire_superseded_manifest("example").unwrap();
+            assert!(old.is_file());
+        }
+        write(&new, 2, "example", "1.1.0");
+        migration.retire_superseded_manifest("example").unwrap();
+        assert!(!old.exists());
+        assert!(new.is_file());
+        drop(migration);
+        assert!(old.is_file());
+        assert!(!root.join("plugins/.retired").exists());
+    }
 }

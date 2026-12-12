@@ -3,7 +3,6 @@ use std::{collections::HashSet, path::PathBuf};
 use pudding::extension::{
     ToolEffect, ToolExecution, ToolExposure, ToolRegistry,
     plugins::{MANIFEST_PATH, PluginManager, PluginState, read_manifest},
-    providers::bridge_available,
     skills::{SkillRegistry, SkillSource},
 };
 
@@ -58,7 +57,14 @@ fn independent_bridges_declare_mcp_tools_and_load_skills_without_starting_hosts(
             execution.validate().unwrap();
             assert!(execution.deferred);
             assert!(!execution.always_load && !execution.prompt_visible);
-            assert_eq!(execution.exposure, ToolExposure::OnDemand);
+            let expected = if name.starts_with("host.") || name.starts_with("capabilities.") {
+                ToolExposure::OnDemand
+            } else if name == "status" || name.ends_with(".search") {
+                ToolExposure::Always
+            } else {
+                ToolExposure::AfterRead
+            };
+            assert_eq!(execution.exposure, expected, "{id}/{name}");
             if name.ends_with(".search") {
                 assert!(execution.search_provider);
             }
@@ -159,11 +165,55 @@ fn independent_bridges_are_disabled_by_default() {
             .iter()
             .find(|p| p.manifest.id == id)
             .map(|p| p.state);
-        let expected = bridge_available(id).then_some(PluginState::Disabled);
-        assert_eq!(state, expected);
+        assert_eq!(state, Some(PluginState::Disabled));
     }
     assert!(tools.is_empty());
     assert!(skills.is_empty());
+}
+
+#[test]
+fn connection_defaults_follow_product_source_and_explicit_choices() {
+    use pudding::AppConfig;
+    use std::fs;
+
+    let root = std::env::var_os("PUDDING_TEST_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/.tmp/plugins-load")
+        })
+        .join(uuid::Uuid::new_v4().to_string());
+    let path = root.join("user/config.json");
+    for (source, id) in [
+        ("plugins", "bundled-example"),
+        ("user/plugins", "user-example"),
+    ] {
+        let destination = root.join(source).join(id).join(MANIFEST_PATH);
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::write(&destination, serde_json::json!({
+            "schemaVersion":2,"id":id,"version":"1.0.0","name":"连接工具",
+            "controls":{"status":format!("plugin.{id}.status"),"connect":format!("plugin.{id}.connect")},
+            "entry":{"run":"http://127.0.0.1:1/mcp"}
+        }).to_string()).unwrap();
+    }
+    fs::write(
+        &path,
+        serde_json::json!({
+            "version":5,"activeModel":"","models":[],
+            "agent":{"systemPrompt":""},
+            "plugins":{"directories":["./plugins","../plugins"]},
+            "storage":{"database":"./data/pudding.db"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let config = AppConfig::load(&path).unwrap();
+    assert!(config.plugin_enabled("bundled-example"));
+    assert!(!config.plugin_enabled("user-example"));
+    AppConfig::set_plugin_enabled(&path, "bundled-example", false).unwrap();
+    AppConfig::set_plugin_enabled(&path, "user-example", true).unwrap();
+    let config = AppConfig::load(&path).unwrap();
+    assert!(!config.plugin_enabled("bundled-example"));
+    assert!(config.plugin_enabled("user-example"));
 }
 
 #[test]

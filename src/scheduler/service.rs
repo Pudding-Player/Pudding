@@ -64,9 +64,21 @@ pub(super) fn admits_unattended(name: &str, tool: &crate::extension::ToolDefinit
 
 impl Scheduler {
     pub fn open(config_path: &Path, config: &crate::AppConfig) -> Result<Arc<Self>> {
+        Self::open_with_backend(
+            config_path,
+            config,
+            Arc::new(WindowsTasks::new(config_path)?),
+        )
+    }
+
+    pub(crate) fn open_with_backend(
+        config_path: &Path,
+        config: &crate::AppConfig,
+        backend: Arc<dyn TaskBackend>,
+    ) -> Result<Arc<Self>> {
         Ok(Arc::new(Self {
             store: Store::open(&config.storage.database)?,
-            backend: Arc::new(WindowsTasks::new(config_path)?),
+            backend,
             config_path: config_path.to_path_buf(),
             supervisor: OnceLock::new(),
             enabled: AtomicBool::new(config.plugin_enabled(PLUGIN_ID)),
@@ -498,6 +510,12 @@ impl Scheduler {
         self.store.enqueue(schedule, format!("manual:{key}"))
     }
 
+    #[cfg(feature = "dev-ipc")]
+    pub(crate) fn enqueue_due(&self, id: &str) -> Result<Occurrence> {
+        self.ensure_enabled()?;
+        enqueue_due(&self.store, self.backend.as_ref(), id)
+    }
+
     async fn execute(&self, occurrence: &mut Occurrence) -> Result<()> {
         self.backend.ensure_available()?;
         let supervisor = self.supervisor()?;
@@ -647,6 +665,25 @@ impl Scheduler {
 #[path = "tests.rs"]
 mod tests;
 
+/// 由触发器唤醒时始终使用系统时钟、已验证的注册记录和本次修订的去重键。
+fn enqueue_due(store: &Store, backend: &dyn TaskBackend, id: &str) -> Result<Occurrence> {
+    uuid(id)?;
+    let schedule = store.get(id)?;
+    if !schedule.enabled || schedule.registration != "verified" {
+        return Err(Error::Conflict("定时任务未开启或系统注册尚未核验".into()));
+    }
+    backend.verify(&schedule)?;
+    let now = OffsetDateTime::now_utc();
+    let due = schedule
+        .trigger
+        .next(now - time::Duration::seconds(90), 1)?
+        .into_iter()
+        .find(|at| *at <= now)
+        .ok_or_else(|| Error::Conflict("未到执行时刻或本次执行已经错过".into()))?;
+    let key = format!("timer:{id}:{}:{}", schedule.revision, due.unix_timestamp());
+    store.enqueue(schedule, key)
+}
+
 pub fn run_cli_if_requested() -> Result<bool> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     if !args.iter().any(|value| value == "--run-schedule") {
@@ -668,26 +705,7 @@ pub fn run_cli_if_requested() -> Result<bool> {
         return Err(Error::Conflict("定时任务插件已停用".into()));
     }
     let store = Store::open(&config.storage.database)?;
-    let schedule = store.get(id)?;
-    if !schedule.enabled || schedule.registration != "verified" {
-        return Err(Error::Conflict("定时任务未开启或系统注册尚未核验".into()));
-    }
-    WindowsTasks::new(&path)?.verify(&schedule)?;
-    let now = OffsetDateTime::now_utc();
-    let due = schedule
-        .trigger
-        .next(now - time::Duration::seconds(90), 1)?
-        .into_iter()
-        .find(|at| *at <= now)
-        .ok_or_else(|| Error::Conflict("未到执行时刻或本次执行已经错过".into()))?;
-    let occurrence = store.enqueue(
-        schedule,
-        format!(
-            "timer:{id}:{}:{}",
-            store.get(id)?.revision,
-            due.unix_timestamp()
-        ),
-    )?;
+    let occurrence = enqueue_due(&store, &WindowsTasks::new(&path)?, id)?;
     let controller = match crate::app::AppController::load_bound_only(&path) {
         Ok(value) => Some(value),
         Err(Error::Conflict(message)) if message == "该数据目录已有运行中的 Pudding" => {

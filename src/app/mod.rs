@@ -90,14 +90,38 @@ impl AppController {
         }
     }
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
-        Self::load_with_mode(path, false)
+        Self::load_with_mode(path, false, crate::scheduler::Scheduler::open, Ok)
     }
 
     pub(crate) fn load_bound_only(path: impl AsRef<Path>) -> Result<Self> {
-        Self::load_with_mode(path, true)
+        Self::load_with_mode(path, true, crate::scheduler::Scheduler::open, Ok)
     }
 
-    fn load_with_mode(path: impl AsRef<Path>, bound_only: bool) -> Result<Self> {
+    #[cfg(feature = "dev-ipc")]
+    pub fn load_with_task_backend(
+        path: impl AsRef<Path>,
+        backend: Arc<dyn crate::scheduler::system::TaskBackend>,
+        restrict_tools: impl FnOnce(ToolRegistry) -> Result<ToolRegistry>,
+    ) -> Result<Self> {
+        Self::load_with_mode(
+            path,
+            false,
+            |path, config| crate::scheduler::Scheduler::open_with_backend(path, config, backend),
+            restrict_tools,
+        )
+    }
+
+    #[cfg(feature = "dev-ipc")]
+    pub fn enqueue_due_schedule(&self, id: &str) -> Result<Value> {
+        Ok(self.scheduler.enqueue_due(id)?.view())
+    }
+
+    fn load_with_mode(
+        path: impl AsRef<Path>,
+        bound_only: bool,
+        open_scheduler: impl FnOnce(&Path, &AppConfig) -> Result<Arc<crate::scheduler::Scheduler>>,
+        restrict_tools: impl FnOnce(ToolRegistry) -> Result<ToolRegistry>,
+    ) -> Result<Self> {
         let config_path = path.as_ref().to_path_buf();
         let config = AppConfig::load(&config_path)?;
         if let Some(parent) = config.storage.database.parent() {
@@ -121,13 +145,15 @@ impl AppController {
             .into_iter()
             .filter_map(|(app, path)| {
                 let manifest = |base: &Path| read_manifest::<PluginManifest>(base).ok().flatten();
-                let offered = semver::Version::parse(&manifest(&path)?.version).ok()?;
+                let offered = manifest(&path)?;
                 let bundled = config
                     .plugins
                     .directories
                     .iter()
                     .find_map(|root| manifest(&root.join(&app)))?;
-                (offered > semver::Version::parse(&bundled.version).ok()?).then_some((app, path))
+                crate::distribution::compare_versions(&offered.version, &bundled.version)
+                    .is_ok_and(|order| order.is_gt())
+                    .then_some((app, path))
             })
             .collect();
         skills.load(&skill_directories(&config, &config_dir))?;
@@ -140,15 +166,9 @@ impl AppController {
         for (app, path) in &active_connections {
             plugins.override_connection(app, path.clone());
         }
-        let scheduler = crate::scheduler::Scheduler::open(&config_path, &config)?;
+        let scheduler = open_scheduler(&config_path, &config)?;
         plugins.provide_mcp("windows-scheduler", scheduler.server()?);
-        plugins.load(
-            &config.plugins.directories,
-            &config.plugins.enabled,
-            &config.plugins.disabled,
-            &mut tools,
-            &mut skills,
-        )?;
+        plugins.load_configured(&config.plugins, &mut tools, &mut skills)?;
         scheduler.sync_default_actions(
             plugins
                 .list()
@@ -172,7 +192,7 @@ impl AppController {
             )),
             software_support.clone(),
         )?;
-        let tools = Arc::new(tools);
+        let tools = Arc::new(restrict_tools(tools)?);
         let operation_store = Arc::new(
             crate::runtime::operation::operations::OperationStore::open(&config.storage.database)?,
         );
@@ -369,10 +389,10 @@ impl AppController {
             }
             "plugin.remove" => {
                 let id = required(&params, "id")?;
-                if crate::extension::providers::is_bundled_plugin(id) {
+                let config = self.config.lock().unwrap().clone();
+                if config.plugins.is_bundled(id) {
                     return Err(Error::Config("随产品提供的插件不能移除。".into()));
                 }
-                let config = self.config.lock().unwrap().clone();
                 crate::runtime::host::installation::remove(
                     &config_directory(&self.config_path),
                     &config,
@@ -1625,6 +1645,7 @@ impl AppController {
             .list()
             .iter()
             .map(|plugin| {
+                let bundled = config.plugins.is_bundled(&plugin.manifest.id);
                 let mut view = json!({
                     "manifest":{"id":plugin.manifest.id,"name":plugin.manifest.name,"version":plugin.manifest.version,"description":plugin.manifest.description},
                     "status":plugin.state,
@@ -1632,8 +1653,8 @@ impl AppController {
                     "configuredEnabled":config.plugin_enabled(&plugin.manifest.id),
                     "hasVersionSource":plugin.manifest.version_url.is_some(),
                     // 随产品提供的插件不能移除。
-                    "host":crate::extension::providers::is_host_provider(&plugin.manifest.id),
-                    "bundled":crate::extension::providers::is_bundled_plugin(&plugin.manifest.id),
+                    "host":bundled && plugin.manifest.supports_connection(),
+                    "bundled":bundled,
                     // 是否进入软件支持由清单声明决定，与启用状态无关。
                     "softwareSupport":plugin.manifest.supports_connection(),
                     // 已启用插件可由界面调用的控制操作名，稳定排序。
@@ -1674,13 +1695,7 @@ impl AppController {
         self.scheduler
             .configure(config.plugin_enabled("windows-scheduler"))?;
         plugins.provide_mcp("windows-scheduler", self.scheduler.server()?);
-        plugins.load(
-            &config.plugins.directories,
-            &config.plugins.enabled,
-            &config.plugins.disabled,
-            &mut tools,
-            &mut skills,
-        )?;
+        plugins.load_configured(&config.plugins, &mut tools, &mut skills)?;
         self.scheduler.sync_default_actions(
             plugins
                 .list()

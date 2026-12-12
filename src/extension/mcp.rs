@@ -9,7 +9,10 @@ use crate::{
 };
 use rmcp::{
     ClientLifecycleMode, ClientServiceExt, RoleClient, ServiceExt,
-    model::{ClientCapabilities, ClientConfig, ClientRequest, Implementation, ProtocolVersion},
+    model::{
+        ClientCapabilities, ClientConfig, ClientRequest, Implementation, ProtocolVersion,
+        RequestMetaObject,
+    },
     service::{PeerRequestOptions, RunningService},
     transport::{
         StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
@@ -27,6 +30,7 @@ use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 
 const MAX_RESULT_BYTES: usize = 4 * 1024 * 1024;
+const EXECUTION_PROTOCOL: &str = "io.pudding/execution";
 
 pub struct McpClient {
     session: RunningService<RoleClient, ClientConfig>,
@@ -169,6 +173,17 @@ impl McpClient {
         self.session
             .peer_info()
             .and_then(|info| info.instructions.clone())
+    }
+
+    fn execution_capability(&self, key: &str) -> Option<Value> {
+        self.session
+            .peer_info()?
+            .capabilities
+            .experimental
+            .as_ref()?
+            .get(EXECUTION_PROTOCOL)?
+            .get(key)
+            .cloned()
     }
 
     pub fn list_tools(
@@ -331,6 +346,12 @@ impl McpClient {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
+        let control = options
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get(EXECUTION_PROTOCOL))
+            .and_then(|scope| scope["callId"].as_str())
+            .map(str::to_owned);
         let request: ClientRequest =
             serde_json::from_value(json!({"method":method,"params":params}))?;
         let handle = self
@@ -339,23 +360,48 @@ impl McpClient {
             .await
             .map_err(request_error)?;
         let id = handle.id.clone();
+        let response = handle.await_response();
+        tokio::pin!(response);
         let result = tokio::select! {
             biased;
-            result = handle.await_response() => result.map_err(request_error),
+            result = &mut response => result.map_err(request_error),
             _ = cancel.cancelled() => {
+                // 标准取消通知会让 SDK 丢弃原请求的最终响应。支持合作停止的
+                // 提供者先在另一个请求中接收停止信号，原请求仍负责返回执行结果。
+                if let Some(key) = control
+                    && let Some(Value::String(tool)) = self.execution_capability("cancelTool")
+                {
+                    let stop: ClientRequest = serde_json::from_value(json!({
+                        "method":"tools/call","params":{"name":tool,"arguments":{"callId":key}}
+                    }))?;
+                    let waiting = async {
+                        let stop_request = self.session.send_request(stop);
+                        tokio::pin!(stop_request);
+                        tokio::select! {
+                            result = &mut response => result,
+                            _ = &mut stop_request => (&mut response).await,
+                        }
+                    };
+                    if let Ok(result) = tokio::time::timeout(Duration::from_secs(8), waiting).await {
+                        return checked_response(serde_json::to_value(result.map_err(request_error)?)?);
+                    }
+                }
                 let notification = serde_json::from_value(json!({"method":"notifications/cancelled","params":{"requestId":id,"reason":"cancelled"}}))?;
                 let _ = tokio::time::timeout(Duration::from_secs(1), self.session.send_notification(notification)).await;
                 return Err(Error::Conflict("MCP 调用已请求取消，执行结果仍需核对".into()));
             }
         }?;
-        let value = serde_json::to_value(result)?;
-        if value.to_string().len() > MAX_RESULT_BYTES {
-            return Err(Error::Conflict(
-                "MCP 响应超过大小限制，执行结果仍需核对".into(),
-            ));
-        }
-        Ok(value)
+        checked_response(serde_json::to_value(result)?)
     }
+}
+
+fn checked_response(value: Value) -> Result<Value> {
+    if value.to_string().len() > MAX_RESULT_BYTES {
+        return Err(Error::Conflict(
+            "MCP 响应超过大小限制，执行结果仍需核对".into(),
+        ));
+    }
+    Ok(value)
 }
 
 fn request_error(error: rmcp::ServiceError) -> Error {
@@ -413,6 +459,31 @@ struct McpTool {
     definition: ToolDefinition,
 }
 impl McpTool {
+    fn request_options(&self, preparation_only: bool) -> Result<PeerRequestOptions> {
+        let budget = Duration::from_millis(self.definition.execution.timeout_ms);
+        let mut options = PeerRequestOptions::with_timeout(self.client.timeout.min(budget));
+        let restrict = preparation_only && self.definition.execution.effect_is_dynamic;
+        if restrict
+            && self.client.execution_capability("preparationOnly") != Some(Value::Bool(true))
+        {
+            return Err(Error::NotSubmitted(
+                "插件不支持核对准备范围，未执行动态写入。".into(),
+            ));
+        }
+        if restrict || self.client.execution_capability("cancelTool").is_some() {
+            let mut meta = RequestMetaObject::default();
+            meta.insert(
+                EXECUTION_PROTOCOL.into(),
+                json!({
+                    "callId":uuid::Uuid::new_v4().to_string(),
+                    "preparationOnly":preparation_only
+                }),
+            );
+            options = options.with_meta(meta);
+        }
+        Ok(options)
+    }
+
     async fn invoke(
         &self,
         args: &Value,
@@ -445,7 +516,7 @@ impl Tool for McpTool {
         crate::runtime::executor().block_on(self.invoke(
             args,
             CancellationToken::new(),
-            PeerRequestOptions::with_timeout(self.client.timeout),
+            self.request_options(false)?,
         ))
     }
 
@@ -454,8 +525,17 @@ impl Tool for McpTool {
         args: Value,
         cancel: CancellationToken,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>> {
+        self.call_scoped_async(args, cancel, false)
+    }
+
+    fn call_scoped_async(
+        self: Arc<Self>,
+        args: Value,
+        cancel: CancellationToken,
+        preparation_only: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>> {
         Box::pin(async move {
-            self.invoke(&args, cancel, PeerRequestOptions::no_options())
+            self.invoke(&args, cancel, self.request_options(preparation_only)?)
                 .await
         })
     }

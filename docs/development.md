@@ -148,6 +148,32 @@ python bridges/bgi/bgi-bridge/dev/feature-guide-builder.py
 `tests/runtime/progressive-skills.rs` 提供显式运行的真实模型回归：用 PUDDING_MODEL_CONFIG 指定已有配置，PUDDING_TEST_MODEL 选择其中的模型；执行 `cargo test --no-default-features --lib live_model_reads_plugin_references_and_corrects_existing_task_without_running -- --ignored --nocapture`。它走真实 Supervisor 和模型协议，读取隔离练习应用的技能正文、引用资料、配置和文件版本；两轮修改次数并验证不运行、保留其他设置，不连接 BetterGI 或游戏，不修改正式配置。临时目录由 PUDDING_TEST_ROOT 控制，遵守根 AGENTS 的登记和清理要求。此测试只证明通用主循环的行为，不能代替具体插件的现场验收。
 
 
+### 隔离运行快捷任务和定时任务
+
+无头示例只使用标准输入输出。把独立的 `config.json`、插件和模拟服务资料放入项目 `target/.tmp/<任务名>/`，配置文件中用相对路径设置 `storage.database`（如 `./data/pudding.db`），创建 `runtime.catalogDirectory` 指向的目录。配置 `plugins.enabled` 包含被测插件 ID 和 `windows-scheduler`，`plugins.disabled` 包含 `web-search`。参加验证的外部插件需预先指向隔离服务。宿主移除命令、文件写入和删除工具，文件读取限定在隔离资料范围内。
+
+```powershell
+$env:TEMP = (Resolve-Path 'target/tmp').Path
+$env:TMP = $env:TEMP
+$env:TMPDIR = $env:TEMP
+cargo build --locked --release --no-default-features --features dev-ipc --example headless-host
+& ./target/release/examples/headless-host.exe './target/.tmp/<任务名>/profile/config.json'
+```
+
+逐行发送 UTF-8 JSON。每行返回 `{"ok":true,"value":…}` 或 `{"ok":false,"error":"…"}`。普通操作复用 `AppController.handle`。下列示例中的 ID、快捷工具及参数按实际返回填写，`at` 用含时区的未来时刻。先执行前四行，到达指定时间后再执行第五行。读取历史直到对应执行轮次终结，核对各项的 `state`、`runId` 和提供者回执。
+
+```jsonl
+{"op":"app.identity","params":{}}
+{"op":"shortcut.save","params":{"name":"演示","binding":{"targetName":"动作","applicationName":"示例","action":{"tool":"plugin.example.run","arguments":{}}}}}
+{"op":"workflow.run","params":{"id":"<taskId>","expectedPublishedRevision":1}}
+{"op":"scheduler.create","params":{"name":"执行演示","trigger":{"kind":"once","at":"<RFC3339>"},"entries":[{"binding":{"kind":"shortcut","shortcutId":"<taskId>","expectedPublishedRevision":1}}]}}
+{"op":"audit.due","params":{"id":"<scheduleId>"}}
+{"op":"scheduler.history","params":{"id":"<scheduleId>"}}
+{"op":"finish"}
+```
+
+`audit.due` 与正式 `--run-schedule` 共用时钟、到期校验和去重键。示例在进程内模拟系统登记及交互桌面。队列、工作流绑定、执行、占用和历史由正式代码处理。测 Windows 系统登记时另用生产入口。结束时等待宿主退出，清理本轮隔离目录。
+
 ### 虚拟桥的断点与批量调试
 
 `scripts/debug-bgi-agent.ps1` 用真实 GLM 和已连接的 BetterGI 测短问句。`-ModelConfig` 指向已有模型配置，`-BridgeConfig` 指向现有环回桥配置。可用 `-ModelId` 选择 GLM 5.3 系列模型。调试入口转发目录和允许的只读调用，启动原神返回带 `simulated` 标记的回执。`-Cases` 默认 32，`-Parallel` 默认 4。`-Case start -Breakpoint both` 分别在 Agent 和桥入口暂停，按 Enter 继续，输入 `d` 拒绝。`-SkipBuild` 复用已构建的插件提供者。

@@ -251,7 +251,11 @@ impl Support {
             read_manifest::<Value>(&path)
                 .ok()
                 .flatten()
-                .is_some_and(|manifest| manifest["version"] != connection)
+                .and_then(|manifest| {
+                    crate::distribution::compare_versions(manifest["version"].as_str()?, connection)
+                        .ok()
+                })
+                .is_some_and(|order| order.is_gt())
         });
         Ok(
             json!({"configured":trust_root().is_ok(),"packages":packages,
@@ -266,31 +270,28 @@ impl Support {
         connection: &str,
         host: Option<&str>,
     ) -> Result<Option<ConnectionRelease>> {
-        let Some(current) = semver::Version::parse(connection).ok() else {
-            return Ok(None);
-        };
         let pudding = semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("product version");
         Ok(self
             .app_releases(app)?
             .connections
             .into_iter()
-            .filter_map(|release| {
-                let version = semver::Version::parse(&release.connection_version).ok()?;
+            .filter(|release| {
                 let compatible = semver::VersionReq::parse(&release.pudding_compatibility)
-                    .ok()?
-                    .matches(&pudding);
-                (version > current
+                    .is_ok_and(|requirement| requirement.matches(&pudding));
+                crate::distribution::compare_versions(&release.connection_version, connection)
+                    .is_ok_and(|order| order.is_gt())
                     && compatible
                     && release.platform == "windows-x64"
                     && cfg!(all(windows, target_arch = "x86_64"))
                     && (release.supported_builds.is_empty()
                         || host.is_some_and(|build| {
                             release.supported_builds.iter().any(|id| id == build)
-                        })))
-                .then_some((version, release))
+                        }))
             })
-            .max_by(|a, b| a.0.cmp(&b.0))
-            .map(|(_, release)| release))
+            .max_by(|a, b| {
+                crate::distribution::compare_versions(&a.connection_version, &b.connection_version)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }))
     }
 
     /// 启动时可覆盖内置插件的已安装连接组件：只认已验签目录里的合法键，目录解析一次。
@@ -358,38 +359,6 @@ impl Support {
                 || manifest.skills.is_empty()
             {
                 return Err(Error::Tool("连接组件缺少有效的基础技能目录。".into()));
-            }
-            // 桥锁定清单登记了文件时逐个核对：提供方程序在插件根，其余在 bridge/。
-            // 未登记的第三方插件不需要改主仓，只凭已签名包与上面的清单、入口校验。
-            let lock: Value = serde_json::from_str(include_str!("../scripts/bridges.lock.json"))?;
-            if let Some(item) = lock["bridges"]
-                .as_array()
-                .and_then(|items| items.iter().find(|item| item["id"] == app))
-            {
-                let executable = item["provider"]["executable"]
-                    .as_str()
-                    .filter(|name| !name.is_empty());
-                let binary_root = tree.join("bridge");
-                let present = |name: &str, base: &Path| {
-                    safe_relative(Path::new(name)) && base.join(name).is_file()
-                };
-                let complete = item["binaries"].as_array().is_some_and(|binaries| {
-                    binaries.iter().all(|name| {
-                        name.as_str().is_some_and(|name| {
-                            present(
-                                name,
-                                if Some(name) == executable {
-                                    tree
-                                } else {
-                                    &binary_root
-                                },
-                            )
-                        })
-                    })
-                }) && executable.is_none_or(|name| present(name, tree));
-                if !complete {
-                    return Err(Error::Tool("连接组件文件不完整。".into()));
-                }
             }
             Ok(())
         };

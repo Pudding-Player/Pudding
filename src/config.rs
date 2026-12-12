@@ -207,9 +207,71 @@ pub struct PluginsConfig {
     pub directories: Vec<PathBuf>,
     #[serde(default)]
     pub enabled: Vec<String>,
-    /// 随产品提供的宿主插件默认开启，写进这里才关掉。
+    /// 显式停用优先于默认启用。
     #[serde(default)]
     pub disabled: Vec<String>,
+    /// 来源只取本机安装布局，不接受配置文件写入的产品身份。
+    #[serde(skip)]
+    pub(crate) product_root: Option<PathBuf>,
+    #[serde(skip)]
+    product_ids: std::collections::HashSet<String>,
+}
+
+impl PluginsConfig {
+    pub(crate) fn is_bundled(&self, id: &str) -> bool {
+        crate::extension::providers::is_builtin_plugin(id) || self.product_ids.contains(id)
+    }
+
+    /// 只把产品目录中按 ID 部署的插件识别为随包插件。用户导入和额外的
+    /// 自定义扫描目录不能凭相同的控制声明获得产品身份或自动启动权限。
+    fn discover_product_plugins(&mut self, config_dir: &Path) -> Result<()> {
+        use crate::extension::plugins::{MANIFEST_PATH, PluginManifest};
+
+        let Some(parent) = config_dir.parent() else {
+            return Ok(());
+        };
+        let Ok(product) = parent.join("plugins").canonicalize() else {
+            return Ok(());
+        };
+        let user = config_dir.join("plugins").canonicalize().ok();
+        if user.as_ref() == Some(&product) {
+            return Ok(());
+        }
+        let Some(index) = self
+            .directories
+            .iter()
+            .position(|root| root.canonicalize().is_ok_and(|path| path == product))
+        else {
+            return Ok(());
+        };
+        let root = self.directories.remove(index);
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() || entry.file_name().to_string_lossy().starts_with('.')
+            {
+                continue;
+            }
+            let Ok(bytes) = fs::read(entry.path().join(MANIFEST_PATH)) else {
+                continue;
+            };
+            let Ok(manifest) = serde_json::from_slice::<PluginManifest>(&bytes) else {
+                continue;
+            };
+            if entry.file_name() != std::ffi::OsStr::new(&manifest.id) {
+                continue;
+            }
+            if manifest.supports_connection()
+                && !self.disabled.contains(&manifest.id)
+                && !self.enabled.contains(&manifest.id)
+            {
+                self.enabled.push(manifest.id.clone());
+            }
+            self.product_ids.insert(manifest.id);
+        }
+        self.product_root = Some(root.clone());
+        self.directories.insert(0, root);
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -404,6 +466,7 @@ impl AppConfig {
         if changed {
             atomic_write(path, &value)?;
         }
+        config.plugins.discover_product_plugins(&base)?;
         config.validate()?;
         Ok(config)
     }
@@ -571,28 +634,20 @@ impl AppConfig {
 
     pub fn set_plugin_enabled(path: impl AsRef<Path>, id: &str, enabled: bool) -> Result<()> {
         update_raw(path.as_ref(), |value| {
-            if crate::extension::providers::is_default_enabled_plugin(id) {
-                if !value["plugins"].is_object() {
-                    value["plugins"] = serde_json::json!({});
-                }
-                if !value["plugins"]["disabled"].is_array() {
-                    value["plugins"]["disabled"] = serde_json::json!([]);
-                }
-                let disabled = value["plugins"]["disabled"]
-                    .as_array_mut()
-                    .ok_or_else(|| Error::Config("plugins.disabled must be an array".into()))?;
-                disabled.retain(|entry| entry.as_str() != Some(id));
-                if !enabled {
-                    disabled.push(serde_json::Value::String(id.to_owned()));
-                }
-                return Ok(());
+            if !value["plugins"].is_object() {
+                value["plugins"] = serde_json::json!({});
             }
-            let entries = value["plugins"]["enabled"]
-                .as_array_mut()
-                .ok_or_else(|| Error::Config("plugins.enabled must be an array".into()))?;
-            entries.retain(|entry| entry.as_str() != Some(id));
-            if enabled {
-                entries.push(serde_json::Value::String(id.to_owned()));
+            for (field, selected) in [("enabled", enabled), ("disabled", !enabled)] {
+                if value["plugins"][field].is_null() {
+                    value["plugins"][field] = serde_json::json!([]);
+                }
+                let entries = value["plugins"][field]
+                    .as_array_mut()
+                    .ok_or_else(|| Error::Config(format!("plugins.{field} must be an array")))?;
+                entries.retain(|entry| entry.as_str() != Some(id));
+                if selected {
+                    entries.push(serde_json::Value::String(id.to_owned()));
+                }
             }
             Ok(())
         })

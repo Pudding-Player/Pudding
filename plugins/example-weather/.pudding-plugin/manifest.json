@@ -2,7 +2,8 @@
   "schemaVersion": 2,
   "id": "example-weather",
   "name": "Example Weather Tool",
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "versionUrl": "https://raw.githubusercontent.com/Pudding-Player/Pudding/main/plugins/example-weather/version.json",
   "description": "演示用 DLL 提供天气查询工具。使用前需在清单中配置天气接口。",
   "skills": ["./skills"],
   "entry": {

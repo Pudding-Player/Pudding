@@ -865,7 +865,9 @@ export const Transcript = memo(function Transcript({
               !active &&
               isRunLast[index] &&
               task?.state === "cancelled" && (
-                <div className="turn-outcome-note">{t.transcript.stopped}</div>
+                <div className="turn-outcome-note">
+                  {task.error || t.transcript.stopped}
+                </div>
               )}
             <div
               className={`message-actions${turn.role === "user" ? " is-user" : ""}`}

@@ -1,6 +1,6 @@
 [package]
 name = "pudding"
-version = "0.3.0"
+version = "0.3.2"
 edition = "2024"
 description = "General desktop agent for game scripting tools, with a BetterGI plugin"
 license = "GPL-3.0-only"
@@ -150,3 +150,8 @@ path = "tests/desktop/tray-request.rs"
 name = "tray-popup-click"
 path = "tests/desktop/tray-popup-click.rs"
 required-features = ["desktop"]
+
+[[example]]
+name = "headless-host"
+path = "tests/runtime/headless-host.rs"
+required-features = ["dev-ipc"]

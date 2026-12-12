@@ -188,37 +188,42 @@ pub struct EvidenceReceipt {
 }
 
 pub fn receipt_state(value: &Value, effect: crate::extension::ToolEffect) -> ReceiptState {
+    use super::operation::executor::{StepResult, launch_submitted, verification};
     if value["ok"] != true {
-        return ReceiptState::Failed;
+        return if value["outcome"] == "unknown" {
+            ReceiptState::Unknown
+        } else {
+            ReceiptState::Failed
+        };
     }
     let body = if value["value"]["includedIn"].is_string() {
         &value["value"]["result"]
     } else {
         &value["value"]
     };
-    if matches!(
-        body["outcome"].as_str(),
-        Some("verifiedFailed" | "failed" | "cancelled")
-    ) || body
-        .pointer("/verification/status")
-        .is_some_and(|s| s == "failed")
+    let status = verification(body);
+    if status == Some(StepResult::Failed)
+        || matches!(
+            body["outcome"].as_str(),
+            Some("verifiedFailed" | "failed" | "cancelled" | "interrupted")
+        )
     {
         return ReceiptState::Failed;
     }
-    if matches!(
-        body["outcome"].as_str(),
-        Some("unknown" | "submitting" | "running")
-    ) {
+    if status == Some(StepResult::Unknown)
+        || matches!(
+            body["outcome"].as_str(),
+            Some("unknown" | "submitting" | "running")
+        )
+    {
         return ReceiptState::Unknown;
     }
-    if crate::runtime::operation::executor::launch_submitted(body) {
+    if launch_submitted(body) {
         return ReceiptState::Accepted;
     }
     if body["outcome"] == "verifiedSucceeded"
         || effect == crate::extension::ToolEffect::LocalWrite && body["verified"] == true
-        || body
-            .pointer("/verification/status")
-            .is_some_and(|s| s == "succeeded")
+        || status == Some(StepResult::Succeeded)
     {
         return ReceiptState::Verified;
     }

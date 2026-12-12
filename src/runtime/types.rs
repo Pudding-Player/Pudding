@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,7 +108,11 @@ impl RunState {
             Self::Verifying => matches!(next, Self::Deciding | Self::Executing),
             Self::Recovering => matches!(
                 next,
-                Self::WaitingJob | Self::Verifying | Self::Deciding | Self::Blocked
+                Self::Preflighting
+                    | Self::WaitingJob
+                    | Self::Verifying
+                    | Self::Deciding
+                    | Self::Blocked
             ),
             // blocked 修好后由用户重新点击运行，不自动推进。
             Self::Blocked => matches!(next, Self::Queued | Self::Preflighting | Self::Deciding),
@@ -331,7 +335,7 @@ impl Attempt {
     fn returned_job_ended(&self) -> bool {
         matches!(
             self.evidence["state"].as_str(),
-            Some("completed" | "failed" | "cancelled")
+            Some("completed" | "failed" | "cancelled" | "interrupted")
         )
     }
 
@@ -357,20 +361,11 @@ impl Attempt {
         if self.has_settled_result() {
             return true;
         }
-        if !self.received_result()
-            || !self.returned_job_ended()
-            || self.returned_job_is_pending()
-            || !self.has_verification_scope("launch")
-            || self.has_verification_scope("submission")
-        {
-            return false;
-        }
-        let accepted =
-            self.evidence["accepted"] == true || self.evidence["result"]["accepted"] == true;
-        !accepted
-            || super::operation::executor::launch_submitted(&json!({
-                "outcome":self.outcome,"evidence":self.evidence
-            }))
+        self.received_result()
+            && !self.returned_job_is_pending()
+            && !self.has_verification_scope("submission")
+            && (super::operation::executor::launch_submitted(&self.evidence)
+                || self.returned_job_ended() && self.outcome == "verifiedFailed")
     }
 
     pub(crate) fn needs_execution_review(&self) -> bool {

@@ -181,7 +181,7 @@ pub struct PluginManifest {
 }
 
 pub const MANIFEST_PATH: &str = ".pudding-plugin/manifest.json";
-const LEGACY_MANIFEST_PATH: &str = ".pudding-plugin/plugin.json";
+pub(crate) const LEGACY_MANIFEST_PATH: &str = ".pudding-plugin/plugin.json";
 
 pub fn read_manifest<T: DeserializeOwned>(directory: &Path) -> Result<Option<T>> {
     for relative in [MANIFEST_PATH, LEGACY_MANIFEST_PATH] {
@@ -286,6 +286,7 @@ fn plugin_icon(directory: &Path) -> Option<String> {
 #[derive(Default)]
 pub struct PluginManager {
     plugins: Vec<PluginStatus>,
+    product_root: Option<PathBuf>,
     connection_overrides: HashMap<String, PathBuf>,
     mcp_clients: Vec<std::sync::Arc<McpClient>>,
     mcp_servers: HashMap<String, crate::extension::mcp_server::RegistryServer>,
@@ -322,6 +323,22 @@ impl PluginManager {
         self.mcp_servers.insert(id.into(), server);
     }
 
+    pub(crate) fn load_configured(
+        &mut self,
+        config: &crate::config::PluginsConfig,
+        tools: &mut ToolRegistry,
+        skills: &mut SkillRegistry,
+    ) -> Result<()> {
+        self.product_root = config.product_root.clone();
+        self.load(
+            &config.directories,
+            &config.enabled,
+            &config.disabled,
+            tools,
+            skills,
+        )
+    }
+
     /// 目录按顺序扫描，先出现的占住 id，重复 id 记失败。
     pub fn load(
         &mut self,
@@ -345,6 +362,12 @@ impl PluginManager {
                 if entry.file_name().to_string_lossy().starts_with('.') {
                     continue;
                 }
+                // 产品目录中的旧声明是历次覆盖安装的残留。用户插件目录继续支持旧输入。
+                if self.product_root.as_ref() == Some(root)
+                    && !directory.join(MANIFEST_PATH).try_exists()?
+                {
+                    continue;
+                }
                 let mut manifest: PluginManifest = match read_manifest(&directory) {
                     Ok(Some(value)) => value,
                     Ok(None) => continue,
@@ -362,14 +385,11 @@ impl PluginManager {
                     && let Ok(Some(next)) = read_manifest::<PluginManifest>(replacement)
                     && next.id == manifest.id
                     && next.unified_entry().is_ok()
-                    && semver::Version::parse(&next.version).ok()
-                        > semver::Version::parse(&manifest.version).ok()
+                    && crate::distribution::compare_versions(&next.version, &manifest.version)
+                        .is_ok_and(|order| order.is_gt())
                 {
                     directory = replacement.clone();
                     manifest = next;
-                }
-                if !providers::bridge_available(&manifest.id) {
-                    continue;
                 }
                 if !is_path_component(&manifest.id) || ids.contains(&manifest.id) {
                     self.plugins.push(PluginStatus {

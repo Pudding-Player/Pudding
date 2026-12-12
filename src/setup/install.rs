@@ -72,6 +72,11 @@ fn apply(
         super::remove_retired_skills(archive, directory);
     }
     let outcome = propagate(&staging.0, directory, &files, &mut written, progress).and_then(|()| {
+        for entry in archive.entries() {
+            if let Some((id, MANIFEST_PATH)) = plugin_file(&entry.path) {
+                legacy.retire_superseded_manifest(id)?;
+            }
+        }
         progress(
             0.9,
             if updating {

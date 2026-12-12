@@ -33,7 +33,7 @@ pub enum StepResult {
 }
 
 impl StepResult {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Succeeded => "verifiedSucceeded",
             Self::Failed => "verifiedFailed",
@@ -367,20 +367,24 @@ impl<'a> TaskExecutor<'a> {
             }
         };
         let key = self.loop_key.clone();
-        if let Some((result, output)) = self.replay(&node.id, &key)? {
+        if let Some(previous) = self.replay(&node.id, &key)? {
+            let result = StepResult::from_attempt(&previous.outcome);
+            let output = previous.evidence;
             if result == StepResult::Succeeded {
+                let submitted = launch_submitted(&output);
                 self.scope.record(&node.id, output);
-                return self.report(
+                return self.push_report(
                     &node.id,
                     &node.title,
                     StepResult::Succeeded,
                     "使用本次运行已核验的结果".into(),
+                    submitted,
                 );
             }
             // 已有未成功的尝试：不再重放。
             return Err(match result {
                 StepResult::Unknown => {
-                    Error::Conflict("上一次执行的结果还没确认，暂未重复运行。".into())
+                    Error::ExecutionUnconfirmed("上一次执行的结果还没确认，暂未重复运行。".into())
                 }
                 _ => Error::Conflict("该步骤先前未成功".into()),
             });
@@ -459,6 +463,7 @@ impl<'a> TaskExecutor<'a> {
         }
         self.budget.spend_expansion(items.len() as u32)?;
         let outer = self.loop_key.clone();
+        let mut occurrences = HashMap::<String, usize>::new();
         for (index, item) in items.into_iter().enumerate() {
             if self.cancel.is_cancelled() {
                 return Err(Error::Cancelled);
@@ -469,7 +474,16 @@ impl<'a> TaskExecutor<'a> {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 .unwrap_or_else(|| index.to_string());
-            self.loop_key = format!("{outer}/{key}");
+            // 同一项可以重复出现；仅凭业务键重放会吞掉第二次有意调用。
+            let occurrence = occurrences.entry(key.clone()).or_default();
+            self.loop_key = format!(
+                "{outer}/{}",
+                key.replace('~', "~0").replace('/', "~1").replace('#', "~2")
+            );
+            if *occurrence > 0 {
+                self.loop_key.push_str(&format!("~n{occurrence}"));
+            }
+            *occurrence += 1;
             let scoped = self.scope.with_item(item, index as u32 + 1);
             let previous = std::mem::replace(&mut self.scope, scoped);
             let mut stopped = None;
@@ -538,15 +552,28 @@ impl<'a> TaskExecutor<'a> {
 
     async fn wait(&mut self, node: &WaitNode) -> Result<()> {
         let key = self.loop_key.clone();
-        let attempt_id = format!("wait-{}", node.id);
         // 期限在第一次进入时落库；重启后按原期限继续。
-        let deadline = match self.replay(&attempt_id, &key)? {
-            Some((StepResult::Succeeded, _)) => return Ok(()),
-            Some((_, evidence)) => evidence
-                .get("deadline")
-                .and_then(Value::as_i64)
-                .unwrap_or_else(unix_now),
+        let (attempt_id, deadline) = match self.replay(&node.id, &key)? {
+            Some(prior) if prior.outcome == "verifiedSucceeded" => {
+                return self.report(
+                    &node.id,
+                    &node.title,
+                    StepResult::Succeeded,
+                    "等待已结束".into(),
+                );
+            }
+            Some(prior) => {
+                let deadline = prior.evidence["deadline"]
+                    .as_i64()
+                    .or_else(|| prior.request["deadline"].as_i64())
+                    .ok_or_else(|| Error::Conflict("已保存的等待步骤缺少截止时间".into()))?;
+                (prior.call_id, deadline)
+            }
             None => {
+                let attempt_id = format!(
+                    "wait-{}",
+                    crate::runtime::types::hash(&json!([node.id, key]))
+                );
                 let seconds = node
                     .seconds
                     .or(node.timeout_seconds)
@@ -561,7 +588,7 @@ impl<'a> TaskExecutor<'a> {
                 let mut attempt = attempt;
                 attempt.evidence = json!({"deadline":deadline});
                 self.supervisor.journal.attempt(&attempt)?;
-                deadline
+                (attempt_id, deadline)
             }
         };
         loop {
@@ -643,17 +670,28 @@ impl<'a> TaskExecutor<'a> {
     }
 
     /// 已落库的尝试：核验成功的复用证据，其余不重放。
-    fn replay(&self, node_id: &str, key: &str) -> Result<Option<(StepResult, Value)>> {
-        for attempt in self.supervisor.journal.attempts(&self.run.id)? {
-            if attempt.request["stepId"] != json!(node_id)
-                || attempt.request["iterationKey"] != json!(key)
-            {
-                continue;
-            }
-            let result = StepResult::from_attempt(&attempt.outcome);
-            return Ok(Some((result, attempt.evidence.clone())));
-        }
-        Ok(None)
+    fn replay(&self, node_id: &str, key: &str) -> Result<Option<crate::runtime::types::Attempt>> {
+        // 旧版本未在工具请求内记录步骤，完整的 call_id 仍包含运行、步骤和循环键。
+        let legacy_key = key.replace("~2", "#").replace("~1", "/").replace("~0", "~");
+        let legacy_id = format!("task-{}-{node_id}-{legacy_key}-", self.run.id);
+        Ok(self
+            .supervisor
+            .journal
+            .attempts(&self.run.id)?
+            .into_iter()
+            .rev()
+            .find(|attempt| {
+                if let Some(iteration) = attempt.request["iterationKey"].as_str() {
+                    return attempt.request["stepId"] == node_id
+                        && (iteration == key
+                            || (attempt.call_id == format!("wait-{node_id}")
+                                && iteration == legacy_key));
+                }
+                attempt
+                    .call_id
+                    .strip_prefix(&legacy_id)
+                    .is_some_and(|number| number.parse::<u32>().is_ok())
+            }))
     }
 
     async fn invoke(
@@ -684,7 +722,14 @@ impl<'a> TaskExecutor<'a> {
         let policy = self.policy;
         let cancel = self.cancel;
         supervisor
-            .tool(self.run, &call, policy, cancel, &mut self.exposed)
+            .tool_at_step(
+                self.run,
+                &call,
+                policy,
+                cancel,
+                &mut self.exposed,
+                Some((node_id, key)),
+            )
             .await
     }
 
@@ -819,91 +864,113 @@ fn shortcut_outcome(
 
 /// 取工具返回的核验结论。
 ///
-/// 包装结果带 `jobId`，或 `outcome` 与 `evidence` 同时存在：`outcome` 是提供方
-/// 执行的判定，`evidence.verification/status` 与 `evidence.result/verification/status`
-/// 是任务级核验。顶层 `verification/status` 不论有无包装都计入。只有
-/// 明确成功算成功，明确失败算失败，其余已存在的核验状态一律未知；
-/// 失败优先于未知，未知优先于成功；没有核验元数据的结果按成功计；
-/// 有包装但 `evidence` 缺失或不是对象时按未知。单独出现的 `outcome`
-/// 业务字段不算核验结论。
-fn verification_of(output: &Value) -> StepResult {
-    let mut statuses: Vec<&str> = Vec::new();
-    if let Some(status) = output
-        .pointer("/verification/status")
-        .and_then(Value::as_str)
-    {
-        statuses.push(normalize_status(status));
-    }
-    let envelope = output.get("jobId").is_some()
-        || (output.get("outcome").is_some() && output.get("evidence").is_some());
-    if envelope {
-        if let Some(outcome) = output.get("outcome").and_then(Value::as_str) {
+/// 工具可以直接返回带状态的 Job，也可以返回含 evidence 的已存尝试。
+/// 只有显式的任务与核验字段参与汇总，普通返回值由调用方按工具性质处理。
+pub(crate) fn verification(output: &Value) -> Option<StepResult> {
+    let mut statuses = Vec::new();
+    let wrapped = output.get("evidence").is_some()
+        && (output.get("outcome").is_some() || output.get("jobId").is_some());
+    let evidence = if wrapped {
+        if let Some(outcome) = output["outcome"].as_str() {
             statuses.push(normalize_status(outcome));
         }
-        if let Some(evidence) = output.get("evidence").filter(|value| value.is_object()) {
-            for pointer in ["/verification/status", "/result/verification/status"] {
-                if let Some(status) = evidence.pointer(pointer).and_then(Value::as_str) {
-                    statuses.push(normalize_status(status));
-                }
-            }
-        } else {
-            // 有包装但 evidence 缺失或不可读：按未知。
+        if !output["evidence"].is_object() {
+            statuses.push("unknown");
+        }
+        &output["evidence"]
+    } else {
+        output
+    };
+    let job = evidence["jobId"].as_str().is_some_and(|id| !id.is_empty());
+    if job {
+        match evidence["state"].as_str() {
+            Some("failed" | "cancelled" | "interrupted") => statuses.push("failed"),
+            Some("completed") => {}
+            _ => statuses.push("unknown"),
+        }
+        // 仅有任务 ID 和状态不能证明业务完成。
+        if evidence.pointer("/verification/status").is_none()
+            && evidence.pointer("/result/verification/status").is_none()
+        {
             statuses.push("unknown");
         }
     }
-    if statuses.is_empty() {
-        return StepResult::Succeeded;
+    if evidence["termination"] == "unconfirmed" {
+        statuses.push("unknown");
+    }
+    for record in [
+        Some(output),
+        wrapped.then_some(evidence),
+        (job || wrapped).then_some(&evidence["result"]),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(verification) = record.get("verification") {
+            statuses.push(normalize_status(
+                verification["status"].as_str().unwrap_or_default(),
+            ));
+            if verification["scope"] == "submission" {
+                statuses.push("unknown");
+            }
+        }
+        if record["verificationScope"] == "submission" {
+            statuses.push("unknown");
+        }
     }
     if statuses.contains(&"failed") {
-        StepResult::Failed
+        Some(StepResult::Failed)
     } else if statuses.contains(&"unknown") {
-        StepResult::Unknown
+        Some(StepResult::Unknown)
+    } else if statuses.contains(&"succeeded") {
+        Some(StepResult::Succeeded)
     } else {
-        StepResult::Succeeded
+        None
     }
 }
 
-/// 核验状态规范化：只有明确成功算成功，明确失败算失败，其余一律未知。
+fn verification_of(output: &Value) -> StepResult {
+    verification(output).unwrap_or(StepResult::Succeeded)
+}
+
 fn normalize_status(status: &str) -> &'static str {
     match status {
         "succeeded" | "verifiedSucceeded" => "succeeded",
-        "failed" | "verifiedFailed" | "cancelled" => "failed",
+        "failed" | "verifiedFailed" | "cancelled" | "interrupted" => "failed",
         _ => "unknown",
     }
 }
 
-/// 结果是否为明确成功的仅启动交接（launch scope）。先过 `verification_of`
-/// 聚合核验：任何一层 failed/unknown 都不算交接成功，不允许未知结果终结。
-///
-/// 要求 `evidence/result` 为对象，`accepted=true`、`executionMode=launch`、
-/// `verificationScope=launch`，且以下之一成立：
-/// `result.verification.status=succeeded`；或 `result.verified=true` 且
-/// `evidence/verification/status=succeeded`。
+/// 仅有启动范围的成功回执证明已交接，不能据此声称后台业务完成。
 pub(crate) fn launch_submitted(output: &Value) -> bool {
-    if verification_of(output) != StepResult::Succeeded {
+    if verification(output) != Some(StepResult::Succeeded) {
         return false;
     }
-    let Some(result) = output
-        .pointer("/evidence/result")
-        .filter(|value| value.is_object())
-    else {
-        return false;
+    let evidence = if output.get("outcome").is_some() || output.get("jobId").is_some() {
+        output.get("evidence").unwrap_or(output)
+    } else {
+        output
     };
-    if result.get("accepted").and_then(Value::as_bool) != Some(true)
-        || result.get("executionMode").and_then(Value::as_str) != Some("launch")
-        || result.get("verificationScope").and_then(Value::as_str) != Some("launch")
-    {
+    let result = &evidence["result"];
+    if result["accepted"] == false || evidence["accepted"] == false {
         return false;
     }
-    result
-        .pointer("/verification/status")
-        .and_then(Value::as_str)
-        == Some("succeeded")
-        || (result.get("verified").and_then(Value::as_bool) == Some(true)
-            && output
-                .pointer("/evidence/verification/status")
-                .and_then(Value::as_str)
-                == Some("succeeded"))
+    if evidence
+        .pointer("/verification/scope")
+        .is_some_and(|s| s == "launch")
+    {
+        return true;
+    }
+    result["accepted"] == true
+        && result["executionMode"] == "launch"
+        && result["verificationScope"] == "launch"
+        && (result
+            .pointer("/verification/status")
+            .is_some_and(|s| s == "succeeded")
+            || result["verified"] == true
+                && evidence
+                    .pointer("/verification/status")
+                    .is_some_and(|s| s == "succeeded"))
 }
 
 fn failure_of(node: &TaskNode) -> FailurePolicy {
@@ -933,6 +1000,7 @@ fn verification_detail(result: StepResult, output: &Value) -> String {
     };
     let verification_reason = [
         "/verification",
+        "/result/verification",
         "/evidence/verification",
         "/evidence/result/verification",
     ]
@@ -952,6 +1020,8 @@ fn verification_detail(result: StepResult, output: &Value) -> String {
         [
             "/error",
             "/error/message",
+            "/result/error",
+            "/result/error/message",
             "/evidence/error",
             "/evidence/error/message",
             "/evidence/result/error",
@@ -1065,9 +1135,6 @@ fn collect<'a>(nodes: &'a [TaskNode], flat: &mut Vec<&'a TaskNode>) {
     }
 }
 
-#[allow(dead_code)]
-fn unused(_: &HashMap<String, Value>) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1081,6 +1148,42 @@ mod tests {
                 _ => "已核验".into(),
             },
             submitted: false,
+        }
+    }
+
+    #[test]
+    fn raw_job_and_saved_attempt_share_verification_semantics() {
+        let mut job = json!({
+            "jobId":"job-a","state":"completed",
+            "verification":{"status":"succeeded","scope":"launch"},
+            "result":{"executionMode":"launch","accepted":true,"verificationScope":"launch",
+                      "verified":true,"verification":{"status":"succeeded"}}
+        });
+        let goal_receipt = |value: &Value| {
+            crate::runtime::contracts::receipt_state(
+                &json!({"ok":true,"value":value}),
+                crate::extension::ToolEffect::GameWrite,
+            )
+        };
+        use crate::runtime::contracts::ReceiptState;
+        assert_eq!(goal_receipt(&job), ReceiptState::Accepted);
+        let stored = json!({"outcome":"verifiedSucceeded","evidence":job});
+        assert_eq!(goal_receipt(&stored), ReceiptState::Accepted);
+        assert_eq!(
+            goal_receipt(&json!({"verification":{"status":"succeeded","scope":"launch"}})),
+            ReceiptState::Accepted
+        );
+        job["result"]["verification"]["status"] = json!("unknown");
+        assert_eq!(goal_receipt(&job), ReceiptState::Unknown);
+        job["result"]["verification"]["status"] = json!("failed");
+        assert_eq!(goal_receipt(&job), ReceiptState::Failed);
+        job["result"]["verification"]["status"] = json!("succeeded");
+        job["state"] = json!("running");
+        assert_eq!(goal_receipt(&job), ReceiptState::Unknown);
+        for state in ["failed", "cancelled", "interrupted"] {
+            job["state"] = json!(state);
+            assert_eq!(goal_receipt(&job), ReceiptState::Failed);
+            assert!(!launch_submitted(&job));
         }
     }
 

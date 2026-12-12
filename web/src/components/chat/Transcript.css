@@ -111,7 +111,8 @@
 }
 
 .turn-outcome-note {
-  height: var(--chat-message-meta-height);
+  min-height: var(--chat-message-meta-height);
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   color: var(--muted);

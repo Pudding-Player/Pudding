@@ -31,9 +31,7 @@ pub fn install(config_dir: &Path, config: &AppConfig, source: &Path) -> Result<S
     {
         return Err(Error::Config("内置插件入口由 Pudding 提供".into()));
     }
-    if (manifest.schema_version == 2 || manifest.native_library.is_some())
-        && crate::extension::providers::is_bundled_plugin(id)
-    {
+    if config.plugins.is_bundled(id) {
         return Err(Error::Config("此插件标识由 Pudding 内置插件使用".into()));
     }
     if config.plugins.enabled.contains(id) {

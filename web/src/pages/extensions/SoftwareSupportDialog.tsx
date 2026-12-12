@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Dialog, MotionSwitch } from "@pudding/ui";
 import { Switch } from "@pudding/ui/controls/Switch";
 import { api } from "../../ipc/api";
+import { useT } from "../../i18n";
 import type {
   SoftwarePreferences,
   SoftwareSource,
@@ -31,13 +32,16 @@ export function SoftwareSupportDialog({
   enabled,
   onClose,
   onRefresh,
+  onRemove,
 }: {
   plugin: SoftwarePlugin;
   open?: boolean;
   enabled: boolean;
   onClose(): void;
   onRefresh(): Promise<void>;
+  onRemove?(): void;
 }) {
+  const t = useT();
   const app = plugin.id;
   const product = { name: plugin.name, description: plugin.description ?? "" };
   const [status, setStatus] = useState<SoftwareSupportStatus>();
@@ -60,7 +64,7 @@ export function SoftwareSupportDialog({
   const icon = plugin.icon ? (
     <img className="software-icon" alt="" src={plugin.icon} />
   ) : (
-    <PluginIcon />
+    <PluginIcon className="software-icon" />
   );
 
   useEffect(() => {
@@ -421,7 +425,17 @@ export function SoftwareSupportDialog({
     ),
   };
   const footer = {
-    detail: null,
+    detail: onRemove ? (
+      <Button
+        type="button"
+        variant="secondary"
+        disabled={busy || enabled}
+        title={enabled ? t.extensions.disableFirst : undefined}
+        onClick={onRemove}
+      >
+        {t.extensions.remove}
+      </Button>
+    ) : null,
     settings: (
       <>
         <Button type="button" onClick={back}>

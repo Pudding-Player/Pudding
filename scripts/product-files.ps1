@@ -13,6 +13,7 @@ function Get-ProductFiles {
         foreach ($file in Get-ChildItem -LiteralPath $directory -Recurse -File) {
             if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Redirected plugin file: $($file.FullName)" }
             $name = $file.FullName.Substring($directory.Length + 1).Replace('\', '/')
+            if ($name -eq 'version.json') { continue }
             if ($name -notin @('.pudding-plugin/manifest.json', 'README.md') -and $name -notmatch '^skills/.+\.md$') { throw "Unexpected core plugin file: $name" }
             [pscustomobject]@{ Relative = "plugins/$pluginName/$name"; Source = $file.FullName }
         }

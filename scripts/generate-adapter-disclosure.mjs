@@ -39,19 +39,26 @@ for (const id of plugins) {
   const tools = JSON.parse(
     readFileSync(resolve(base, "bridge/tools.json"), "utf8"),
   );
+  const delivery = JSON.parse(
+    readFileSync(resolve(base, "bridge/delivery.json"), "utf8"),
+  );
   const execution = manifest.entry?.toolExecution;
-  const endpoint = new URL(manifest.entry?.run);
   if (
     manifest.schemaVersion !== 2 ||
     manifest.id !== id ||
-    endpoint.origin !== "http://127.0.0.1:" + endpoint.port ||
-    endpoint.pathname !== "/mcp" ||
+    typeof manifest.entry?.run !== "string" ||
+    !manifest.entry.run.trim() ||
     !execution ||
     !Array.isArray(tools) ||
-    tools.length !== Object.keys(execution).length
+    tools.length !== Object.keys(execution).length ||
+    !Array.isArray(delivery.headers) ||
+    !Array.isArray(delivery.fallbackTools) ||
+    delivery.fallbackTools.some((name) => !Object.hasOwn(execution, name)) ||
+    (delivery.fallbackTools.length && !delivery.fallbackGuidance?.trim())
   ) {
     throw new Error("Invalid MCP adapter configuration: " + id);
   }
+  const fallbackTools = new Set(delivery.fallbackTools);
 
   const names = new Set();
   const methods = tools.map(
@@ -68,7 +75,7 @@ for (const id of plugins) {
         throw new Error("Invalid MCP tool: " + id + "/" + name);
       }
       names.add(name);
-      const fallbackOnly = name.startsWith("host.");
+      const fallbackOnly = fallbackTools.has(name);
       return {
         id: "tool." + name,
         title,
@@ -85,7 +92,7 @@ for (const id of plugins) {
         exposure: policy.exposure,
         fallbackOnly,
         next: fallbackOnly
-          ? "仅补足本轮常规接口缺口；先取得桥签发的 gapId、现场 memberId 并预览，不作为常规使用。"
+          ? delivery.fallbackGuidance
           : "按 inputSchema 取得当前对象与版本证据；已登记不等于宿主当前可用。",
       };
     },
@@ -95,14 +102,6 @@ for (const id of plugins) {
     .digest("hex");
   const bindings = tools.map(({ path, ...tool }) => ({ path, tool }));
   const outputs = {
-    "disclosure.hpp": readFileSync(
-      resolve(root, "packages/bridge-disclosure/disclosure.hpp"),
-      "utf8",
-    ),
-    "mcp_http.hpp": readFileSync(
-      resolve(root, "packages/bridge-disclosure/mcp_http.hpp"),
-      "utf8",
-    ),
     "contracts.hpp": [
       "#pragma once",
       "namespace pudding::disclosure {",
@@ -123,9 +122,16 @@ for (const id of plugins) {
       "",
     ].join("\n"),
   };
-  if (id !== "maaend") {
-    outputs["python_view.hpp"] = readFileSync(
-      resolve(root, "packages/bridge-disclosure/python_view.hpp"),
+  for (const name of delivery.headers) {
+    if (
+      typeof name !== "string" ||
+      !/^[A-Za-z0-9_-]+\.hpp$/.test(name) ||
+      Object.hasOwn(outputs, name)
+    ) {
+      throw new Error("Invalid shared header in bridge/delivery.json: " + id);
+    }
+    outputs[name] = readFileSync(
+      resolve(root, "packages/bridge-disclosure", name),
       "utf8",
     );
   }

@@ -6,7 +6,7 @@
       "repository": "https://github.com/Pudding-Player/Pudding-BGI-Bridge.git",
       "path": "bridges/bgi",
       "build": "bgi-bridge/build.cmd",
-      "revision": "1a8fc5ca0eba3de695ae190943fca77e36c1611f",
+      "revision": "6c8d41f06d212d12e05d6ed0f14b39ef3d1d8294",
       "bundled": true,
       "binaries": [
         "BgiBridge.Injector.exe",
@@ -30,7 +30,7 @@
       "id": "march7th",
       "repository": "https://github.com/Pudding-Player/Pudding-March7th-Bridge.git",
       "path": "bridges/march7th",
-      "revision": "a74f32a71b1186d07f072cfd4f35d5387d227c67",
+      "revision": "15f9e297aa2542c4daabf0204a11d82678634510",
       "bundled": false,
       "binaries": ["march7th_bridge.dll", "march7th_injector.exe"],
       "enabled": false
@@ -39,7 +39,7 @@
       "id": "zzz",
       "repository": "https://github.com/Pudding-Player/Pudding-ZZZ-Bridge.git",
       "path": "bridges/zzz",
-      "revision": "18bdb41c820849706b07f5ce2a7186c8485f6aa9",
+      "revision": "4bbdf56c62adf2d1500ca0f482ccbffcf24d1c2e",
       "bundled": false,
       "binaries": ["zzz_bridge.dll", "zzz_injector.exe"],
       "enabled": false
@@ -48,7 +48,7 @@
       "id": "maaend",
       "repository": "https://github.com/Pudding-Player/Pudding-MAAEnd-Bridge.git",
       "path": "bridges/maaend",
-      "revision": "e8df156712a564a44ca5adfb82162a73de741ae9",
+      "revision": "49b9b5dabd4cbcef206a30659b4bbab5988bc434",
       "bundled": false,
       "binaries": ["maaend-bridge.exe"],
       "enabled": false

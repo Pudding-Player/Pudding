@@ -439,8 +439,7 @@ fn config(input: &Value, dir: &Path) -> Result<AppConfig> {
     Ok(serde_json::from_value(
         json!({"version":2,"activeModel":"qq","models":[input["model"].clone()],
         "agent":{"systemPrompt":input["instructions"].as_str().unwrap_or(""),"skillDirectories":[]},
-        "bridge":{"enabled":false,"autoStart":false,"baseUrl":"http://127.0.0.1:1"},
-        "plugins":{"enabled":["qq"],"disabled":["bgi"]},"storage":{"database":dir.join("journal.sqlite")},
+        "plugins":{"enabled":["qq"]},"storage":{"database":dir.join("journal.sqlite")},
         "runtime":{"catalogDirectory":dir,"permissionMode":"fullAccess","memoryEnabled":input["memoryEnabled"].as_bool().unwrap_or(true),"maxDecisions":input["maxDecisions"].as_u64().unwrap_or(0),"durationSec":input["durationSec"].as_i64().unwrap_or(900),"contextChars":input.get("contextChars").and_then(|v|v.as_u64()),"deliveryReview":input.get("deliveryReview").and_then(Value::as_str),"deliveryReviewContextual":input.get("deliveryReviewContextual").and_then(Value::as_bool),"deliveryTool":input.get("deliveryTool").and_then(Value::as_str),"responsePreference":input.get("responsePreference").and_then(Value::as_str),"standaloneInstructions":input["standaloneInstructions"].as_bool().unwrap_or(false),"webSearch":input.get("webSearch").cloned(),"reasoningEfforts":input.get("reasoningEfforts").cloned().unwrap_or(json!([]))}}),
     )?)
 }

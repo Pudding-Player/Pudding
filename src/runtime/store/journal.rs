@@ -1317,6 +1317,22 @@ impl Journal {
             .map(|s| serde_json::from_str(&s).map_err(Error::from))
             .collect()
     }
+    fn describe_cancellation(tx: &Connection, run: &mut Run) -> Result<()> {
+        if run.state != RunState::Cancelled {
+            return Ok(());
+        }
+        let pending: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runtime_attempts WHERE run_id=?1
+                AND json_extract(payload,'$.outcome') IN ('running','submitting','unknown'))",
+            [&run.id],
+            |row| row.get(0),
+        )?;
+        if pending {
+            run.error = Some("已停止等待，外部执行结果仍需核对。".into());
+        }
+        Ok(())
+    }
+
     pub fn save(&self, run: &mut Run, next: RunState) -> Result<()> {
         if run.state != next && !run.state.permits(next) {
             return Err(Error::Conflict(format!(
@@ -1330,6 +1346,7 @@ impl Journal {
         candidate.updated_at = now();
         let mut db = self.connection.lock().unwrap();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::describe_cancellation(&tx, &mut candidate)?;
         if tx.execute(
             "UPDATE runtime_runs SET state=?1,revision=?2,payload=?3 WHERE id=?4 AND revision=?5",
             params![
@@ -1534,6 +1551,68 @@ impl Journal {
         .collect()
     }
 
+    /// 仅接收同一提供者、同版本、同一外部任务的明确终态。
+    /// 业务记录继续保留原始核验结论，查询不能改写旧任务的成败。
+    pub(crate) fn reconcile_plugin_job(
+        &self,
+        provider: &str,
+        version: Option<&str>,
+        receipt: &Value,
+    ) -> Result<()> {
+        let Some(job) = receipt["jobId"].as_str().filter(|s| !s.is_empty()) else {
+            return Ok(());
+        };
+        if receipt["termination"] == "unconfirmed"
+            || !matches!(
+                receipt["state"].as_str(),
+                Some("completed" | "failed" | "cancelled" | "interrupted")
+            )
+        {
+            return Ok(());
+        }
+        let mut db = self.connection.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut candidates =
+            Self::lease_owners(&tx, None)?
+                .into_iter()
+                .filter(|(_, attempt, _)| {
+                    attempt.outcome == "unknown"
+                        && attempt.job_id.as_deref() == Some(job)
+                        && attempt.request["provider"] == provider
+                        && attempt.request["providerVersion"].as_str() == version
+                        && attempt.evidence["instanceId"] == receipt["instanceId"]
+                });
+        let Some((_, mut attempt, _)) = candidates.next() else {
+            return Ok(());
+        };
+        if candidates.next().is_some() {
+            return Ok(());
+        }
+        let run: String = tx.query_row(
+            "SELECT payload FROM runtime_runs WHERE id=?1",
+            [&attempt.run_id],
+            |row| row.get(0),
+        )?;
+        let run: Run = serde_json::from_str(&run)?;
+        let evidence = json!({"state":receipt["state"],"verification":receipt["verification"],"observedAt":now()});
+        attempt.evidence["reconciled"] = evidence.clone();
+        attempt.evidence["termination"] = json!("confirmed");
+        Self::write_attempt(&tx, &attempt)?;
+        Self::release_attempt(&tx, &attempt)?;
+        Self::insert_event(
+            &tx,
+            &run,
+            "attempt.reconciled",
+            &json!({
+                "attemptId":attempt.id,"source":"provider","receipt":evidence
+            }),
+        )?;
+        tx.commit()?;
+        drop(db);
+        self.touch();
+        Ok(())
+    }
+
     /// 接续旧数据库时回收已有终态的占用。
     pub fn reclaim_settled_leases(&self) -> Result<()> {
         let mut db = self.connection.lock().unwrap();
@@ -1541,6 +1620,18 @@ impl Journal {
         for (state, mut attempt, _) in Self::lease_owners(&tx, None)? {
             if state.terminal() && attempt.outcome == "prepared" {
                 attempt.outcome = "notSubmitted".into();
+                Self::write_attempt(&tx, &attempt)?;
+            }
+            // 旧版把已中断的终态也记为未知。只采信对应 Job 的明确终态，
+            // 传输中断、丢失回执或尚未证实终止时仍保留占用。
+            if attempt.outcome == "unknown"
+                && attempt.evidence["state"] == "interrupted"
+                && attempt.evidence["termination"] != "unconfirmed"
+                && attempt.job_id.as_deref().is_some_and(|id| {
+                    !id.is_empty() && attempt.evidence["jobId"].as_str() == Some(id)
+                })
+            {
+                attempt.outcome = "verifiedFailed".into();
                 Self::write_attempt(&tx, &attempt)?;
             }
             if attempt.has_settled_result() {
@@ -2074,6 +2165,7 @@ impl Journal {
         candidate.state = next;
         candidate.revision += 1;
         candidate.updated_at = now();
+        Self::describe_cancellation(&tx, &mut candidate)?;
         if tx.execute(
             "UPDATE runtime_runs SET state=?1,revision=?2,payload=?3 WHERE id=?4 AND revision=?5",
             params![

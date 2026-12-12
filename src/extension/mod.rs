@@ -307,7 +307,7 @@ impl ToolExecution {
         if self
             .search_hint
             .as_ref()
-            .is_some_and(|hint| hint.trim().is_empty() || hint.len() > 160)
+            .is_some_and(|hint| hint.trim().is_empty() || hint.chars().count() > 160)
         {
             return Err(Error::Config("工具 searchHint 无效".into()));
         }
@@ -359,6 +359,25 @@ pub trait Tool: Send + Sync {
     fn has_delivery_receipt(&self, _result: &Value) -> bool {
         false
     }
+    /// 动态工具必须在具体动作派发前核对执行范围。
+    fn call_scoped_async(
+        self: Arc<Self>,
+        arguments: Value,
+        cancel: tokio_util::sync::CancellationToken,
+        preparation_only: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>>
+    where
+        Self: 'static,
+    {
+        if preparation_only && self.definition().execution.effect_is_dynamic {
+            return Box::pin(async {
+                Err(Error::NotSubmitted(
+                    "插件无法核对准备范围，未执行动态写入。".into(),
+                ))
+            });
+        }
+        self.call_async(arguments, cancel)
+    }
     fn call_async(
         self: Arc<Self>,
         arguments: Value,
@@ -404,6 +423,16 @@ impl ToolRegistry {
         args: &Value,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<Value> {
+        self.call_scoped_async(name, args, cancel, false).await
+    }
+
+    pub(crate) async fn call_scoped_async(
+        &self,
+        name: &str,
+        args: &Value,
+        cancel: tokio_util::sync::CancellationToken,
+        preparation_only: bool,
+    ) -> Result<Value> {
         let tool = self
             .tools
             .get(name)
@@ -429,7 +458,9 @@ impl ToolRegistry {
                 .join("；");
             return Err(Error::Tool(format!("工具参数不符合契约：{details}")));
         }
-        let value = tool.call_async(args.clone(), cancel).await?;
+        let value = tool
+            .call_scoped_async(args.clone(), cancel, preparation_only)
+            .await?;
         validate_output(&value, definition.output_schema.as_ref())?;
         Ok(value)
     }

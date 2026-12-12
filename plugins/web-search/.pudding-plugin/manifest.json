@@ -2,7 +2,8 @@
   "schemaVersion": 2,
   "id": "web-search",
   "name": "网络搜索",
-  "version": "0.2.0",
+  "version": "0.2.1",
+  "versionUrl": "https://raw.githubusercontent.com/Pudding-Player/Pudding/main/plugins/web-search/version.json",
   "description": "使用当前模型厂商的官方搜索，并可直接读取公开网页核对原文。",
   "skills": ["./skills"]
 }

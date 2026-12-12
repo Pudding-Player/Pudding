@@ -34,6 +34,7 @@ use crate::{
     model::{Message, Role, ToolCall},
 };
 use context::message;
+use operation::executor::{StepResult, launch_submitted, verification};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -69,6 +70,19 @@ fn remember_discovered(run: &mut Run, exposed: &HashSet<String>) {
     let mut names: Vec<String> = exposed.iter().cloned().collect();
     names.sort();
     run.discovered = names;
+}
+
+fn plan_outcome(output: &Value, execution: Option<&ToolExecution>) -> &'static str {
+    if let Some(result) = verification(output) {
+        return result.as_str();
+    }
+    if execution.is_some_and(|policy| {
+        policy.effect == ToolEffect::ReadOnly || policy.verification == VerificationMode::None
+    }) {
+        "completed"
+    } else {
+        "unknown"
+    }
 }
 
 fn context_overflow(error: &Error) -> bool {
@@ -117,14 +131,7 @@ pub const CORE_AGENT_POLICY: &str = r#"你是 Pudding，本地桌面助手。按
 开关控制使用和学习。后台只提炼已核实、能改变相邻任务做法的发现。可用 memory.learn 标记证据。使用记忆前读详情并核对本次条件，按现场选择步骤。已有条目先读再用 memory.revise 合并新事实。不存凭据、进度或旧参数。用户主动管理记忆时据实回答。"#;
 
 pub fn configured_agent_instructions(prompt: &str) -> &str {
-    // 早期版本生成的默认提示词，内容与当前政策重复；用户自己写的保留。
-    if prompt.starts_with("你是 Pudding，一个操作 BetterGI 的桌面 Agent。")
-        && (prompt.contains("# 接口分两层") || prompt.contains("# 用户配置在文件里"))
-    {
-        ""
-    } else {
-        prompt.trim()
-    }
+    prompt.trim()
 }
 
 const RECEIPT_DELIVERY_REVIEW: &str = "根据原始要求和实际回执交付。分清已接纳、已启动和业务完成；核验仅覆盖提交或启动时，不推断进展、收益或业务成功。明确未提交不能说成已启动。删除没有工具或资料证据的设置项、按钮、恢复步骤与重试次数。只说明已核实的结果或阻碍，不把内部调用过程改成用户操作步骤，也不把要求改成让用户手动执行。";
@@ -666,18 +673,6 @@ impl Supervisor {
         if prompt.len() > 128 * 1024 {
             return Err(Error::Config("消息过长（上限 128 KiB）".into()));
         }
-        // 装不进上下文预算的消息在这里就拒绝，不进入运行。
-        let config = self.config.read().unwrap();
-        let active = config.active()?;
-        let (context_chars, _) = policy::budget(&config.runtime, active);
-        let prompt_chars = prompt.chars().count();
-        let reserved = config.agent.system_prompt.chars().count() + 8192;
-        drop(config);
-        if prompt_chars + reserved > context_chars {
-            return Err(Error::Config(format!(
-                "消息过长：本次 {prompt_chars} 字符，加上系统提示超过上下文预算 {context_chars} 字符"
-            )));
-        }
         let conversation = conversation.map(str::to_owned).unwrap_or_else(|| {
             if shortcut_configuration {
                 format!("shortcut-config-{key}")
@@ -690,26 +685,31 @@ impl Supervisor {
             return Err(Error::Config("任务时限必须在 1 秒到 24 小时之间".into()));
         }
         // 模型选择按优先级取：用户在界面上刚挑的那一个 → 会话自己存的 → 默认模型。
-        let requested = self.validated_model(model)?;
         let stored = self
             .journal
             .conversation(&conversation)
             .ok()
-            .and_then(|summary| summary.model_id)
-            .and_then(|id| self.validated_model(Some(&id)).ok().flatten());
-        let resolved = requested
-            .clone()
-            .or(stored)
-            .or_else(|| {
-                self.config
-                    .read()
-                    .unwrap()
-                    .active()
-                    .ok()
-                    .map(|model| model.id.clone())
-            })
-            .ok_or_else(|| Error::Config("还没有配置模型。请先在设置里添加。".into()))?;
-        Ok((conversation, duration, resolved))
+            .and_then(|summary| summary.model_id);
+        let config = self.config.read().unwrap();
+        let find_model = |id: &str| config.models.iter().find(|entry| entry.id == id);
+        let selected = match model.filter(|id| !id.is_empty()) {
+            Some(id) => {
+                find_model(id).ok_or_else(|| Error::Config("选择的模型配置不存在".into()))?
+            }
+            None => match stored.as_deref().and_then(find_model) {
+                Some(model) => model,
+                None => config.active()?,
+            },
+        };
+        let (context_chars, _) = policy::budget(&config.runtime, selected);
+        let prompt_chars = prompt.chars().count();
+        let reserved = config.agent.system_prompt.chars().count() + 8192;
+        if prompt_chars + reserved > context_chars {
+            return Err(Error::Config(format!(
+                "消息过长：本次 {prompt_chars} 字符，加上系统提示超过上下文预算 {context_chars} 字符"
+            )));
+        }
+        Ok((conversation, duration, selected.id.clone()))
     }
 
     /// 打断式发送：新消息立即取消同一对话较早的 Agent 运行（active 取 token、
@@ -776,23 +776,6 @@ impl Supervisor {
         Ok(run)
     }
 
-    /// 请求里的模型必须真实存在。
-    fn validated_model(&self, model: Option<&str>) -> Result<Option<String>> {
-        let Some(id) = model.filter(|id| !id.is_empty()) else {
-            return Ok(None);
-        };
-        if !self
-            .config
-            .read()
-            .unwrap()
-            .models
-            .iter()
-            .any(|entry| entry.id == id)
-        {
-            return Err(Error::Config("选择的模型配置不存在".into()));
-        }
-        Ok(Some(id.to_owned()))
-    }
     pub fn submit_strategy(&self, id: &str, key: &str, duration: Option<i64>) -> Result<Run> {
         if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Error::Config("应用正在退出，请重新打开后运行".into()));
@@ -1443,7 +1426,7 @@ impl Supervisor {
                 return Err(Error::Conflict(
                     "无法确定旧调用结果；保留执行锁并等待核对".into(),
                 ));
-            } else if a.outcome == "prepared" {
+            } else if a.outcome == "prepared" && a.request["kind"] != "wait" {
                 a.outcome = "notSubmitted".into();
                 self.journal.settle_attempt(&a)?;
             }
@@ -3372,6 +3355,8 @@ impl Supervisor {
             }
         }
         let mut succeeded = 0usize;
+        let mut submitted = 0usize;
+        let mut unknown = false;
         for step in &plan.steps {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
@@ -3391,6 +3376,7 @@ impl Supervisor {
                         "上一次执行的结果还没确认或未成功，暂未重复运行。".into(),
                     ));
                 }
+                submitted += usize::from(launch_submitted(&previous.evidence));
                 succeeded += 1;
                 continue;
             }
@@ -3406,7 +3392,7 @@ impl Supervisor {
                 json!({"id":step.id,"title":step.title}),
             )?;
             let result = self
-                .tool(
+                .tool_at_step(
                     run,
                     &ToolCall {
                         id: format!("strategy-{}-{}", run.id, step.id),
@@ -3416,27 +3402,25 @@ impl Supervisor {
                     policy,
                     cancel,
                     &mut exposed,
+                    Some((&step.id, "")),
                 )
                 .await?;
-            let outcome = match result
-                .pointer("/verification/status")
-                .and_then(Value::as_str)
-            {
-                Some("succeeded") => "verifiedSucceeded",
-                Some("failed") => "verifiedFailed",
-                _ => "completed",
-            };
+            let outcome = plan_outcome(&result, step.execution.as_ref());
             self.journal.emit(
                 run,
                 "step.finished",
                 json!({"id":step.id,"outcome":outcome}),
             )?;
-            if outcome == "verifiedFailed" {
+            if matches!(outcome, "verifiedFailed" | "unknown") {
+                unknown = outcome == "unknown";
                 break;
             }
+            submitted += usize::from(launch_submitted(&result));
             succeeded += 1;
         }
-        let next = if succeeded == plan.steps.len() {
+        let next = if unknown {
+            RunState::NeedsReview
+        } else if succeeded == plan.steps.len() {
             RunState::Succeeded
         } else if succeeded > 0 {
             RunState::Partial
@@ -3450,12 +3434,20 @@ impl Supervisor {
         } else {
             RunState::Failed
         };
-        run.result = Some(format!(
-            "策略“{}”已执行：{}/{} 个步骤验证成功。",
+        let mut summary = format!(
+            "策略“{}”共 {} 个步骤，已完成 {} 个",
             plan.goal,
-            succeeded,
-            plan.steps.len()
-        ));
+            plan.steps.len(),
+            succeeded - submitted
+        );
+        if submitted > 0 {
+            summary.push_str(&format!("，已安排运行 {submitted} 个"));
+        }
+        if unknown {
+            summary.push_str("，当前步骤结果待核对");
+        }
+        summary.push('。');
+        run.result = Some(summary);
         self.journal.finish(run, next)?;
         Ok(())
     }
@@ -4323,8 +4315,23 @@ impl Supervisor {
         cancel: &CancellationToken,
         exposed: &mut HashSet<String>,
     ) -> Result<Value> {
+        self.tool_at_step(run, call, policy, cancel, exposed, None)
+            .await
+    }
+
+    async fn tool_at_step(
+        &self,
+        run: &mut Run,
+        call: &ToolCall,
+        policy: &policy::RuntimeConfig,
+        cancel: &CancellationToken,
+        exposed: &mut HashSet<String>,
+        step: Option<(&str, &str)>,
+    ) -> Result<Value> {
         let remaining = run.deadline.saturating_sub(unix_now());
-        let result = self.execute_tool(run, call, policy, cancel, exposed).await;
+        let result = self
+            .execute_tool(run, call, policy, cancel, exposed, step)
+            .await;
         if !run.state.terminal() {
             run.deadline = unix_now().saturating_add(remaining);
         }
@@ -4338,6 +4345,7 @@ impl Supervisor {
         policy: &policy::RuntimeConfig,
         cancel: &CancellationToken,
         exposed: &mut HashSet<String>,
+        step: Option<(&str, &str)>,
     ) -> Result<Value> {
         let a = &call.arguments;
         let current = self.config.read().unwrap().clone();
@@ -4917,7 +4925,7 @@ impl Supervisor {
                         .tool
                         .as_deref()
                         .ok_or_else(|| Error::Tool("计划工具缺失".into()))?;
-                    let result = Box::pin(self.tool(
+                    let result = Box::pin(self.tool_at_step(
                         run,
                         &ToolCall {
                             id: call_id,
@@ -4927,17 +4935,10 @@ impl Supervisor {
                         policy,
                         cancel,
                         exposed,
+                        Some((&step.id, "")),
                     ))
                     .await?;
-                    let outcome = result
-                        .pointer("/verification/status")
-                        .and_then(Value::as_str)
-                        .map(|status| match status {
-                            "succeeded" => "verifiedSucceeded",
-                            "failed" => "verifiedFailed",
-                            _ => "unknown",
-                        })
-                        .unwrap_or("completed");
+                    let outcome = plan_outcome(&result, step.execution.as_ref());
                     self.journal.emit(
                         run,
                         "step.finished",
@@ -5077,34 +5078,33 @@ impl Supervisor {
                         .call_async(&call.name, &call.arguments, cancel.clone())
                         .await
                     {
-                        Ok(value) => Ok(value),
+                        Ok(value) => {
+                            self.journal.reconcile_plugin_job(
+                                &definition.source,
+                                definition.provider_version.as_deref(),
+                                &value,
+                            )?;
+                            Ok(value)
+                        }
                         Err(Error::Cancelled) => Err(Error::Cancelled),
                         Err(error) => Err(Error::Tool(error.user_message())),
                     };
                 }
                 let idle_remaining = run.deadline.saturating_sub(unix_now());
-                let instance = if (matches!(run.source, RunSource::BoundWorkflow { .. })
-                    && definition.execution.concurrency
-                        != crate::extension::ConcurrencyMode::GameExclusive)
-                    || (definition.execution.concurrency
-                        == crate::extension::ConcurrencyMode::ResourceExclusive
-                        && definition.execution.lease_scope.is_some())
-                {
-                    format!(
-                        "plugin:{plugin}:{}",
-                        definition
-                            .execution
-                            .lease_scope
-                            .as_deref()
-                            .unwrap_or("serial")
-                    )
-                } else {
-                    // 通用调用不向专有桥查询游戏实例标识；GameExclusive 与未声明作用域的
-                    // 工具共用这把公共互斥键，插件之间保持串行。
-                    "plugins-global".into()
+                // 同一工具由对话、快捷任务和定时任务触发时应争用同一把锁。
+                let instance = match (
+                    &definition.execution.concurrency,
+                    &definition.execution.lease_scope,
+                ) {
+                    (crate::extension::ConcurrencyMode::ResourceExclusive, Some(scope)) => {
+                        format!("plugin:{plugin}:{scope}")
+                    }
+                    _ => "plugins-global".to_owned(),
                 };
                 let attempts = self.journal.attempts(&run.id)?;
-                if attempts.iter().any(|attempt| attempt.outcome == "unknown") {
+                if attempts.iter().any(|attempt| {
+                    attempt.outcome == "unknown" && attempt.evidence["termination"] != "confirmed"
+                }) {
                     return Err(Error::NotSubmitted(
                         "本轮有外部操作尚待核对，此次写入未提交。".into(),
                     ));
@@ -5115,23 +5115,28 @@ impl Supervisor {
                         attempt.request["stepId"] == step && attempt.outcome == "verifiedSucceeded"
                     })
                 };
-                let step_id = plan
-                    .as_ref()
-                    .and_then(|plan| {
-                        plan.steps.iter().find(|step| {
-                            step.tool.as_deref() == Some(call.name.as_str())
-                                && step.arguments == *a
-                                && step
-                                    .depends_on
-                                    .iter()
-                                    .all(|dependency| completed(dependency))
-                                && !attempts
-                                    .iter()
-                                    .any(|attempt| attempt.request["stepId"] == step.id)
+                let step_id = step.map(|(id, _)| id).or_else(|| {
+                    plan.as_ref()
+                        .and_then(|plan| {
+                            plan.steps.iter().find(|step| {
+                                step.tool.as_deref() == Some(call.name.as_str())
+                                    && step.arguments == *a
+                                    && step
+                                        .depends_on
+                                        .iter()
+                                        .all(|dependency| completed(dependency))
+                                    && !attempts
+                                        .iter()
+                                        .any(|attempt| attempt.request["stepId"] == step.id)
+                            })
                         })
-                    })
-                    .map(|step| step.id.clone());
-                let mut request = json!({"methodId":call.name,"arguments":a,"catalogVersion":hash(&json!(definition)),"instanceId":instance,"stepId":step_id,"goalRevision":run.goal_revision});
+                        .map(|step| step.id.as_str())
+                });
+                let mut request = json!({"methodId":call.name,"arguments":a,"catalogVersion":hash(&json!(definition)),"instanceId":instance,"stepId":step_id,"goalRevision":run.goal_revision,
+                    "provider":definition.source,"providerVersion":definition.provider_version});
+                if let Some((_, iteration)) = step {
+                    request["iterationKey"] = json!(iteration);
+                }
                 if definition.execution.idempotency == crate::extension::IdempotencyMode::NeverRetry
                     && let Some(previous) = attempts.iter().rev().find(|attempt| {
                         attempt.outcome == "notSubmitted"
@@ -5142,6 +5147,7 @@ impl Supervisor {
                                 "catalogVersion",
                                 "instanceId",
                                 "stepId",
+                                "iterationKey",
                                 "goalRevision",
                             ]
                             .iter()
@@ -5313,13 +5319,16 @@ impl Supervisor {
                     "插件版本或工具契约已变化，旧授权已失效".into(),
                 ));
             }
-            Ok(())
+            self.journal.preparation_only(run)
         })();
-        if let Err(error) = ready {
-            attempt.outcome = "notSubmitted".into();
-            self.journal.settle_attempt(&attempt)?;
-            return Err(error);
-        }
+        let preparation_only = match ready {
+            Ok(value) => value,
+            Err(error) => {
+                attempt.outcome = "notSubmitted".into();
+                self.journal.settle_attempt(&attempt)?;
+                return Err(error);
+            }
+        };
 
         let show_wait = definition.execution.verification == VerificationMode::Job
             && run.state == RunState::Executing;
@@ -5332,16 +5341,18 @@ impl Supervisor {
         self.journal.begin_attempt(&attempt)?;
         let registry = self.tools().clone();
         let response = registry
-            .call_async(&call.name, &call.arguments, cancel.clone())
+            .call_scoped_async(
+                &call.name,
+                &call.arguments,
+                cancel.clone(),
+                preparation_only,
+            )
             .await;
         let result = match response {
             Ok(value) => {
-                attempt.outcome = match value
-                    .pointer("/verification/status")
-                    .and_then(Value::as_str)
-                {
-                    Some("succeeded") => "verifiedSucceeded",
-                    Some("failed") => "verifiedFailed",
+                attempt.outcome = match verification(&value) {
+                    Some(StepResult::Succeeded) => "verifiedSucceeded",
+                    Some(StepResult::Failed) => "verifiedFailed",
                     _ => "completed",
                 }
                 .into();
@@ -6280,6 +6291,10 @@ mod record_result_tests {
 #[cfg(test)]
 #[path = "../../tests/runtime/agent-runtime.rs"]
 mod agent_runtime_tests;
+
+#[cfg(test)]
+#[path = "../../tests/runtime/guarded-workflows.rs"]
+mod guarded_workflow_tests;
 
 #[cfg(test)]
 mod prompt_contract_tests {
