@@ -1376,7 +1376,7 @@ impl AppController {
                     | "softwareSupport.installConnection"
             )
         {
-            return Err(Error::Tool("此插件由独立桥管理连接。".into()));
+            return Err(Error::Tool("此插件自行管理连接。".into()));
         }
         match method {
             "softwareSupport.refresh" => self.software_support.refresh()?,

@@ -225,8 +225,8 @@ export function SoftwareSupportDialog({
                 {!enabled
                   ? "插件已停用"
                   : status.pluginLoaded
-                    ? "已连接到插件桥"
-                    : "请先启动插件桥，再重新连接。"}
+                    ? "插件已就绪"
+                    : "请先启动连接服务，再重新连接。"}
               </p>
             </div>
             {enabled && (
