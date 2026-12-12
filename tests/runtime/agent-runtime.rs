@@ -23,6 +23,12 @@ struct ModelFixture {
 }
 
 impl ModelFixture {
+    const REVIEW: &'static str = "runtime.review_completion";
+
+    fn is_completion_review(request: &Value) -> bool {
+        request["tools"][0]["function"]["name"] == gateway::wire_name(Self::REVIEW)
+    }
+
     fn is_memory_review(request: &Value) -> bool {
         request["tools"][0]["function"]["name"]
             .as_str()
@@ -50,13 +56,58 @@ impl ModelFixture {
             .lock()
             .unwrap()
             .iter()
-            .filter(|request| !Self::is_memory_review(request))
+            .filter(|request| {
+                !Self::is_memory_review(request) && !Self::is_completion_review(request)
+            })
             .cloned()
             .collect()
     }
 
-    fn new(mut reply: impl FnMut(&Value) -> (u16, Value) + Send + 'static) -> Self {
+    fn completion_requests(&self) -> Vec<Value> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| Self::is_completion_review(request))
+            .cloned()
+            .collect()
+    }
+
+    fn new(reply: impl FnMut(&Value) -> (u16, Value) + Send + 'static) -> Self {
+        // 普通场景只确认答复覆盖当前人类输入，不制造业务成功或已交接的证据。
+        Self::with_completion_review(reply, |input| {
+            let objectives: Vec<_> = input["humanInputs"].as_array().unwrap().iter().map(|human| {
+                let quote = human["text"].as_str().unwrap().trim().chars().take(300).collect::<String>();
+                json!({"inputRevision":human["revision"],"quote":quote,"status":"answered","evidence":[],"gap":""})
+            }).collect();
+            json!({"objectives":objectives})
+        })
+    }
+
+    // 核对请求必须独立走真实的结构化工具协议，不消耗前台脚本的下一次回复。
+    fn with_completion_review(
+        mut reply: impl FnMut(&Value) -> (u16, Value) + Send + 'static,
+        mut review: impl FnMut(&Value) -> Value + Send + 'static,
+    ) -> Self {
         Self::with_headers(move |request| {
+            if Self::is_completion_review(request) {
+                assert_eq!(request["tools"].as_array().unwrap().len(), 1);
+                assert_eq!(
+                    request["tool_choice"]["function"]["name"],
+                    gateway::wire_name(Self::REVIEW)
+                );
+                // 网关还会在消息结尾追加辅助结果协议，只有核对材料本身是 JSON。
+                let input = request["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|m| m["role"] == "user")
+                    .filter_map(|m| serde_json::from_str::<Value>(m["content"].as_str()?).ok())
+                    .find(|v| v["humanInputs"].is_array() && v["draft"].is_string())
+                    .expect("核对材料应含人类输入和待交付正文");
+                let body = tool_calls(vec![(Self::REVIEW, review(&input))]);
+                return (200, body, String::new());
+            }
             let (status, mut body) = reply(request);
             // 既有场景用参数对象描述辅助决策；模拟端按请求工具封装真实调用协议。
             // 原始协议反例用 with_headers，避免此便捷适配掩盖文字响应错误。
@@ -477,7 +528,8 @@ async fn plan_only_permission_blocks_a_write_without_a_semantic_reviewer() {
         .await
         .unwrap();
     assert_eq!(writes.load(Ordering::SeqCst), 0);
-    assert_eq!(fixture.requests.lock().unwrap().len(), 2);
+    assert_eq!(fixture.task_requests().len(), 2);
+    assert_eq!(fixture.completion_requests().len(), 1);
     assert!(
         !supervisor
             .journal
@@ -1250,15 +1302,25 @@ async fn repeated_identical_calls_report_to_main_model_without_concluding_task()
 async fn changed_human_goal_blocks_an_already_generated_write() {
     let target = Arc::new(Mutex::new(None::<(Arc<Journal>, String)>));
     let input_target = target.clone();
+    let mut turn = 0;
     let fixture = ModelFixture::new(move |request| {
-        if request["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["role"] == "tool")
-        {
+        turn += 1;
+        let messages = request["messages"].as_array().unwrap();
+        assert!(!messages.iter().any(|m| m["role"] == "tool"));
+        if turn == 2 {
+            assert!(
+                messages
+                    .iter()
+                    .any(|m| m["role"] == "user" && m["content"] == "只查看，不要修改")
+            );
             return (200, answer("已按新要求停止"));
         }
+        assert_eq!(turn, 1);
+        assert!(
+            messages
+                .iter()
+                .any(|m| m["role"] == "user" && m["content"] == "修改配置")
+        );
         let (journal, id) = input_target.lock().unwrap().clone().unwrap();
         journal
             .input_once(&id, "supplement", "只查看，不要修改", Some("steer"))
@@ -1278,15 +1340,34 @@ async fn changed_human_goal_blocks_an_already_generated_write() {
         .await
         .unwrap();
     assert_eq!(writes.load(Ordering::SeqCst), 0);
-    let receipts = supervisor.journal.goal_receipts(&run.id, 1).unwrap();
-    assert_eq!(receipts.len(), 1);
-    assert_eq!(receipts[0].state, contracts::ReceiptState::Failed);
+    assert_eq!(run.result.as_deref(), Some("已按新要求停止"));
+    assert_eq!(run.goal_revision, Some(2));
+    assert_eq!(fixture.task_requests().len(), 2);
+    assert_eq!(fixture.completion_requests().len(), 1);
+    assert!(supervisor.journal.attempts(&run.id).unwrap().is_empty());
+    // 已过期的决策在创建工具记录之前被丢弃，两个目标版本均不应留下调用回执。
+    for revision in [1, 2] {
+        assert!(
+            supervisor
+                .journal
+                .goal_receipts(&run.id, revision)
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let events = supervisor.journal.events(&run.conversation_id, 0).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == "decision.superseded")
+            .count(),
+        1
+    );
+    assert!(!events.iter().any(|event| event.kind == "tool.started"));
     assert!(
-        supervisor
-            .journal
-            .goal_receipts(&run.id, 2)
-            .unwrap()
-            .is_empty()
+        events
+            .iter()
+            .any(|event| event.kind == "goal.completion.checked")
     );
 }
 
@@ -1498,13 +1579,17 @@ async fn malformed_arguments_after_observation_do_not_spend_scope_review_tokens(
     assert_eq!(run.state, RunState::Answered);
     assert_eq!(changes.load(Ordering::SeqCst), 0);
     assert_eq!(fixture.task_requests().len(), 3);
+    assert_eq!(fixture.completion_requests().len(), 1);
     let usage = supervisor.journal.model_usage(&run.id).unwrap();
     assert!(
         usage["byPurpose"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|entry| entry["purpose"] == "foreground" || entry["purpose"] == "memory")
+            .all(|entry| matches!(
+                entry["purpose"].as_str(),
+                Some("foreground" | "memory" | "completion")
+            ))
     );
 }
 

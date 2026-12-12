@@ -1841,7 +1841,7 @@ mod tests {
     }
 
     #[test]
-    fn staged_factual_revisions_merge_human_entries_once_and_respect_newer_edits() {
+    fn staged_factual_revisions_merge_automatic_entries_once_and_respect_newer_edits() {
         let supervisor =
             crate::runtime::record_result_tests::interrupt_supervisor("memory-revisions");
         let run = supervisor
@@ -1856,24 +1856,20 @@ mod tests {
             .unwrap();
         let id = experience.id();
         let entry = store.get(&id).unwrap();
-        store
-            .edit(&id, entry.revision, &experience, &schemas)
-            .unwrap();
-        let human = store.get(&id).unwrap();
-        assert!(human.user_edited);
+        assert!(!entry.user_edited);
         let mut revised = experience.clone();
         revised.summary = "已根据现场新事实修订".into();
         store
-            .stage_revision(&run, &human, &revised, &schemas, &["observed".into()])
+            .stage_revision(&run, &entry, &revised, &schemas, &["observed".into()])
             .unwrap();
         revised.summary = "合并本轮最后一次事实".into();
         store
-            .stage_revision(&run, &human, &revised, &schemas, &["observed".into()])
+            .stage_revision(&run, &entry, &revised, &schemas, &["observed".into()])
             .unwrap();
-        assert_eq!(store.get(&id).unwrap().revision, human.revision);
+        assert_eq!(store.get(&id).unwrap().revision, entry.revision);
         assert_eq!(store.flush_revisions(&run, true).unwrap()["updated"], 1);
         let merged = store.get(&id).unwrap();
-        assert_eq!(merged.revision, human.revision + 1);
+        assert_eq!(merged.revision, entry.revision + 1);
         assert_eq!(merged.experience.summary, revised.summary);
         assert!(!merged.user_edited);
         store
@@ -1895,6 +1891,47 @@ mod tests {
             .unwrap();
         assert_eq!(store.flush_revisions(&run, false).unwrap()["updated"], 0);
         assert_eq!(store.get(&id).unwrap().revision, latest.revision);
+    }
+
+    #[test]
+    fn automatic_revisions_preserve_user_edited_memory_even_at_current_revision() {
+        let supervisor =
+            crate::runtime::record_result_tests::interrupt_supervisor("memory-user-edited");
+        let run = supervisor
+            .journal
+            .create("配置脚本", "manual-entry", "manual-rev", 3600, None)
+            .unwrap();
+        let store = &supervisor.memory;
+        let experience = experience();
+        let schemas = tool_schemas(&experience, &definitions()).unwrap();
+        store
+            .remember(vec![(experience.clone(), schemas.clone())], &run, 0)
+            .unwrap();
+        let id = experience.id();
+        let mut edited = experience.clone();
+        edited.summary = "人工核对过的配置说明".into();
+        let revision = store.get(&id).unwrap().revision;
+        store.edit(&id, revision, &edited, &schemas).unwrap();
+        let human = store.get(&id).unwrap();
+        assert!(human.user_edited);
+        assert!(
+            supervisor
+                .stage_memory_revision(&run, &json!({"id":id, "revision":human.revision}))
+                .unwrap_err()
+                .to_string()
+                .contains("用户编辑")
+        );
+        // Even a pending draft with the exact revision cannot overwrite manual edits.
+        store
+            .stage_revision(&run, &human, &experience, &schemas, &["observed".into()])
+            .unwrap();
+        let stats = store.flush_revisions(&run, true).unwrap();
+        assert_eq!(stats["updated"], 0);
+        assert_eq!(stats["conflicts"], 1);
+        let latest = store.get(&id).unwrap();
+        assert_eq!(latest.revision, human.revision);
+        assert_eq!(latest.experience.summary, edited.summary);
+        assert!(latest.user_edited);
     }
 
     #[test]

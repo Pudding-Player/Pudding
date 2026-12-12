@@ -200,17 +200,56 @@ fn recorded_live_disclosure_cases_match_receipts() {
 #[tokio::test]
 async fn rejected_write_draft_is_reviewed_without_resubmission() {
     let mut turn = 0;
-    let fixture = ModelFixture::new(move |_| {
-        turn += 1;
-        (
-            200,
-            match turn {
-                1 => tool_calls(vec![("demo.http.start", json!({}))]),
-                2 => answer("请在宿主界面关闭只读开关后重试。"),
-                _ => answer("未能启动，宿主拒绝了请求，本次没有执行。"),
-            },
-        )
-    });
+    let mut reviews = 0;
+    let fixture = ModelFixture::with_completion_review(
+        move |request| {
+            turn += 1;
+            (
+                200,
+                match turn {
+                    1 => tool_calls(vec![("demo.http.start", json!({}))]),
+                    2 => answer("请在宿主界面关闭只读开关后重试。"),
+                    3 => {
+                        assert!(
+                            request["messages"]
+                                .to_string()
+                                .contains("需要说明请求未提交")
+                        );
+                        answer("未能启动，宿主拒绝了请求，本次没有执行。")
+                    }
+                    _ => panic!("额外的前台请求"),
+                },
+            )
+        },
+        move |input| {
+            reviews += 1;
+            assert_eq!(input["humanInputs"][0]["text"], "运行已有任务");
+            let observations = input["observations"].as_array().unwrap();
+            assert_eq!(observations.len(), 1, "修正答复不得产生新的执行回执");
+            let receipt = &observations[0];
+            assert_eq!(receipt["tool"], "demo.http.start");
+            assert_eq!(receipt["state"], "failed");
+            let evidence: Value =
+                serde_json::from_str(receipt["observation"].as_str().unwrap()).unwrap();
+            assert_eq!(evidence["submissionStatus"], "notSubmitted");
+            assert_eq!(evidence["executed"], false);
+            let (status, gap) = match reviews {
+                1 => {
+                    assert_eq!(input["draft"], "请在宿主界面关闭只读开关后重试。");
+                    ("continue", "需要说明请求未提交，不能要求用户绕过只读模式。")
+                }
+                2 => {
+                    assert_eq!(input["draft"], "未能启动，宿主拒绝了请求，本次没有执行。");
+                    ("blocked", "")
+                }
+                _ => panic!("重复核对同一份草稿"),
+            };
+            json!({"objectives":[{
+                "inputRevision":1,"quote":"运行已有任务","status":status,
+                "evidence":[receipt["index"]],"gap":gap
+            }]})
+        },
+    );
     let supervisor = supervisor(&fixture);
     {
         let mut config = supervisor.config.write().unwrap();
@@ -267,13 +306,25 @@ async fn rejected_write_draft_is_reviewed_without_resubmission() {
         run.result.as_deref(),
         Some("未能启动，宿主拒绝了请求，本次没有执行。")
     );
-    assert!(
-        supervisor
-            .journal
-            .events(&run.conversation_id, 0)
-            .unwrap()
-            .iter()
-            .any(|event| event.kind == "delivery.review.started")
+    assert_eq!(run.state, RunState::Failed);
+    assert_eq!(fixture.completion_requests().len(), 2);
+    let attempts = supervisor.journal.attempts(&run.id).unwrap();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].outcome, "notSubmitted");
+    let events = supervisor.journal.events(&run.conversation_id, 0).unwrap();
+    let stages: Vec<_> = events
+        .iter()
+        .map(|event| event.kind.as_str())
+        .filter(|kind| kind.starts_with("goal.completion.") || kind.starts_with("delivery.review."))
+        .collect();
+    assert_eq!(
+        stages,
+        [
+            "goal.completion.started",
+            "goal.completion.reopened",
+            "goal.completion.started",
+            "goal.completion.checked",
+        ]
     );
     supervisor.shutdown();
 }

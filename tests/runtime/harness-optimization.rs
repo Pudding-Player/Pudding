@@ -98,6 +98,8 @@ async fn wide_window_receives_full_stored_observation_without_artifact_reread() 
         .await
         .unwrap();
     assert_eq!(run.decisions, 2);
+    assert_eq!(fixture.task_requests().len(), 2);
+    assert_eq!(fixture.completion_requests().len(), 1);
     let history = supervisor.journal.history(&run).unwrap();
     let stored = history.iter().find(|m| m.role == Role::Tool).unwrap();
     assert_eq!(
@@ -198,9 +200,14 @@ async fn supplement_refreshes_memory_and_skills_without_rewriting_system() {
         .session(&mut run, &CancellationToken::new())
         .await
         .unwrap();
-    let requests = fixture.requests.lock().unwrap();
+    let requests = fixture.task_requests();
     assert_eq!(requests.len(), 2);
+    assert_eq!(fixture.completion_requests().len(), 1);
     assert_eq!(requests[0]["messages"][0], requests[1]["messages"][0]);
+    assert_eq!(
+        run.result.as_deref(),
+        Some("已按新要求定位经验，未执行写入")
+    );
     assert_eq!(
         supervisor.journal.goal(&run.id).unwrap().unwrap().revision,
         2
