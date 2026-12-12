@@ -16,6 +16,8 @@ use crate::{
 
 #[path = "memory_maintenance.rs"]
 mod maintenance;
+#[path = "memory_plugins.rs"]
+mod plugins;
 #[path = "memory_portability.rs"]
 mod portability;
 pub(crate) use maintenance::summary_value;
@@ -59,6 +61,9 @@ pub struct MemoryEntry {
     pub source_conversation_id: String,
     pub source_order: i64,
     pub tool_schemas: BTreeMap<String, String>,
+    /// 所有依赖的插件都可用时，才向模型提供这条经验。
+    #[serde(default)]
+    pub plugin_ids: BTreeSet<String>,
     pub revision: u64,
     pub user_edited: bool,
     pub created_at: String,
@@ -70,6 +75,7 @@ pub struct MemoryEntry {
 
 pub struct MemoryStore {
     connection: Mutex<Connection>,
+    plugins: std::sync::RwLock<plugins::PluginScope>,
     // 只缓存按正文和来源核对后的结论，不缓存用户的运行参数。
     portability_cache: Mutex<BTreeMap<String, bool>>,
 }
@@ -207,6 +213,29 @@ impl Experience {
 }
 
 impl MemoryEntry {
+    /// 停用后仍可编辑说明。仅允许沿用本条记忆中保留的旧工具契约。
+    pub(crate) fn schemas_for_edit(
+        &self,
+        experience: &Experience,
+        definitions: &[ToolDefinition],
+    ) -> Result<BTreeMap<String, String>> {
+        experience
+            .steps
+            .iter()
+            .map(|step| {
+                let hash = definitions
+                    .iter()
+                    .find(|tool| tool.name == step.tool)
+                    .map(schema_hash)
+                    .or_else(|| self.tool_schemas.get(&step.tool).cloned())
+                    .ok_or_else(|| {
+                        Error::Config(format!("记忆引用的工具当前不存在：{}", step.tool))
+                    })?;
+                Ok((step.tool.clone(), hash))
+            })
+            .collect()
+    }
+
     pub fn compatible(&self, definitions: &[ToolDefinition]) -> bool {
         self.unavailable_methods.is_empty()
             && !self.tool_schemas.is_empty()
@@ -230,6 +259,7 @@ impl MemoryStore {
         super::store::migrations::migrate(&mut connection)?;
         Ok(Self {
             connection: Mutex::new(connection),
+            plugins: Default::default(),
             portability_cache: Mutex::new(BTreeMap::new()),
         })
     }
@@ -250,7 +280,7 @@ impl MemoryStore {
     }
 
     pub fn recall(&self, query: &str, limit: usize) -> Result<Vec<MemoryEntry>> {
-        self.recall_matching(query, None, limit.clamp(1, 8), |_| true)
+        self.recall_matching(query, None, limit.clamp(1, 8), None, |_| true)
     }
 
     pub(crate) fn recall_for_agent(
@@ -264,7 +294,8 @@ impl MemoryStore {
         // 在已有的有界候选集上逐条核对，过滤旧条目后再截取展示数量。
         // recall_matching 返回时已释放数据库锁，来源查询不会嵌套加锁。
         let limit = limit.clamp(1, 8);
-        for entry in self.recall_matching(query, clues, 40, compatible)? {
+        let active = self.plugins.read().unwrap().active_json()?;
+        for entry in self.recall_matching(query, clues, 40, Some(&active), compatible)? {
             if self.available_to_agent(&entry)? {
                 selected.push(entry);
                 if selected.len() >= limit {
@@ -280,6 +311,7 @@ impl MemoryStore {
         query: &str,
         clues: Option<&str>,
         limit: usize,
+        active: Option<&str>,
         compatible: impl Fn(&MemoryEntry) -> bool,
     ) -> Result<Vec<MemoryEntry>> {
         if let Ok(entry) = self.get(query) {
@@ -302,18 +334,24 @@ impl MemoryStore {
         let connection = self.connection.lock().unwrap();
         let mut entries = Vec::new();
         if !fts.is_empty() {
-            let mut statement=connection.prepare("SELECT e.id,e.body,e.source_run_id,e.source_conversation_id,e.source_order,e.tool_schemas,e.revision,e.user_edited,e.created_at,e.updated_at FROM runtime_experiences e JOIN runtime_experiences_fts f ON e.rowid=f.rowid WHERE runtime_experiences_fts MATCH ?1 ORDER BY bm25(runtime_experiences_fts,8.0,5.0,1.0) LIMIT 40")?;
-            entries = read_entries(statement.query_map([fts], read_row)?)?;
+            let mut statement=connection.prepare("SELECT e.id,e.body,e.source_run_id,e.source_conversation_id,e.source_order,e.tool_schemas,e.revision,e.user_edited,e.created_at,e.updated_at FROM runtime_experiences e JOIN runtime_experiences_fts f ON e.rowid=f.rowid WHERE runtime_experiences_fts MATCH ?1
+                    AND (?2 IS NULL OR NOT EXISTS (
+                        SELECT 1 FROM json_each(e.plugin_ids) tag WHERE tag.value NOT IN (SELECT value FROM json_each(?2))))
+                    ORDER BY bm25(runtime_experiences_fts,8.0,5.0,1.0) LIMIT 40")?;
+            entries = read_entries(statement.query_map(params![fts, active], read_row)?)?;
         }
         // 二字中文与短标识没有 trigram；只在候选不足时扫描一个有界的近期集合。
         if entries.len() < limit.min(8) {
-            let mut statement=connection.prepare("SELECT id,body,source_run_id,source_conversation_id,source_order,tool_schemas,revision,user_edited,created_at,updated_at FROM runtime_experiences ORDER BY rowid DESC LIMIT 300")?;
+            let mut statement=connection.prepare("SELECT id,body,source_run_id,source_conversation_id,source_order,tool_schemas,revision,user_edited,created_at,updated_at FROM runtime_experiences e
+                WHERE ?1 IS NULL OR NOT EXISTS (
+                    SELECT 1 FROM json_each(e.plugin_ids) tag WHERE tag.value NOT IN (SELECT value FROM json_each(?1)))
+                ORDER BY rowid DESC LIMIT 300")?;
             let seen = entries
                 .iter()
                 .map(|entry| entry.id.clone())
                 .collect::<BTreeSet<_>>();
             entries.extend(
-                read_entries(statement.query_map([], read_row)?)?
+                read_entries(statement.query_map([active], read_row)?)?
                     .into_iter()
                     .filter(|entry| !seen.contains(&entry.id)),
             );
@@ -419,6 +457,7 @@ impl MemoryStore {
             let expected_revision = review_targets.and_then(|targets| targets.get(&id)).copied();
             let body = serde_json::to_string(&experience)?;
             let serialized_schemas = serde_json::to_string(&schemas)?;
+            let tags = self.plugin_tags(&transaction, &experience, &run.id)?;
             if let Some((existing,old_body,old_schemas)) = transaction
                 .query_row(
                     "SELECT id,body,tool_schemas FROM runtime_experiences WHERE implementation_key=?1",
@@ -435,12 +474,12 @@ impl MemoryStore {
                 }
                 id = existing;
             }
-            count+=transaction.execute("INSERT INTO runtime_experiences(id,intent,keywords,body,source_run_id,source_conversation_id,source_order,tool_schemas,implementation_key,created_at,updated_at)
-                SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now')
+            count+=transaction.execute("INSERT INTO runtime_experiences(id,intent,keywords,body,source_run_id,source_conversation_id,source_order,tool_schemas,implementation_key,plugin_ids,created_at,updated_at)
+                SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?12,strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now')
                 WHERE ?10 IS NULL OR EXISTS(SELECT 1 FROM runtime_experiences WHERE id=?1 AND revision=?10)
-                ON CONFLICT(id) DO UPDATE SET intent=excluded.intent,keywords=excluded.keywords,body=excluded.body,source_run_id=excluded.source_run_id,source_conversation_id=excluded.source_conversation_id,source_order=excluded.source_order,tool_schemas=excluded.tool_schemas,revision=runtime_experiences.revision+1,implementation_key=excluded.implementation_key,validation_state='candidate',updated_at=excluded.updated_at
+                ON CONFLICT(id) DO UPDATE SET intent=excluded.intent,keywords=excluded.keywords,body=excluded.body,source_run_id=excluded.source_run_id,source_conversation_id=excluded.source_conversation_id,source_order=excluded.source_order,tool_schemas=excluded.tool_schemas,plugin_ids=excluded.plugin_ids,revision=runtime_experiences.revision+1,implementation_key=excluded.implementation_key,validation_state='candidate',updated_at=excluded.updated_at
                 WHERE runtime_experiences.source_order<=excluded.source_order AND runtime_experiences.user_edited=0 AND NOT (runtime_experiences.source_run_id=excluded.source_run_id AND runtime_experiences.revision>1) AND (NOT ?11 OR runtime_experiences.revision=?10)",
-                params![id,experience.intent,experience.keywords.join(" "),body,run.id,run.conversation_id,run.message_boundary,serialized_schemas,key,expected_revision,review_targets.is_some()])?;
+                params![id,experience.intent,experience.keywords.join(" "),body,run.id,run.conversation_id,run.message_boundary,serialized_schemas,key,expected_revision,review_targets.is_some(),tags])?;
         }
         transaction.commit()?;
         Ok(count)
@@ -457,8 +496,28 @@ impl MemoryStore {
         let mut connection = self.connection.lock().unwrap();
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if transaction.execute("UPDATE runtime_experiences SET intent=?3,keywords=?4,body=?5,tool_schemas=?6,revision=revision+1,user_edited=1,validation_state='candidate',implementation_key=?7,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1 AND revision=?2",
-            params![id,revision,experience.intent,experience.keywords.join(" "),serde_json::to_string(experience)?,serde_json::to_string(schemas)?,implementation_key(experience,schemas)])?!=1 {
+        let (source, old_schemas, old_tags): (String, String, Option<String>) = transaction
+            .query_row(
+                "SELECT source_run_id,tool_schemas,plugin_ids FROM runtime_experiences WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+        let mut tags = self
+            .plugins
+            .read()
+            .unwrap()
+            .tags(&transaction, experience, &source)?;
+        // 只改标题或文字时，保留暂时无法重新解析的插件技能归属。
+        if let Some(old_tags) = old_tags
+            && serde_json::from_str::<BTreeMap<String, String>>(&old_schemas)?
+                .keys()
+                .eq(schemas.keys())
+        {
+            tags.extend(serde_json::from_str::<BTreeSet<String>>(&old_tags)?);
+        }
+        let tags = serde_json::to_string(&tags)?;
+        if transaction.execute("UPDATE runtime_experiences SET intent=?3,keywords=?4,body=?5,tool_schemas=?6,plugin_ids=?8,revision=revision+1,user_edited=1,validation_state='candidate',implementation_key=?7,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1 AND revision=?2",
+            params![id,revision,experience.intent,experience.keywords.join(" "),serde_json::to_string(experience)?,serde_json::to_string(schemas)?,implementation_key(experience,schemas),tags])?!=1 {
             return Err(Error::Conflict("记忆已变化，请重新读取后修改".into()));
         }
         transaction.execute(
@@ -733,6 +792,7 @@ fn decode_row(row: StoredRow) -> Result<MemoryEntry> {
         source_conversation_id: row.3,
         source_order: row.4,
         tool_schemas: serde_json::from_str(&row.5)?,
+        plugin_ids: BTreeSet::new(),
         revision: row.6,
         user_edited: row.7,
         created_at: row.8,
@@ -751,19 +811,14 @@ fn hydrate_blocks(
         "SELECT method_id FROM runtime_memory_invalid_methods WHERE entry_id=?1 ORDER BY method_id",
     )?;
     for entry in &mut entries {
-        entry.validation_state = connection.query_row(
-            "SELECT validation_state FROM runtime_experiences WHERE id=?1",
+        let (state, evidence, tags): (String, String, Option<String>) = connection.query_row(
+            "SELECT validation_state,evidence_refs,plugin_ids FROM runtime_experiences WHERE id=?1",
             [&entry.id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        entry.evidence_refs = connection
-            .query_row(
-                "SELECT evidence_refs FROM runtime_experiences WHERE id=?1",
-                [&entry.id],
-                |r| r.get::<_, String>(0),
-            )
-            .map(|s| serde_json::from_str(&s))
-            .map_err(Error::from)??;
+        entry.validation_state = state;
+        entry.evidence_refs = serde_json::from_str(&evidence)?;
+        entry.plugin_ids = serde_json::from_str(tags.as_deref().unwrap_or("[]"))?;
         entry.unavailable_methods = query
             .query_map([&entry.id], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -938,7 +993,11 @@ fn source_trace(
         let Some(call) = message.tool_call_id.as_deref().and_then(|id| calls.get(id)) else {
             continue;
         };
-        if call.name.starts_with("memory.") {
+        if call.name.starts_with("memory.")
+            || !definitions
+                .iter()
+                .any(|definition| definition.name == call.name)
+        {
             continue;
         }
         portability::collect_bindings(&call.arguments, &mut bindings);
@@ -1295,7 +1354,13 @@ impl super::Supervisor {
             .into_iter()
             .map(|tool| tool.name)
             .collect();
-        self.definitions(&names)
+        let mut definitions = self.definitions(&names);
+        let config = self.config.read().unwrap();
+        definitions.retain(|tool| {
+            crate::extension::providers::provider_of_tool(&tool.name, &tool.source)
+                .is_none_or(|id| config.plugin_enabled(&id))
+        });
+        definitions
     }
     pub fn recall_memories(&self, query: &str) -> Result<Vec<MemoryEntry>> {
         self.recall_memories_with_clues(query, "")

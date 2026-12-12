@@ -147,6 +147,7 @@ export interface MemoryExperience {
 
 export interface MemoryEntry {
   id: string;
+  pluginIds: string[];
   experience: MemoryExperience;
   revision: number;
   userEdited: boolean;

@@ -397,6 +397,9 @@ impl Supervisor {
             tools,
             adapters,
         };
+        if let Err(error) = self.sync_memory_plugins() {
+            log::warn!("更新记忆的插件依赖失败：{error}");
+        }
     }
 
     pub fn update_input_references(&self, references: std::collections::BTreeMap<String, u64>) {
@@ -473,6 +476,9 @@ impl Supervisor {
             hooks: RwLock::new(hook_bus),
             operations,
         });
+        if !bound_only {
+            supervisor.sync_memory_plugins()?;
+        }
         // 启动时先对账再接受新的写入；持久化的执行锁在崩溃后仍然存在。
         supervisor.operations.recover()?;
         if !attached {
@@ -1341,8 +1347,8 @@ impl Supervisor {
             let _guard = self.model_gate.write().await;
             *self.config.write().unwrap() = config;
             *self.hooks.write().unwrap() = hooks;
-        });
-        Ok(())
+            self.sync_memory_plugins()
+        })
     }
     fn recover(&self) -> Result<()> {
         self.recover_mode(false)
@@ -1441,7 +1447,8 @@ impl Supervisor {
             references: self.input_references.read().unwrap().clone(),
             ..Default::default()
         };
-        let transcript = hints.without_references(&context::compaction_transcript(&plan.source)?);
+        let source = self.project_memory_context(&plan.source)?;
+        let transcript = hints.without_references(&context::compaction_transcript(&source)?);
         let mut chunks = VecDeque::from(context::split_compaction_text(&transcript, chunk_budget));
         let mut summary = String::new();
         let mut input_tokens = 0;
@@ -1726,8 +1733,8 @@ impl Supervisor {
         }
         let mut recalled = Vec::new();
         let mut recall_key = String::new();
-        history = self.project_memory_context(&history)?;
         let mut memory_epoch = self.memory.edit_epoch()?;
+        history = self.project_memory_context(&history)?;
         let mut memory_attached = false;
         let skill_snapshot = self.skills();
         let mut truncation_recoveries = 0usize;
@@ -2207,7 +2214,7 @@ impl Supervisor {
             history.retain(retain_reference);
             let presentation_history = if reviewing {
                 context::delivery_view(
-                    &self.journal.delivery_observations(run)?,
+                    &self.project_memory_context(&self.journal.delivery_observations(run)?)?,
                     current_goal.as_ref().expect("review requires a goal"),
                 )?
             } else {
@@ -2246,7 +2253,7 @@ impl Supervisor {
                 self.attach_execution_basis(run, &mut history)?;
                 let presentation_history = if reviewing {
                     context::delivery_view(
-                        &self.journal.delivery_observations(run)?,
+                        &self.project_memory_context(&self.journal.delivery_observations(run)?)?,
                         current_goal.as_ref().expect("review requires a goal"),
                     )?
                 } else {
@@ -2320,6 +2327,11 @@ impl Supervisor {
             run.context_compacted = run.context_compacted || compacted;
             let messages = self.model_messages(&packed.messages)?;
             let guard = tokio::select! {_=cancel.cancelled()=>return Err(Error::Cancelled),guard=self.model_gate.read()=>guard};
+            // 组装期间停用插件时，丢弃尚未送出的旧上下文，在新修订上重新召回。
+            if self.memory.edit_epoch()? != memory_epoch {
+                drop(guard);
+                continue;
+            }
             let model_config = self.config.read().unwrap().clone();
             // 只看当前这一轮的上下文占用；历轮用量只作记录，不设闸门。轮次与
             // 工具次数分别由 max_decisions 和 max_tools 约束。
@@ -4471,7 +4483,7 @@ impl Supervisor {
                 let entry = self.memory.get(a["id"].as_str().unwrap_or_default())?;
                 if !self.memory.available_to_agent(&entry)? {
                     return Err(Error::Tool(
-                        "这条历史记忆包含本次操作细节，保留在记忆页面供用户管理。".into(),
+                        "这条记忆当前不可用，仍可在记忆页面管理。".into(),
                     ));
                 }
                 Ok(
@@ -4492,10 +4504,14 @@ impl Supervisor {
                         "只有用户明确要求删除记忆才能执行，请引用本轮用户原话".into(),
                     ));
                 }
-                self.memory.forget(
-                    call.arguments["id"].as_str().unwrap_or_default(),
-                    call.arguments["revision"].as_u64().unwrap_or(0),
-                )?;
+                let id = call.arguments["id"].as_str().unwrap_or_default();
+                if !self.memory.available_to_agent(&self.memory.get(id)?)? {
+                    return Err(Error::Tool(
+                        "这条记忆当前不可用，仍可在记忆页面管理。".into(),
+                    ));
+                }
+                self.memory
+                    .forget(id, call.arguments["revision"].as_u64().unwrap_or(0))?;
                 Ok(json!({"forgotten":true}))
             }
             "tools.search" => self.discover_tools(a, exposed, web_search),
@@ -4750,7 +4766,7 @@ impl Supervisor {
                 )
             }
             "plugins.list" => Ok(self.tools().call(&call.name, a)),
-            "history.read" => self.journal.read_history_message(
+            "history.read" => self.history_material(
                 run,
                 a["messageId"]
                     .as_i64()
@@ -4758,7 +4774,7 @@ impl Supervisor {
             ),
             "observation.read" => {
                 let call_id = a["callId"].as_str().unwrap_or_default();
-                let content = self.journal.read_observation(run, call_id)?;
+                let content = self.observation_material(run, call_id)?;
                 let offset = a["offset"].as_u64().unwrap_or(0) as usize;
                 let limit = a["maxChars"].as_u64().unwrap_or(8000) as usize;
                 let total = content.chars().count();

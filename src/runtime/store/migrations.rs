@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::Result;
 
-pub const LATEST_SCHEMA_VERSION: i64 = 22;
+pub const LATEST_SCHEMA_VERSION: i64 = 24;
 
 pub fn migrate(connection: &mut Connection) -> Result<()> {
     connection.execute_batch(
@@ -12,13 +12,14 @@ pub fn migrate(connection: &mut Connection) -> Result<()> {
              applied_at TEXT NOT NULL
          );",
     )?;
-    let mut current: i64 = connection.query_row(
-        "SELECT COALESCE(MAX(version),0) FROM schema_migrations",
-        [],
-        |row| row.get(0),
-    )?;
+    // 只跳过已登记的迁移，避免较高版本掩盖尚未应用的表结构更新。
+    let applied = connection
+        .prepare("SELECT version FROM schema_migrations ORDER BY version")?
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+    let mut current = applied.last().copied().unwrap_or_default();
     for (version, sql) in MIGRATIONS {
-        if *version <= current {
+        if applied.contains(version) {
             continue;
         }
         let tx = connection.transaction()?;
@@ -27,9 +28,9 @@ pub fn migrate(connection: &mut Connection) -> Result<()> {
             "INSERT INTO schema_migrations(version,applied_at) VALUES(?1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
             [version],
         )?;
-        tx.pragma_update(None, "user_version", version)?;
+        current = current.max(*version);
+        tx.pragma_update(None, "user_version", current)?;
         tx.commit()?;
-        current = *version;
     }
     Ok(())
 }
@@ -407,5 +408,17 @@ const MIGRATIONS: &[(i64, &str)] = &[
         DELETE FROM task_definitions WHERE deleted=1;
         UPDATE task_definitions SET archived=0,deleted=0,payload=json_remove(payload,'$.archivedAt','$.deletedAt');
     "#,
+    ),
+    (
+        24,
+        r#"
+        ALTER TABLE runtime_experiences ADD COLUMN plugin_ids TEXT;
+        ALTER TABLE runtime_memory_drafts ADD COLUMN plugin_ids TEXT;
+        ALTER TABLE runtime_memory_meta ADD COLUMN plugin_scope TEXT;
+        -- 旧摘要和修订草稿可能带有当时仍启用的插件记忆。
+        UPDATE runtime_memory_meta SET edit_epoch=edit_epoch+1
+          WHERE EXISTS(SELECT 1 FROM runtime_experiences)
+             OR EXISTS(SELECT 1 FROM runtime_memory_drafts);
+        "#,
     ),
 ];

@@ -287,18 +287,18 @@ impl AppController {
                 let definitions = self.supervisor.memory_definitions();
                 let entries = self.supervisor.memory.list(200)?;
                 Ok(
-                    json!({"entries":entries.iter().map(|entry| json!({"entry":entry,"compatible":entry.compatible(&definitions)})).collect::<Vec<_>>() }),
+                    json!({"entries":entries.iter().map(|entry| json!({"entry":entry,"compatible":self.supervisor.memory.plugins_available(entry) && entry.compatible(&definitions)})).collect::<Vec<_>>() }),
                 )
             }
             "memory.update" => {
                 let experience: crate::runtime::memory::Experience =
                     serde_json::from_value(params["experience"].clone())?;
-                let schemas = crate::runtime::memory::tool_schemas(
-                    &experience,
-                    &self.supervisor.memory_definitions(),
-                )?;
+                let id = required(&params, "id")?;
+                let entry = self.supervisor.memory.get(id)?;
+                let schemas =
+                    entry.schemas_for_edit(&experience, &self.supervisor.memory_definitions())?;
                 self.supervisor.memory.edit(
-                    required(&params, "id")?,
+                    id,
                     params["revision"].as_u64().unwrap_or(0),
                     &experience,
                     &schemas,

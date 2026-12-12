@@ -148,6 +148,10 @@ impl Experience {
 
 impl MemoryStore {
     pub(crate) fn available_to_agent(&self, entry: &MemoryEntry) -> Result<bool> {
+        // 人工编辑只允许绕过可移植性检查，不能越过插件边界。
+        if !self.plugins_available(entry) {
+            return Ok(false);
+        }
         if entry.user_edited {
             return Ok(true);
         }
@@ -219,54 +223,124 @@ impl MemoryStore {
     }
 }
 
-/// 在历史投影时重新检查旧的搜索结果和详情。保留工具调用配对与原始库记录。
+/// 原始记录继续可由用户审计，传入模型的部分逐条重查修订和依赖。
+fn visible(store: &MemoryStore, value: &Value, enabled: bool) -> bool {
+    enabled
+        && value["id"]
+            .as_str()
+            .and_then(|id| store.get(id).ok())
+            .is_some_and(|entry| {
+                value["revision"] == entry.revision
+                    && store.available_to_agent(&entry).unwrap_or(false)
+            })
+}
+
+fn filter_result(store: &MemoryStore, payload: &mut Value, enabled: bool) {
+    if payload["ok"] == false {
+        return;
+    }
+    if let Some(entries) = payload
+        .get_mut("value")
+        .and_then(|v| v.get_mut("entries"))
+        .and_then(Value::as_array_mut)
+    {
+        entries.retain(|item| visible(store, &item["entry"], enabled));
+    } else if !visible(store, &payload["value"]["entry"], enabled) {
+        *payload = json!({"ok":false,"error":"该历史记忆已更新或不再用于当前任务。"});
+    }
+}
+
+/// 按 ID 回读时，先过滤再分页；既不返回原始记忆正文，也不暴露其长度。
+pub(super) fn project_material(
+    store: &MemoryStore,
+    content: &str,
+    enabled: bool,
+) -> Option<String> {
+    if let Some(body) = content
+        .strip_prefix(MEMORY_HEADER)
+        .and_then(|v| v.strip_prefix('\n'))
+    {
+        let mut value = serde_json::from_str::<Value>(body).unwrap_or_default();
+        if let Some(entries) = value["entries"].as_array_mut() {
+            entries.retain(|entry| visible(store, entry, enabled));
+            if !entries.is_empty() {
+                return Some(format!("{MEMORY_HEADER}\n{value}"));
+            }
+        }
+        return Some("当前没有可用的历史经验。".into());
+    }
+    if !content.contains("requiresCurrentVerification") && !content.contains(MEMORY_HEADER) {
+        return None;
+    }
+    let mut payload: Value = serde_json::from_str(content).ok()?;
+    if payload["value"]["requiresCurrentVerification"] == true
+        && (payload["value"]["entries"].is_array() || payload["value"]["entry"].is_object())
+    {
+        filter_result(store, &mut payload, enabled);
+        return Some(payload.to_string());
+    }
+    if payload["value"]["historical"] == true {
+        filter_material(store, &mut payload["value"], enabled);
+        return Some(payload.to_string());
+    }
+    None
+}
+
+pub(super) fn filter_material(store: &MemoryStore, item: &mut Value, enabled: bool) {
+    if !matches!(item["role"].as_str(), None | Some("tool" | "context")) {
+        return;
+    }
+    if let Some(content) = item["content"].as_str()
+        && let Some(filtered) = project_material(store, content, enabled)
+    {
+        item["content"] = json!(filtered);
+        if item.get("totalChars").is_some() {
+            item["totalChars"] =
+                json!(item["content"].as_str().unwrap_or_default().chars().count());
+            item["truncated"] = json!(false);
+            item["nextOffset"] = Value::Null;
+        }
+    }
+}
+
+/// 保持模型协议中的调用与回执配对。
 pub(super) fn project_reads(
     store: &MemoryStore,
     history: &mut [crate::model::Message],
     enabled: bool,
 ) {
-    let ids = history
+    let calls = history
         .iter()
         .flat_map(|m| &m.tool_calls)
-        .filter(|call| matches!(call.name.as_str(), "memory.read" | "memory.search"))
-        .map(|call| call.id.clone())
-        .collect::<BTreeSet<_>>();
-    if ids.is_empty() {
-        return;
-    }
-    let available = |value: &Value| {
-        enabled
-            && value["id"]
-                .as_str()
-                .and_then(|id| store.get(id).ok())
-                .is_some_and(|entry| {
-                    store.available_to_agent(&entry).unwrap_or(false)
-                        && value["revision"] == entry.revision
-                })
-    };
+        .filter(|c| {
+            matches!(
+                c.name.as_str(),
+                "memory.read" | "memory.search" | "history.read" | "observation.read"
+            )
+        })
+        .map(|c| (c.id.clone(), c.name.clone()))
+        .collect::<BTreeMap<_, _>>();
     for message in history {
-        if message.role != crate::model::Role::Tool
-            || !message
-                .tool_call_id
-                .as_ref()
-                .is_some_and(|id| ids.contains(id))
-        {
+        for call in &mut message.tool_calls {
+            if call.name == "memory.revise" && !visible(store, &call.arguments, enabled) {
+                // 旧修订的参数包含完整经验。只在发给模型的副本中移除正文。
+                call.arguments = json!({"unavailable":true});
+            }
+        }
+        if message.role != crate::model::Role::Tool {
             continue;
         }
+        let Some(name) = message.tool_call_id.as_ref().and_then(|id| calls.get(id)) else {
+            continue;
+        };
         let mut payload = serde_json::from_str::<Value>(&message.content).unwrap_or_default();
-        if payload["ok"] == false {
+        if name.starts_with("memory.") {
+            filter_result(store, &mut payload, enabled);
+        } else if payload["value"]["historical"] == true {
+            filter_material(store, &mut payload["value"], enabled);
+        } else {
             continue;
         }
-        if let Some(entries) = payload
-            .get_mut("value")
-            .and_then(|v| v.get_mut("entries"))
-            .and_then(Value::as_array_mut)
-        {
-            entries.retain(|item| available(&item["entry"]));
-            message.content = payload.to_string();
-        } else if !available(&payload["value"]["entry"]) {
-            message.content =
-                json!({"ok":false,"error":"该历史记忆已更新或不再用于当前任务。"}).to_string();
-        }
+        message.content = payload.to_string();
     }
 }

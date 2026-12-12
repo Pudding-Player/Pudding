@@ -70,8 +70,9 @@ impl MemoryStore {
         if actual != entry.revision {
             return Err(Error::Stale("记忆已变化，请重新读取后合并修订".into()));
         }
-        tx.execute("INSERT INTO runtime_memory_drafts(run_id,entry_id,expected_revision,source_epoch,body,tool_schemas,evidence_refs) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(run_id,entry_id) DO UPDATE SET expected_revision=excluded.expected_revision,source_epoch=excluded.source_epoch,body=excluded.body,tool_schemas=excluded.tool_schemas,evidence_refs=excluded.evidence_refs",
-            params![run.id,entry.id,entry.revision,epoch,serde_json::to_string(experience)?,serde_json::to_string(schemas)?,serde_json::to_string(evidence)?])?;
+        let tags = self.plugin_tags(&tx, experience, &run.id)?;
+        tx.execute("INSERT INTO runtime_memory_drafts(run_id,entry_id,expected_revision,source_epoch,body,tool_schemas,evidence_refs,plugin_ids) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(run_id,entry_id) DO UPDATE SET expected_revision=excluded.expected_revision,source_epoch=excluded.source_epoch,body=excluded.body,tool_schemas=excluded.tool_schemas,evidence_refs=excluded.evidence_refs,plugin_ids=excluded.plugin_ids",
+            params![run.id,entry.id,entry.revision,epoch,serde_json::to_string(experience)?,serde_json::to_string(schemas)?,serde_json::to_string(evidence)?,tags])?;
         tx.commit()?;
         Ok(())
     }
@@ -80,7 +81,7 @@ impl MemoryStore {
         let mut db = self.connection.lock().unwrap();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let drafts = {
-            let mut q=tx.prepare("SELECT entry_id,expected_revision,source_epoch,body,tool_schemas,evidence_refs FROM runtime_memory_drafts WHERE run_id=?1")?;
+            let mut q=tx.prepare("SELECT entry_id,expected_revision,source_epoch,body,tool_schemas,evidence_refs,plugin_ids FROM runtime_memory_drafts WHERE run_id=?1")?;
             q.query_map([&run.id], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -89,6 +90,7 @@ impl MemoryStore {
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
+                    r.get::<_, Option<String>>(6)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
@@ -100,7 +102,7 @@ impl MemoryStore {
         )?;
         let (mut updated, mut unchanged, mut conflicts) = (0, 0, 0);
         if apply {
-            for (id, revision, source_epoch, body, schemas, evidence) in drafts {
+            for (id, revision, source_epoch, body, schemas, evidence, tags) in drafts {
                 let current: Option<(u64, String, String)> = tx
                     .query_row(
                         "SELECT revision,body,tool_schemas FROM runtime_experiences WHERE id=?1 AND user_edited=0",
@@ -128,8 +130,8 @@ impl MemoryStore {
                     conflicts += 1;
                     continue;
                 }
-                updated+=tx.execute("UPDATE runtime_experiences SET intent=?2,keywords=?3,body=?4,tool_schemas=?5,implementation_key=?6,evidence_refs=?7,validation_state='candidate',revision=revision+1,source_run_id=?8,source_conversation_id=?9,source_order=?10,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1 AND revision=?11 AND user_edited=0",
-                    params![id,experience.intent,experience.keywords.join(" "),body,schemas,key,evidence,run.id,run.conversation_id,run.message_boundary,revision])?;
+                updated+=tx.execute("UPDATE runtime_experiences SET intent=?2,keywords=?3,body=?4,tool_schemas=?5,implementation_key=?6,evidence_refs=?7,plugin_ids=?12,validation_state='candidate',revision=revision+1,source_run_id=?8,source_conversation_id=?9,source_order=?10,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1 AND revision=?11 AND user_edited=0",
+                    params![id,experience.intent,experience.keywords.join(" "),body,schemas,key,evidence,run.id,run.conversation_id,run.message_boundary,revision,tags])?;
                 tx.execute(
                     "DELETE FROM runtime_memory_invalid_methods WHERE entry_id=?1",
                     [id],
@@ -197,6 +199,24 @@ impl crate::runtime::Supervisor {
         };
         portability::project_reads(&self.memory, &mut projected, enabled);
         Ok(projected)
+    }
+
+    pub(in crate::runtime) fn history_material(&self, run: &Run, id: i64) -> Result<Value> {
+        let mut item = self.journal.read_history_message(run, id)?;
+        portability::filter_material(&self.memory, &mut item, self.memory_enabled());
+        Ok(item)
+    }
+
+    pub(in crate::runtime) fn observation_material(
+        &self,
+        run: &Run,
+        call_id: &str,
+    ) -> Result<String> {
+        let content = self.journal.read_observation(run, call_id)?;
+        Ok(
+            portability::project_material(&self.memory, &content, self.memory_enabled())
+                .unwrap_or(content),
+        )
     }
 
     fn memory_write_evidence(
