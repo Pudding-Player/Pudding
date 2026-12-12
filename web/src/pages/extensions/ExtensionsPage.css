@@ -113,9 +113,11 @@ dialog::backdrop {
 
 .task-menu button.plugin-remove:disabled {
   color: var(--muted);
+  opacity: 1;
 }
 
 .plugin-remove .muted {
+  color: var(--text);
   font-size: var(--font-label);
 }
 
