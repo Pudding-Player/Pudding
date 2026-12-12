@@ -87,6 +87,8 @@ export interface SoftwareSource {
   id: string;
   repository?: string;
   revision?: string;
+  pluginVersion?: string;
+  hosts?: string[];
   version: string;
   publishedAt: string;
   bytes: number;

@@ -143,11 +143,12 @@ const fn default_adapter_response() -> usize {
     4 * 1024 * 1024
 }
 
-/// 插件固定的上游源码快照。下载地址由宿主从仓库名和提交生成。
+/// 每个插件版本锁定同一份源码归档，可按顺序提供多个下载地址。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OfficialSource {
     pub repository: String,
+    pub urls: Vec<String>,
     pub revision: String,
     pub version: String,
     pub published_at: String,

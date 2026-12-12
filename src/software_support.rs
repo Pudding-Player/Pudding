@@ -41,15 +41,13 @@ struct Artifact {
 
 impl OfficialSource {
     pub(crate) fn validate(&self) -> Result<()> {
-        let parts: Vec<_> = self.repository.split('/').collect();
-        if parts.len() != 2
-            || parts.iter().any(|part| {
-                part.is_empty()
-                    || part.len() > 100
-                    || matches!(*part, "." | "..")
-                    || !part
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        if self.repository.trim().is_empty()
+            || self.repository.len() > 200
+            || self.repository.chars().any(char::is_control)
+            || !(1..=6).contains(&self.urls.len())
+            || self.urls.iter().collect::<HashSet<_>>().len() != self.urls.len()
+            || self.urls.iter().any(|raw| {
+                raw.len() > 2048 || !url::Url::parse(raw).is_ok_and(|url| source_url(&url))
             })
             || !hex_digest(&self.revision, 40)
             || !hex_digest(&self.sha256, 64)
@@ -66,17 +64,54 @@ impl OfficialSource {
         Ok(())
     }
 
-    fn artifact(&self) -> Result<Artifact> {
+    fn artifacts(&self) -> Result<Vec<Artifact>> {
         self.validate()?;
-        Ok(Artifact {
-            url: format!(
-                "https://codeload.github.com/{}/tar.gz/{}",
-                self.repository, self.revision
-            ),
-            bytes: self.bytes,
-            sha256: self.sha256.clone(),
-        })
+        Ok(self
+            .urls
+            .iter()
+            .map(|url| Artifact {
+                url: url.clone(),
+                bytes: self.bytes,
+                sha256: self.sha256.clone(),
+            })
+            .collect())
     }
+}
+
+fn source_url(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+        && url.domain().is_some_and(|host| {
+            let host = host.trim_end_matches('.');
+            host.contains('.') && !host.ends_with(".localhost") && !host.ends_with(".local")
+        })
+}
+
+fn source_client() -> Result<reqwest::blocking::Client> {
+    Ok(reqwest::blocking::Client::builder()
+        .user_agent(concat!("Pudding/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(300))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let url = attempt.url();
+            let host = url.domain().unwrap_or_default();
+            let origin = attempt
+                .previous()
+                .first()
+                .and_then(url::Url::domain)
+                .unwrap_or_default();
+            let cdn = (origin == "cnb.cool"
+                && (host.ends_with(".cnb.cool") || host.ends_with(".myqcloud.com")))
+                || (origin == "github.com" && host.ends_with(".githubusercontent.com"));
+            if attempt.previous().len() <= 5 && source_url(url) && (host == origin || cdn) {
+                attempt.follow()
+            } else {
+                attempt.error("源码下载重定向无效")
+            }
+        }))
+        .build()?)
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -312,7 +347,8 @@ impl Support {
             source.validate()?;
             if !packages.iter().any(|item| item["id"] == source.sha256) {
                 packages.push(json!({
-                    "id": source.sha256, "version": source.version, "repository": source.repository,
+                    "id": source.sha256, "version": source.version, "repository": source.repository, "pluginVersion":connection,
+                    "hosts":source.urls.iter().filter_map(|s|https_host(s).ok()).collect::<Vec<_>>(),
                     "revision": source.revision, "publishedAt": source.published_at, "bytes": source.bytes,
                     "installed": self.installed(&source.sha256), "current": false,
                     "download": downloads.get(&source.sha256).map(|job| &job.state),
@@ -484,7 +520,7 @@ impl Support {
             if self.installed(&source.sha256) {
                 return Ok((
                     self.tree(&source.sha256).join("tree"),
-                    json!({"app":app,"repository":source.repository,"version":source.version,"revision":source.revision,"buildMatched":false}),
+                    json!({"app":app,"pluginVersion":connection,"repository":source.repository,"version":source.version,"revision":source.revision,"buildMatched":false}),
                 ));
             }
             return Err(Error::Tool(
@@ -506,17 +542,17 @@ impl Support {
     ) -> Result<()> {
         Self::validate_app(app)?;
         let official = source.filter(|source| source.sha256 == digest);
-        let artifact = match official {
-            Some(source) => source.artifact()?,
-            None => {
+        let artifacts = match official {
+            Some(source) => source.artifacts()?,
+            None => vec![
                 self.releases(app, connection)?
                     .into_iter()
                     .find(|release| release.artifact.sha256 == digest)
                     .ok_or_else(|| Error::Tool("源码版本已变更，请重新打开插件详情。".into()))?
-                    .artifact
-            }
+                    .artifact,
+            ],
         };
-        let github = official.is_some();
+        let snapshot = official.is_some();
         if self.installed(digest) {
             return Ok(());
         }
@@ -542,16 +578,36 @@ impl Support {
         drop(downloads);
         let service = self.clone();
         std::thread::spawn(move || {
-            let destination = service.tree(&artifact.sha256);
-            let result =
-                service.fetch_archive(&artifact, &destination, &cancel, github, |_| Ok(()));
+            let digest = &artifacts[0].sha256;
+            let destination = service.tree(digest);
+            let mut result = Err(Error::Cancelled);
+            for artifact in &artifacts {
+                if cancel.load(Ordering::Relaxed) {
+                    result = Err(Error::Cancelled);
+                    break;
+                }
+                if let Some(job) = service.downloads.lock().unwrap().get_mut(digest) {
+                    job.state.received = 0;
+                }
+                result =
+                    service.fetch_archive(artifact, &destination, &cancel, snapshot, |_| Ok(()));
+                if !matches!(
+                    result,
+                    Err(Error::Http(_) | Error::Timeout(_) | Error::Tool(_))
+                ) {
+                    break;
+                }
+                if let Ok(host) = https_host(&artifact.url) {
+                    log::warn!("无法从 {host} 获取与插件匹配的源码");
+                }
+            }
             let mut jobs = service.downloads.lock().unwrap();
-            if let Some(job) = jobs.get_mut(&artifact.sha256) {
+            if let Some(job) = jobs.get_mut(digest) {
                 job.state.state = match result {
                     Ok(()) => "completed",
                     Err(Error::Cancelled) => "cancelled",
                     Err(error) => {
-                        log::warn!("源码下载失败：{error}");
+                        log::warn!("源码下载失败，已尝试插件提供的可用地址");
                         job.state.message = Some(match error {
                             Error::Http(_) | Error::Timeout(_) => {
                                 "无法下载源码，请检查网络后重试。"
@@ -578,7 +634,7 @@ impl Support {
         artifact: &Artifact,
         destination: &Path,
         cancel: &AtomicBool,
-        github: bool,
+        snapshot: bool,
         validate: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<()> {
         let parent = destination.parent().expect("source store parent");
@@ -611,7 +667,18 @@ impl Support {
         }
         fs::create_dir(&staging)?;
         let result = (|| {
-            let mut response = client()?.get(&artifact.url).send()?.error_for_status()?;
+            let http = if snapshot {
+                source_client()?
+            } else {
+                client()?
+            };
+            let mut response = http.get(&artifact.url).send()?.error_for_status()?;
+            if response
+                .content_length()
+                .is_some_and(|len| len != artifact.bytes)
+            {
+                return Err(Error::Tool("下载大小与插件声明不符。".into()));
+            }
             let archive = staging.join("download");
             let mut file = File::create(&archive)?;
             let mut hash = Sha256::new();
@@ -619,7 +686,9 @@ impl Support {
             let mut buffer = [0; 64 * 1024];
             loop {
                 check_cancel(cancel)?;
-                let count = response.read(&mut buffer)?;
+                let count = response
+                    .read(&mut buffer)
+                    .map_err(|_| Error::Http("源码下载中断。".into()))?;
                 if count == 0 {
                     break;
                 }
@@ -640,7 +709,7 @@ impl Support {
             drop(file);
             let tree = staging.join("tree");
             fs::create_dir(&tree)?;
-            unpack(File::open(&archive)?, &tree, cancel, github)?;
+            unpack(File::open(&archive)?, &tree, cancel, snapshot)?;
             validate(&tree)?;
             fs::remove_file(&archive)?;
             fs::write(staging.join(".pudding-source"), &artifact.sha256)?;
@@ -824,7 +893,7 @@ fn valid_date(value: &str) -> bool {
         .is_ok()
 }
 
-fn unpack(file: File, root: &Path, cancel: &AtomicBool, github: bool) -> Result<()> {
+fn unpack(file: File, root: &Path, cancel: &AtomicBool, snapshot: bool) -> Result<()> {
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
     let mut bytes = 0;
     let mut files = 0;
@@ -836,8 +905,8 @@ fn unpack(file: File, root: &Path, cancel: &AtomicBool, github: bool) -> Result<
             return Err(Error::Tool("源码压缩包超过解包限制。".into()));
         }
         let path = entry.path()?;
-        if github {
-            // GitHub 归档统一带一层仓库目录。仅落盘普通文本，不恢复权限或链接。
+        if snapshot {
+            // 插件源码归档约定统一带一层根目录。仅落盘普通文本，不恢复权限或链接。
             if !entry.header().entry_type().is_file() || entry.size() > 8 * 1024 * 1024 {
                 continue;
             }

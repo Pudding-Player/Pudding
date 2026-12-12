@@ -8,11 +8,30 @@ BetterGI 随安装包提供。三月七、绝区零一条龙和 MaaEnd 从各自
 
 用户停用插件时仍可下载源码，启用后 AI 才能查阅。独立桥离线时可继续查阅已下载的文件。源码保存在本机，读取的片段会发送给当前模型。软件连接、插件加载、源码下载是不同状态。
 
-## 插件提供官方源码
+## 由插件管理源码版本和线路
 
-在插件清单顶层添加可选的 `officialSource`。由插件作者核对正式发布使用的分支、标签和提交，填写 GitHub 仓库名 `repository`、40 位小写提交号 `revision`、显示版本 `version`、日期 `publishedAt`（YYYY-MM-DD），以及该提交在 `https://codeload.github.com/<owner>/<repo>/tar.gz/<revision>` 上实际返回的 `bytes` 和 `sha256`。源码提交随插件清单维护，客户端不追随可移动的分支头。归档字节变化时需由维护者重新检查并更新摘要。
+插件清单顶层的可选字段 `officialSource` 绑定一个不可变的源码归档。插件作者选择与软件正式包相符的源码提交。需要跟踪开发分支时，发布插件前将分支解析到具体提交。升级、回退插件都会重新按该版本的清单选择源码，已下载的相同摘要可以复用。
 
-客户端仅在用户确认后下载，核对长度和 SHA-256，剥离仓库顶层目录，忽略链接、二进制文件及超过 8 MB 的单文件。UTF-8 文本按摘要存入 `user/data/software-support/sources/`。不运行仓库中的代码，不附带软件本体或开发机检出。Agent 通过 `software_source.list`、`software_source.search` 和 `software_source.read` 获取目录、带行号的匹配及相对路径对应的文本。调用软件要按插件实际契约和当前状态核实。
+| 字段 | 用途 |
+| --- | --- |
+| `repository` | 给用户看的仓库名称，下载器不会拿它拼地址 |
+| `version`、`revision`、`publishedAt` | 源码显示版本、40 位小写提交号、日期 YYYY-MM-DD |
+| `bytes`、`sha256` | 一份 tar.gz 归档的准确字节数和小写摘要 |
+| `urls` | 按优先级排列的 1 至 6 个 HTTPS 地址。可单独使用 CNB 或自有分发站，也可配置多个镜像 |
+
+四个插件把 CNB 版本附件列为首选，固定提交的上游归档作为备用。首选位置采用 `pudding-player/Pudding` 仓的独立标签 `<插件 ID>-v<插件版本>` 和附件 `<插件 ID>-<插件版本>-source.tar.gz`。插件版本来自各自清单，与 Pudding 安装包版本无关。附件发布前首选地址可能返回 404，此时客户端自动尝试下一条线路。不得使用分支最新归档或将不同提交塞到同一版本下。修改上游提交、归档字节或镜像声明后，由插件作者设置并发布新的插件版本。
+
+### 准备分发附件
+
+在 Pudding 根目录运行以下命令可按清单准备一份附件、校验文件和源码元数据，供人工触发的发布任务使用。
+
+```powershell
+pnpm exec node scripts/software-support-release.mjs plugin-source bridges/maaend/plugins/maaend target/.tmp/plugin-source/publish
+```
+
+上传要使用原始归档，重新压缩会改变摘要。发布方在目标渠道匿名回读并核对字节数与 SHA-256 后再宣告上线。准备命令本身不发布。插件包和主安装包都不携带第三方源码。
+
+用户确认后，客户端按顺序尝试清单中的线路，每条线路都重新校验大小和 SHA-256。下载中断或内容不一致会切换下一条线路，取消则停止。归档包含一层根目录，客户端去掉这层目录，忽略链接、二进制文件及超过 8 MB 的单文件。UTF-8 文本按摘要存入 `user/data/software-support/sources/`。仓库文件只作为参考，客户端不执行其中的脚本。Agent 通过 `software_source.list`、`software_source.search` 和 `software_source.read` 获取目录、行号及相对路径对应的文本，实际操作仍按插件公开的契约和软件当前状态核实。
 
 ## 可选的签名目录
 

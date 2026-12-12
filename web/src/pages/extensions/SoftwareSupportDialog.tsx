@@ -469,7 +469,9 @@ export function SoftwareSupportDialog({
                 <span className="tag">{selected.version}</span>
               </div>
               {selected.repository && (
-                <p className="muted">github.com/{selected.repository}</p>
+                <p className="muted" title={selected.hosts?.join(" / ")}>
+                  {selected.repository}
+                </p>
               )}
             </div>
             {selected.revision && (
