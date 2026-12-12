@@ -35,19 +35,60 @@ fn tool_schema(tool: &ToolDefinition) -> Value {
     json!({"type":"function","function":{"name":tool.name,"description":tool.description,"parameters":tool.input_schema}})
 }
 
+struct ReasoningCapabilities {
+    replay_chat: bool,
+    adaptive_messages: bool,
+}
+
+// 厂商默认值只描述协议兼容性。私有接入可明确声明每项能力，运行时、工具
+// 和聊天界面都不依赖模型名称，也不为展示进度主动打开额外推理。
+fn reasoning_capabilities(config: &ModelConfig) -> ReasoningCapabilities {
+    let model = openai_model_stem(&config.model).to_ascii_lowercase();
+    let endpoint = url::Url::parse(&config.base_url).ok();
+    let host = endpoint.as_ref().and_then(url::Url::host_str);
+    let thinking = config
+        .options
+        .thinking
+        .as_ref()
+        .and_then(|v| v["type"].as_str());
+    let (replay, adaptive) = if host == Some("api.deepseek.com") || model.starts_with("deepseek-") {
+        (true, true)
+    } else if model.starts_with("glm-") {
+        (true, false)
+    } else {
+        let adaptive = [
+            "claude-sonnet-4-6",
+            "claude-opus-4-6",
+            "claude-opus-4-7",
+            "claude-opus-4-8",
+        ]
+        .iter()
+        .any(|stem| model == *stem || model.starts_with(&format!("{stem}-")));
+        (false, adaptive)
+    };
+    ReasoningCapabilities {
+        replay_chat: config
+            .options
+            .replay_reasoning_content
+            .unwrap_or(replay || thinking == Some("enabled")),
+        adaptive_messages: config
+            .options
+            .adaptive_thinking
+            .unwrap_or(adaptive || thinking == Some("adaptive")),
+    }
+}
+
 pub(super) fn openai_chat_body(
     config: &ModelConfig,
     messages: &[Message],
     tools: &[ToolDefinition],
 ) -> Value {
+    let replay = reasoning_capabilities(config).replay_chat;
     let converted = messages
         .iter()
         .map(|message| {
             let mut converted = openai_message(message);
-            // GLM 的思考工具轮需要原样回传；普通 OpenAI Chat 不接受此扩展字段。
-            if openai_model_stem(&config.model)
-                .to_ascii_lowercase()
-                .starts_with("glm-")
+            if replay
                 && message.role == Role::Assistant
                 && let Some(reasoning) = message
                     .reasoning
@@ -90,19 +131,21 @@ pub(super) fn openai_chat_body(
     if let Some(value) = &config.options.reasoning_effort {
         body["reasoning_effort"] = json!(value);
     }
-    if let Some(value) = &config.options.thinking {
-        body["thinking"] = value.clone();
-    }
     body
 }
 
 pub(super) fn apply_reasoning_options(config: &ModelConfig, body: &mut Value) -> Result<()> {
-    if let Some(thinking) = &config.options.thinking
-        && (config.protocol != ModelProtocol::OpenaiChat || !thinking.is_object())
-    {
-        return Err(Error::Config(
-            "thinking选项需要OpenAI兼容Chat协议和对象参数".into(),
-        ));
+    if let Some(thinking) = &config.options.thinking {
+        if !matches!(
+            config.protocol,
+            ModelProtocol::OpenaiChat | ModelProtocol::AnthropicMessages
+        ) || !thinking.is_object()
+        {
+            return Err(Error::Config(
+                "thinking 选项需要兼容 Chat 或 Messages 的接口和对象参数".into(),
+            ));
+        }
+        body["thinking"] = thinking.clone();
     }
     let Some(effort) = &config.options.reasoning_effort else {
         return Ok(());
@@ -110,19 +153,14 @@ pub(super) fn apply_reasoning_options(config: &ModelConfig, body: &mut Value) ->
     match config.protocol {
         ModelProtocol::OpenaiChat | ModelProtocol::OpenaiResponses => Ok(()),
         ModelProtocol::AnthropicMessages => {
-            let model = openai_model_stem(&config.model).to_ascii_lowercase();
-            let adaptive = [
-                "claude-sonnet-4-6",
-                "claude-opus-4-6",
-                "claude-opus-4-7",
-                "claude-opus-4-8",
-            ]
-            .iter()
-            .any(|stem| model == *stem || model.starts_with(&format!("{stem}-")));
-            if !adaptive {
+            if !reasoning_capabilities(config).adaptive_messages {
                 return Err(Error::Config("此模型的 Anthropic 接口尚未支持推理强度设置；请清空 reasoningEffort，或使用支持该设置的 OpenAI Chat / Responses 接口".into()));
             }
-            body["thinking"] = json!({"type":"adaptive"});
+            if body["thinking"].is_null() {
+                body["thinking"] = json!({"type":"adaptive"});
+            } else if body["thinking"]["type"] == "disabled" {
+                return Err(Error::Config("思考已关闭，不能同时设置推理强度".into()));
+            }
             body["output_config"] = json!({"effort":effort});
             Ok(())
         }

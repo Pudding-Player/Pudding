@@ -281,6 +281,7 @@
 }
 
 .context-activity,
+.progress-activity,
 .memory-activity {
   display: flex;
   align-items: center;
@@ -288,6 +289,18 @@
   min-height: 27px;
   color: var(--muted);
   font-size: var(--font-meta);
+}
+
+.progress-activity {
+  overflow-wrap: anywhere;
+  animation: chat-progress-in var(--motion-base) var(--ease-enter);
+}
+
+@keyframes chat-progress-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
 }
 
 .activity-disclosure-motion {
@@ -405,7 +418,9 @@
 }
 
 .operation-label {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .operation-subject {

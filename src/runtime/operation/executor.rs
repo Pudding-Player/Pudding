@@ -84,8 +84,9 @@ impl Budget {
         self.expansions += count;
         Ok(())
     }
-    fn check_time(&self) -> Result<()> {
-        if unix_now() > self.deadline {
+    fn check_time(&self, run: &Run) -> Result<()> {
+        // 修订声明的上限独立生效。运行的空闲期限会在每次有效等待后顺延。
+        if unix_now() > self.deadline.min(run.deadline) {
             return Err(Error::Conflict("任务超过时限".into()));
         }
         Ok(())
@@ -114,7 +115,7 @@ impl<'a> TaskExecutor<'a> {
         revision: &'a WorkflowRevision,
         run: &'a mut Run,
     ) -> Self {
-        let deadline = run.deadline.min(unix_now() + revision.limits.max_seconds);
+        let deadline = unix_now().saturating_add(revision.limits.max_seconds);
         let exposed = if matches!(
             run.source,
             crate::runtime::types::RunSource::BoundWorkflow { .. }
@@ -259,7 +260,7 @@ impl<'a> TaskExecutor<'a> {
                 )?;
                 continue;
             }
-            self.budget.check_time()?;
+            self.budget.check_time(self.run)?;
             match self.execute(node).await {
                 Ok(()) => {
                     if self.revision.shortcut.is_some()
@@ -468,7 +469,7 @@ impl<'a> TaskExecutor<'a> {
             if self.cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            self.budget.check_time()?;
+            self.budget.check_time(self.run)?;
             let key = item
                 .get(&node.item_key)
                 .and_then(Value::as_str)
@@ -518,7 +519,7 @@ impl<'a> TaskExecutor<'a> {
             if self.cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            self.budget.check_time()?;
+            self.budget.check_time(self.run)?;
             iteration += 1;
             self.loop_key = format!("{outer}#{iteration}");
             let scoped = self.scope.with_item(Value::Null, iteration);
@@ -804,18 +805,24 @@ impl<'a> TaskExecutor<'a> {
         }
     }
 
-    async fn sleep(&self, seconds: u64) -> Result<()> {
-        tokio::select! {
-            _ = tokio::time::sleep(std::time::Duration::from_secs(seconds.max(1))) => Ok(()),
-            _ = self.cancel.cancelled() => Err(Error::Cancelled),
-        }
+    async fn sleep(&mut self, seconds: u64) -> Result<()> {
+        self.wait_interval(std::time::Duration::from_secs(seconds.max(1)))
+            .await
     }
 
-    async fn backoff(&self, ms: u64) -> Result<()> {
+    async fn backoff(&mut self, ms: u64) -> Result<()> {
+        self.wait_interval(std::time::Duration::from_millis(ms))
+            .await
+    }
+
+    async fn wait_interval(&mut self, duration: std::time::Duration) -> Result<()> {
+        let remaining = self.run.deadline.saturating_sub(unix_now());
         tokio::select! {
-            _ = tokio::time::sleep(std::time::Duration::from_millis(ms)) => Ok(()),
-            _ = self.cancel.cancelled() => Err(Error::Cancelled),
+            _ = tokio::time::sleep(duration) => {}
+            _ = self.cancel.cancelled() => return Err(Error::Cancelled),
         }
+        self.run.deadline = unix_now().saturating_add(remaining);
+        Ok(())
     }
 }
 

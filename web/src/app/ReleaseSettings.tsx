@@ -1,4 +1,5 @@
 import { Button, Select, SettingRow, Switch } from "@pudding/ui";
+import Markdown from "react-markdown";
 import { Dialog } from "@pudding/ui/overlay/Dialog";
 import { useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
 import {
@@ -20,6 +21,11 @@ import "./ReleaseSettings.css";
 const zh = {
   title: "软件更新",
   check: "检查更新",
+  checking: "正在检查更新…",
+  downloading: "正在下载",
+  latest: "已是最新版本",
+  available: "发现新版本",
+  prepared: "更新已就绪",
   current: "当前版本",
   availableVersion: "可用版本",
   progress: "软件更新进度",
@@ -31,8 +37,8 @@ const zh = {
   route: "下载线路",
   autoRoute: "自动选择",
   autoRouteHint: "自动选择会使用 GitHub 和 CNB 中较快的线路。",
-  githubRouteHint: "如果你是一名魔法师，选择此路线",
-  cnbRouteHint: "国内环境的首要选择",
+  githubRouteHint: "从 GitHub 下载更新。",
+  cnbRouteHint: "从 CNB 下载更新，适合国内网络。",
   channel: "更新渠道",
   stable: "正式版",
   test: "测试版",
@@ -52,6 +58,11 @@ const zh = {
 const en: typeof zh = {
   title: "Software updates",
   check: "Check for updates",
+  checking: "Checking for updates…",
+  downloading: "Downloading",
+  latest: "Up to date",
+  available: "Update available",
+  prepared: "Update ready",
   current: "Current version",
   availableVersion: "Available version",
   progress: "Software update progress",
@@ -64,8 +75,8 @@ const en: typeof zh = {
   route: "Download source",
   autoRoute: "Automatic",
   autoRouteHint: "Automatic uses the faster source between GitHub and CNB.",
-  githubRouteHint: "If you’re a wizard, choose this route.",
-  cnbRouteHint: "First choice for networks in mainland China.",
+  githubRouteHint: "Download updates from GitHub.",
+  cnbRouteHint: "Download from CNB, recommended for mainland China.",
   channel: "Update channel",
   stable: "Stable",
   test: "Test",
@@ -189,6 +200,12 @@ export function ReleaseSettings() {
   const text = locale === "en" ? en : zh;
   const [state, setState, loadError] = useReleaseState();
   const [action, setAction] = useState<ReleaseAction | null>(null);
+  // 手动下载的请求会一直等到校验完成；不要沿用空闲时的 30 秒轮询间隔。
+  useEffect(() => {
+    if (action !== "downloading" && action !== "checking") return;
+    const timer = window.setTimeout(() => void readReleaseState(), 250);
+    return () => window.clearTimeout(timer);
+  }, [action]);
   const [reviewedRelease, setReviewedRelease] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -234,6 +251,22 @@ export function ReleaseSettings() {
   const currentVersion = state?.currentVersion ?? __APP_VERSION__;
   const availableVersion = release?.version ?? "—";
   const checkedTime = formatTime(state?.lastChecked) || "—";
+  const size = (bytes: number) => (bytes / 1048576).toFixed(1) + " MB";
+  const currentProgress = progress.current;
+  const phaseText =
+    phase === "installing"
+      ? text.restartBusy
+      : phase === "checking"
+        ? text.checking
+        : phase === "downloading"
+          ? text.downloading +
+            (currentProgress === undefined ? "…" : " " + currentProgress + "%")
+          : "";
+  const versionInfo = [
+    text.current + " " + currentVersion,
+    release?.channel === "test" ? text.test : text.stable,
+    release?.size ? size(release.size) : "",
+  ].filter(Boolean);
   const downloadHint = automatic ? text.downloadedLater : text.manualDownload;
   const readyHint = release
     ? automatic
@@ -265,12 +298,14 @@ export function ReleaseSettings() {
       if (operation === "installing") {
         await api.releaseInstall();
       } else {
-        if (operation === "downloading") setReviewedRelease(null);
-        setState(
-          await (operation === "downloading"
-            ? api.releaseDownload()
-            : api.releaseCheck()),
-        );
+        const next = await (operation === "downloading"
+          ? api.releaseDownload()
+          : api.releaseCheck());
+        setState(next);
+        if (operation === "checking") {
+          if (next.release) setReviewedRelease(releaseKey(next.release));
+          else message.success(text.latest);
+        }
         setAction(null);
       }
     } catch (reason) {
@@ -294,29 +329,42 @@ export function ReleaseSettings() {
               </strong>
               <p className="release-status-field" aria-live="polite">
                 <span>{text.availableVersion}</span>
-                <button
-                  type="button"
-                  className="release-status-value release-version-action"
-                  aria-label={`${text.availableVersion} ${availableVersion}`}
-                  aria-haspopup="dialog"
-                  data-available={Boolean(release)}
-                  title={availableVersion}
-                  disabled={!release || checkDisabled}
-                  onClick={() =>
-                    release && setReviewedRelease(releaseKey(release))
-                  }
-                >
-                  {availableVersion}
-                </button>
+                {release ? (
+                  <button
+                    type="button"
+                    className="release-status-value release-version-action"
+                    aria-label={`${text.availableVersion} ${availableVersion}`}
+                    aria-haspopup="dialog"
+                    data-available={Boolean(release)}
+                    title={availableVersion}
+                    disabled={!release || checkDisabled}
+                    onClick={() =>
+                      release && setReviewedRelease(releaseKey(release))
+                    }
+                  >
+                    {availableVersion}
+                  </button>
+                ) : (
+                  <span className="release-status-value">
+                    {state?.lastChecked && !state.update?.error
+                      ? text.latest
+                      : "—"}
+                  </span>
+                )}
               </p>
             </div>
             <Button
               type="button"
+              variant={ready ? "primary" : "secondary"}
               aria-disabled={checkDisabled}
               aria-busy={phase === "checking"}
-              onClick={() => void perform("checking")}
+              onClick={() => {
+                if (checkDisabled) return;
+                if (release && ready) setReviewedRelease(releaseKey(release));
+                else void perform("checking");
+              }}
             >
-              {text.check}
+              {phaseText || (ready ? text.prepared : text.check)}
             </Button>
           </div>
           <p
@@ -406,7 +454,7 @@ export function ReleaseSettings() {
       </section>
       <Dialog
         title={text.title}
-        description={`${text.availableVersion} ${availableVersion}`}
+        className="release-review-dialog"
         open={reviewOpen}
         onClose={() => setReviewedRelease(null)}
         dismissible={phase !== "installing"}
@@ -430,12 +478,60 @@ export function ReleaseSettings() {
                   void perform(ready ? "installing" : "downloading")
                 }
               >
-                {ready ? text.restart : text.download}
+                {phaseText || (ready ? text.restart : text.download)}
               </Button>
             )}
           </>
         }
       >
+        <div className="release-review-copy">
+          <strong>
+            {ready ? text.prepared : text.available}{" "}
+            <bdi className="tag">{availableVersion}</bdi>
+          </strong>
+          <p>
+            {versionInfo.map((label) => (
+              <span key={label}>{label}</span>
+            ))}
+          </p>
+        </div>
+        {release?.notes?.trim() && (
+          <div className="release-review-notes">
+            <Markdown
+              allowedElements={[
+                "p",
+                "strong",
+                "em",
+                "ul",
+                "ol",
+                "li",
+                "code",
+                "h1",
+                "h2",
+                "h3",
+                "br",
+              ]}
+              unwrapDisallowed
+              skipHtml
+            >
+              {release.notes}
+            </Markdown>
+          </div>
+        )}
+        {phase === "downloading" && (
+          <div
+            className="release-status-progress"
+            role="progressbar"
+            aria-label={text.progress}
+            aria-valuenow={currentProgress}
+            data-active="true"
+            data-determinate={currentProgress !== undefined}
+          >
+            <span
+              style={{ transform: `scaleX(${(currentProgress ?? 0) / 100})` }}
+            />
+          </div>
+        )}
         <p className="release-dialog-hint">
           {ready ? (lan ? t.lan.updateOnDesktop : readyHint) : downloadHint}
         </p>

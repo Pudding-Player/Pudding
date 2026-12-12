@@ -11,6 +11,7 @@ const allowedRoot = new Set([
   ".vscode",
   ".cursor",
   ".zcode",
+  ".code",
   ".gitignore",
   ".gitmodules",
   "pnpm-workspace.yaml",

@@ -1,0 +1,272 @@
+//! 自动学习只持久化可迁移的判断及其证据来源。人工编辑与原始审计数据不做改写。
+use super::*;
+
+/// 本次工具参数中真实出现的名称、值和标识，不使用应用词典判断归属。
+pub(super) fn collect_bindings(value: &Value, literals: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                if !matches!(name.as_str(), "methodId" | "tool" | "query" | "mode") {
+                    collect_bindings(value, literals);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_bindings(item, literals);
+            }
+        }
+        Value::String(value) => {
+            let literal = value.trim();
+            if (2..=160).contains(&literal.chars().count()) {
+                literals.insert(literal.to_owned());
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 对象身份和实际设置值只用来识别实例泄漏，不作为可迁移的事实。
+pub(super) fn collect_result_bindings(value: &Value, literals: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                if matches!(
+                    key.as_str(),
+                    "methodId" | "inputSchema" | "outputSchema" | "guide"
+                ) {
+                    continue;
+                }
+                if matches!(
+                    key.as_str(),
+                    "name" | "id" | "path" | "currentValue" | "newValue" | "oldValue"
+                ) || key.ends_with("Id")
+                    || key.ends_with("Path")
+                    || key.ends_with("Name")
+                {
+                    collect_bindings(value, literals);
+                } else {
+                    collect_result_bindings(value, literals);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_result_bindings(item, literals);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 将实际参数替换为类型和字段关系。通用的工具标识和方法标识仍用于校验来源。
+pub(super) fn abstract_arguments(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                if key != "methodId" && key != "tool" {
+                    abstract_arguments(value);
+                }
+            }
+        }
+        Value::Array(items) => {
+            items.truncate(1);
+            for item in items {
+                abstract_arguments(item);
+            }
+        }
+        Value::String(_) => *value = json!("[本轮文本参数]"),
+        Value::Number(_) => *value = json!("[本轮数字参数]"),
+        Value::Bool(_) => *value = json!("[本轮布尔参数]"),
+        Value::Null => {}
+    }
+}
+
+pub(super) fn mask_literals(value: &mut Value, bindings: &BTreeSet<String>) {
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                if !matches!(
+                    key.as_str(),
+                    "methodId" | "tool" | "callId" | "mergeInto" | "kind"
+                ) {
+                    mask_literals(value, bindings);
+                }
+            }
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| mask_literals(item, bindings)),
+        Value::String(text) => {
+            for binding in bindings {
+                if text.contains(binding) {
+                    *text = text.replace(binding, "[本轮取值]");
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn instance_text(text: &str) -> bool {
+    static INSTANCE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    INSTANCE.get_or_init(|| regex::Regex::new(
+        r#"(?ix)(?:[a-z]:[/\\]|\\\\|(?:^|[\s"'])/(?:[^/\s]+/)+|https?://|[0-9a-f]{24,}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|[\r\n]|(?:^|\s)\d+[.)、]\s*.+\d+[.)、]|(?:\S+\s*(?:→|->)\s*){2}|\{[^{}]*[:=][^{}]*\}|\[本轮(?:取值|.{2}参数)\]|[\w.]+\s*[:=：]\s*(?:["']|\d+|true\b|false\b))"#
+    ).unwrap()).is_match(text)
+}
+
+impl Experience {
+    pub(super) fn portable(&self, bindings: &BTreeSet<String>) -> bool {
+        let bindings = bindings
+            .iter()
+            .map(|s| s.to_lowercase())
+            .collect::<Vec<_>>();
+        let prose = [&self.title, &self.intent, &self.summary]
+            .into_iter()
+            .chain(&self.keywords)
+            .chain(&self.conditions)
+            .chain(&self.verification)
+            .chain(&self.pitfalls)
+            .chain(&self.anchors)
+            .chain(self.steps.iter().flat_map(|step| {
+                std::iter::once(&step.action)
+                    .chain(step.input_roles.keys())
+                    .chain(step.input_roles.values())
+            }));
+        for text in prose {
+            if instance_text(text) || scrub_text(text) != *text {
+                return false;
+            }
+            let normalized = text.to_lowercase();
+            if bindings.iter().any(|v| normalized.contains(v)) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl MemoryStore {
+    pub(crate) fn available_to_agent(&self, entry: &MemoryEntry) -> Result<bool> {
+        if entry.user_edited {
+            return Ok(true);
+        }
+        let key = crate::runtime::types::hash(&json!([
+            entry.source_run_id,
+            entry.source_conversation_id,
+            entry.revision,
+            entry.experience
+        ]));
+        let cached = self.portability_cache.lock().unwrap().get(&key).copied();
+        if cached == Some(false) {
+            return Ok(false);
+        }
+        let mut bindings = BTreeSet::new();
+        let db = self.connection.lock().unwrap();
+        // 独立记忆库不带对话表。正式运行库必须仍有对应的来源运行：
+        // 对话删除会级联清除证据，但不会修改条目版本，即使命中缓存也要复核。
+        let linked = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='runtime_message_owners')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if linked
+            && !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM runtime_runs WHERE id=?1 AND conversation_id=?2)",
+                params![entry.source_run_id, entry.source_conversation_id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Ok(false);
+        }
+        if cached == Some(true) {
+            return Ok(true);
+        }
+        if linked {
+            let mut statement = db.prepare("SELECT m.tool_calls_json FROM messages m JOIN runtime_message_owners o ON m.id=o.message_id WHERE o.run_id=?1 AND m.conversation_id=?2 AND m.role='assistant' AND m.tool_calls_json IS NOT NULL AND m.tool_calls_json<>'[]'")?;
+            let rows = statement.query_map(
+                params![entry.source_run_id, entry.source_conversation_id],
+                |row| row.get::<_, String>(0),
+            )?;
+            for row in rows {
+                let Ok(calls) = serde_json::from_str::<Vec<crate::model::ToolCall>>(&row?) else {
+                    return Ok(false);
+                };
+                for call in calls {
+                    if !call.name.starts_with("memory.") {
+                        collect_bindings(&call.arguments, &mut bindings);
+                    }
+                }
+            }
+        }
+        let mut observations =
+            db.prepare("SELECT payload FROM runtime_goal_evidence WHERE run_id=?1")?;
+        let rows = observations.query_map([&entry.source_run_id], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            if let Ok(receipt) = serde_json::from_str::<Value>(&row?) {
+                collect_result_bindings(&receipt["evidence"]["value"], &mut bindings);
+            }
+        }
+        drop(observations);
+        drop(db);
+        let allowed = entry.experience.portable(&bindings);
+        let mut cache = self.portability_cache.lock().unwrap();
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(key, allowed);
+        Ok(allowed)
+    }
+}
+
+/// 在历史投影时重新检查旧的搜索结果和详情。保留工具调用配对与原始库记录。
+pub(super) fn project_reads(
+    store: &MemoryStore,
+    history: &mut [crate::model::Message],
+    enabled: bool,
+) {
+    let ids = history
+        .iter()
+        .flat_map(|m| &m.tool_calls)
+        .filter(|call| matches!(call.name.as_str(), "memory.read" | "memory.search"))
+        .map(|call| call.id.clone())
+        .collect::<BTreeSet<_>>();
+    if ids.is_empty() {
+        return;
+    }
+    let available = |value: &Value| {
+        enabled
+            && value["id"]
+                .as_str()
+                .and_then(|id| store.get(id).ok())
+                .is_some_and(|entry| {
+                    store.available_to_agent(&entry).unwrap_or(false)
+                        && value["revision"] == entry.revision
+                })
+    };
+    for message in history {
+        if message.role != crate::model::Role::Tool
+            || !message
+                .tool_call_id
+                .as_ref()
+                .is_some_and(|id| ids.contains(id))
+        {
+            continue;
+        }
+        let mut payload = serde_json::from_str::<Value>(&message.content).unwrap_or_default();
+        if payload["ok"] == false {
+            continue;
+        }
+        if let Some(entries) = payload
+            .get_mut("value")
+            .and_then(|v| v.get_mut("entries"))
+            .and_then(Value::as_array_mut)
+        {
+            entries.retain(|item| available(&item["entry"]));
+            message.content = payload.to_string();
+        } else if !available(&payload["value"]["entry"]) {
+            message.content =
+                json!({"ok":false,"error":"该历史记忆已更新或不再用于当前任务。"}).to_string();
+        }
+    }
+}

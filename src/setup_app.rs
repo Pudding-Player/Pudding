@@ -12,13 +12,13 @@ use std::{
 };
 slint::include_modules!();
 
-const MANIFEST: &[u8] = include_bytes!("../target/setup/payload.json");
-const PAYLOAD: &[u8] = include_bytes!("../target/setup/payload.bin");
+use crate::{MANIFEST, PAYLOAD};
 #[derive(Clone)]
 struct Context {
     directory: PathBuf,
     version: String,
     update: bool,
+    restart_after_update: bool,
     uninstall: bool,
     repair_runtime: bool,
     options: setup::InstallOptions,
@@ -40,6 +40,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         return apply_update(
             args.get(2).ok_or("缺少待退出进程号")?.parse()?,
             !args.iter().any(|argument| argument == "--no-relaunch"),
+            args.iter().any(|argument| argument == "--show-progress"),
         );
     }
     let repair_runtime = args.iter().any(|s| s == "--repair-runtime");
@@ -64,6 +65,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             .and_then(|i| i.version.clone())
             .unwrap_or_default(),
         update: installed.is_some(),
+        restart_after_update: false,
         uninstall,
         repair_runtime,
         options: setup::InstallOptions {
@@ -72,7 +74,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         },
         close_blockers: false,
     }));
-    let ui = create_window()?;
+    let ui = create_window(installed_theme(&ctx.lock().unwrap().directory))?;
     show_form(&ui, &ctx.lock().unwrap());
     if repair_runtime {
         show_runtime(&ui);
@@ -84,17 +86,26 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn create_window() -> Result<SetupWindow, Box<dyn std::error::Error>> {
+fn installed_theme(directory: &std::path::Path) -> bool {
+    std::fs::read_to_string(directory.join("user/tray-theme.txt"))
+        .is_ok_and(|theme| theme.trim() == "dark")
+}
+
+fn create_window(dark: bool) -> Result<SetupWindow, Box<dyn std::error::Error>> {
+    use slint::winit_030::winit::window::Theme;
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
-        .with_winit_window_attributes_hook(|attributes| {
-            attributes
-                .with_transparent(false)
-                .with_theme(Some(slint::winit_030::winit::window::Theme::Dark))
+        .with_winit_window_attributes_hook(move |attributes| {
+            attributes.with_transparent(false).with_theme(Some(if dark {
+                Theme::Dark
+            } else {
+                Theme::Light
+            }))
         })
         .select()?;
     let ui = SetupWindow::new()?;
+    ui.set_dark_theme(dark);
     ui.set_target_version(setup::version().into());
     install_window_chrome(ui.as_weak(), 10);
     Ok(ui)
@@ -177,6 +188,7 @@ fn show_form(ui: &SetupWindow, c: &Context) {
         );
         ui.set_primary_label("卸载".into());
     } else if c.update {
+        ui.set_dark_theme(installed_theme(&c.directory));
         rows(
             ui,
             &[
@@ -544,7 +556,12 @@ fn start(ui: &SetupWindow, ctx: Arc<Mutex<Context>>, runtime_first: bool) {
                 let w = weak.clone();
                 let uninstall = c.uninstall;
                 let update = c.update;
-                let mut report = move |p: f64, _message: &str| {
+                let mut report = move |p: f64, message: &str| {
+                    let label = if message.starts_with("正在写入 ") {
+                        "正在写入文件".to_string()
+                    } else {
+                        message.trim_end_matches('…').to_string()
+                    };
                     let _ = w.upgrade_in_event_loop(move |ui| {
                         ui.set_status_title(
                             if uninstall {
@@ -557,6 +574,7 @@ fn start(ui: &SetupWindow, ctx: Arc<Mutex<Context>>, runtime_first: bool) {
                             .into(),
                         );
                         ui.set_progress((p.clamp(0.0, 1.0) * 100.0) as f32);
+                        ui.set_progress_label(label.into());
                         ui.set_progress_caption(true);
                     });
                 };
@@ -576,7 +594,12 @@ fn start(ui: &SetupWindow, ctx: Arc<Mutex<Context>>, runtime_first: bool) {
             })
         };
         let _ = weak.upgrade_in_event_loop(move |ui| match outcome {
-            Ok(()) => show_done(&ui, &c),
+            Ok(()) => {
+                show_done(&ui, &c);
+                if c.restart_after_update {
+                    launch(&ui, &c);
+                }
+            }
             Err(e) => {
                 reset(&ui, "failed");
                 ui.set_bad(true);
@@ -634,7 +657,11 @@ fn cleanup() {
     }
 }
 
-fn apply_update(pid: u32, relaunch: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn apply_update(
+    pid: u32,
+    relaunch: bool,
+    interactive: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::{
@@ -651,6 +678,31 @@ fn apply_update(pid: u32, relaunch: bool) -> Result<(), Box<dyn std::error::Erro
         }
     }
     let installed = setup::installed().ok_or("未找到原安装目录")?;
+    if interactive && relaunch {
+        let ui = create_window(installed_theme(&installed.directory))?;
+        let ctx = Arc::new(Mutex::new(Context {
+            directory: installed.directory,
+            version: installed.version.unwrap_or_default(),
+            update: true,
+            restart_after_update: true,
+            uninstall: false,
+            repair_runtime: false,
+            options: setup::InstallOptions {
+                desktop_shortcut: false,
+                analytics_enabled: false,
+            },
+            close_blockers: false,
+        }));
+        show_form(&ui, &ctx.lock().unwrap());
+        bind(&ui, ctx.clone());
+        center(&ui);
+        ui.show()?;
+        if !newer(&ctx.lock().unwrap().version) {
+            start(&ui, ctx, runtime::requirement_message().is_some());
+        }
+        ui.run()?;
+        return Ok(());
+    }
     if runtime::requirement_message().is_some() {
         runtime::ensure(&setup::scratch_root(), &mut |_| {}).map_err(setup::Error::message)?;
     }
@@ -747,11 +799,13 @@ pub fn native_message(message: &str) {
 #[cfg(debug_assertions)]
 #[allow(dead_code)]
 pub fn preview() -> Result<(), Box<dyn std::error::Error>> {
-    let ui = create_window()?;
+    let dark = !std::env::args().any(|arg| arg == "--light");
+    let ui = create_window(dark)?;
     let c = Context {
         directory: PathBuf::from("D:\\Pudding"),
         version: "0.1.2".into(),
         update: false,
+        restart_after_update: false,
         uninstall: false,
         repair_runtime: false,
         options: setup::InstallOptions {
@@ -929,6 +983,8 @@ pub fn preview() -> Result<(), Box<dyn std::error::Error>> {
                             ui.set_status_title("正在更新 Pudding".into());
                             ui.set_show_progress(true);
                             ui.set_progress(68.0);
+                            ui.set_progress_label("正在写入文件".into());
+                            ui.set_progress_caption(true);
                             ui.set_primary_label("处理中…".into());
                             ui.set_primary_enabled(false);
                             ui.set_cancel_visible(false);
@@ -980,6 +1036,7 @@ pub fn preview() -> Result<(), Box<dyn std::error::Error>> {
                             return;
                         }
                     }
+                    ui.set_dark_theme(dark);
                     let shot = ui.as_weak();
                     let file = path.join(format!("state-{frame}.png"));
                     let delay = if frame == 7 { 55 } else { 240 };

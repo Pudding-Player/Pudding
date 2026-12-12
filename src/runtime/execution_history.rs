@@ -40,7 +40,9 @@ mod tests {
             outcome: "verifiedSucceeded".into(),
             evidence: json!({"executionGuard":{"marker":27},"private":"payload"}),
         };
-        let select = |source, r, a: &Attempt| for_request(source, r, std::slice::from_ref(a));
+        let select = |source: &RunSource, r: &Value, a: &Attempt| {
+            for_request(source, r, std::slice::from_ref(a))
+        };
         assert_eq!(
             select(&RunSource::Agent, &request, &attempt),
             vec![json!({"jobId":"j","outcome":"verifiedSucceeded","guard":{"marker":27}})]

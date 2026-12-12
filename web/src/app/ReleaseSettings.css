@@ -127,6 +127,76 @@
   font-size: 15px;
   line-height: 1.6;
 }
+.sd-dialog.release-review-dialog {
+  width: min(560px, 100%);
+}
+.release-review-dialog .sd-dialog-body {
+  overflow-wrap: anywhere;
+  gap: 16px;
+}
+.release-review-copy strong,
+.release-review-copy p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.release-review-copy strong {
+  font-size: var(--font-section);
+  font-weight: 600;
+}
+.release-review-copy p {
+  margin: 8px 0 0;
+  gap: 14px;
+  font-size: var(--font-meta);
+  color: var(--secondary);
+}
+.release-review-copy .tag {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
+}
+.release-review-notes {
+  color: var(--secondary);
+  font-size: var(--font-body);
+  line-height: 1.7;
+  margin: 0;
+}
+.release-review-notes > :first-child {
+  margin-top: 0;
+}
+.release-review-notes > :last-child {
+  margin-bottom: 0;
+}
+.release-review-notes :is(h1, h2, h3) {
+  margin: 16px 0 6px;
+  color: var(--text);
+  font-size: var(--font-item);
+  font-weight: 600;
+}
+.release-review-notes :is(ul, ol) {
+  margin-block: 0;
+  padding-inline-start: 22px;
+}
+.release-review-notes :is(p, li) {
+  margin-block: 6px;
+}
+.release-review-dialog .release-status-progress {
+  position: relative;
+  inset: auto;
+  margin-block: 0;
+  flex-shrink: 0;
+  animation: release-progress-in var(--motion-base) var(--ease-standard);
+}
+@keyframes release-progress-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
 .release-preferences {
   margin-top: 18px;
 }

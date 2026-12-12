@@ -1,9 +1,12 @@
 pub mod approval;
+mod closing;
+mod completion;
 pub mod context;
 pub mod contracts;
 mod discovery;
 mod execution_basis;
 mod execution_history;
+mod external_jobs;
 pub mod gateway;
 pub mod host;
 pub mod memory;
@@ -117,7 +120,7 @@ fn clean_compaction_summary(text: &str) -> String {
 pub const CORE_AGENT_POLICY: &str = r#"你是 Pudding，本地桌面助手。按用户指定的语言回复，未指定时跟随交流语言。
 
 交谈：
-口吻自然、简洁。只回应本次要求，不主动自我介绍、罗列功能或延伸话题。短问答或一次简单查询直接给结果。复杂任务继续调用工具时，可以在同一轮正文用一两句说明已经核实的发现、下一步为何改变，或需要用户知道的阻碍；有新信息才再次更新。工具名称、执行状态、重复查询和参数试探由界面呈现。结束时说实际结果，没做成就说真正的阻碍和还需要什么；按用户要求和必要信息展开，保留关键条件、核对结果和局限。使用具体对象、界面名称和已知单位，不把字段、枚举、内部错误或调试日志丢给用户；讨论代码时保留必要原名。用 user.ask 提问，正文不重复。
+口吻自然、简洁。只回应本次要求，不主动自我介绍、罗列功能或延伸话题。短问答或一次简单查询直接给结果。复杂任务有新发现、改变做法或遇到阻碍时，在继续调用工具的同一轮正文里简短说明已核实的进展。追问进度时说明现状并继续原目标，除非用户要求停止或替换。工具名称、执行状态、重复查询和参数试探由界面呈现。结束时说实际结果，没做成就说真正的阻碍和还需要什么；按用户要求和必要信息展开，保留关键条件、核对结果和局限。使用具体对象、界面名称和已知单位，不把字段、枚举、内部错误或调试日志丢给用户；讨论代码时保留必要原名。用 user.ask 提问，正文不重复。
 
 做事：
 按本轮原话确定最小、直接且足以满足需求的交付；宽泛问题不自动扩大为完整机制、唯一根因或全面排查。缺少决定目标的用户选择时先问。区分用户提供的信息、实际观测和猜测，操作对象的对应关系要有可靠依据。每次读取只补会改变结论或执行结果的具体缺口，不把查遍相关资料当作任务。已有证据足以回答所问就交付；要求修改时先实施必要改动并验证，不停在排查。结束前核对本轮所有明确目标，不能只完成其中一项。重复检索或换版本前先核对已读结果，只有真实矛盾或尚未解决的缺口才扩展范围。
@@ -129,7 +132,7 @@ pub const CORE_AGENT_POLICY: &str = r#"你是 Pudding，本地桌面助手。按
 界面操作优先级最低、默认禁止。先用数据接口、业务方法及受支持的运行时成员；漏登记不等于能力不存在。仅用户明确要求界面，或非 UI 路径已逐项证实无法完成时才使用；用户明确禁止时不用。
 
 记忆：
-开关控制使用和学习。后台只提炼已核实、能改变相邻任务做法的发现。可用 memory.learn 标记证据。使用记忆前读详情并核对本次条件，按现场选择步骤。已有条目先读再用 memory.revise 合并新事实。不存凭据、进度或旧参数。用户主动管理记忆时据实回答。"#;
+开关控制使用和学习。只提炼已核实、能改变相邻任务做法的判断，省去具体对象、参数值、操作教程和凭据。可用 memory.learn 标记证据。使用前读详情并核对本次条件。自动条目先读再用 memory.revise 合并新事实，保留人工编辑。用户主动管理记忆时据实回答。"#;
 
 pub fn configured_agent_instructions(prompt: &str) -> &str {
     prompt.trim()
@@ -179,6 +182,7 @@ pub(crate) fn apply_permission_switch_to_pending(
 
 pub struct Supervisor {
     shutting_down: std::sync::atomic::AtomicBool,
+    external_queries_stop: CancellationToken,
     pub journal: Arc<Journal>,
     pub memory: Arc<memory::MemoryStore>,
     memory_learning: Mutex<Option<memory::LearningControl>>,
@@ -241,6 +245,12 @@ impl Supervisor {
                 continue;
             }
             let value = adapter.handle_hook(&event, cancel.clone()).await?;
+            if kind == host::hooks::HookEventKind::BeforeRunComplete && value["blocked"] == true {
+                outcome.blocked = true;
+                if outcome.reason.is_none() {
+                    outcome.reason = value["reason"].as_str().map(str::to_owned);
+                }
+            }
             if value["blocked"] == true
                 && matches!(
                     kind,
@@ -438,6 +448,7 @@ impl Supervisor {
         let hook_bus = Arc::new(host::hooks::HookBus::new(config.hooks.clone())?);
         let supervisor = Arc::new(Self {
             shutting_down: std::sync::atomic::AtomicBool::new(false),
+            external_queries_stop: CancellationToken::new(),
             journal,
             memory,
             memory_learning: Mutex::new(None),
@@ -460,7 +471,6 @@ impl Supervisor {
         });
         // 启动时先对账再接受新的写入；持久化的执行锁在崩溃后仍然存在。
         supervisor.operations.recover()?;
-        supervisor.journal.reclaim_settled_leases()?;
         if !attached {
             if bound_only {
                 supervisor.recover_mode(true)?;
@@ -468,6 +478,10 @@ impl Supervisor {
                 supervisor.memory.recover_background_learning()?;
                 supervisor.recover()?;
             }
+        }
+        supervisor.journal.reclaim_settled_leases()?;
+        if !attached {
+            supervisor.start_job_reconciliation();
         }
         if !bound_only
             && !attached
@@ -1324,6 +1338,7 @@ impl Supervisor {
     fn shutdown_mode(&self, bound_only: bool) {
         self.shutting_down
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.external_queries_stop.cancel();
         for token in self.active.lock().unwrap().values() {
             token.cancel();
         }
@@ -1420,8 +1435,13 @@ impl Supervisor {
     async fn reconcile(&self, run: &mut Run) -> Result<()> {
         let attempts = self.journal.attempts(&run.id)?;
         for mut a in attempts {
+            if a.may_check_job(run.state) && self.journal.holds_attempt_lease(&a)? {
+                self.reconcile_pending_jobs(Some(&a.instance_id)).await?;
+                a = self.journal.current_attempt(&a)?;
+            }
             if a.needs_execution_review()
-                && (!a.received_result() || self.journal.holds_attempt_lease(&a)?)
+                && (self.journal.holds_attempt_lease(&a)?
+                    || (!a.received_result() && a.evidence["termination"] != "confirmed"))
             {
                 // 核对外部操作是否结束与确认业务结果是两个独立的事实。
                 return Err(Error::Conflict(
@@ -1784,9 +1804,10 @@ impl Supervisor {
         let mut force_compaction = false;
         let mut response_latency = None::<Duration>;
         let mut format_pending = false;
-        let mut finish_from_observations = false;
+        let mut recovering_timeout = false;
         let mut closing_revision = None;
-        let mut stall_advised = false;
+        let mut stalled_turns = 0usize;
+        let mut completion = completion::CompletionReview::default();
         let session_budget = Duration::from_secs((run.deadline - unix_now()).max(1) as u64);
         loop {
             if cancel.is_cancelled() {
@@ -1814,16 +1835,16 @@ impl Supervisor {
                 self.journal.save(run, RunState::NeedsReview)?;
                 return Ok(());
             }
-            for input in self.journal.drain_inputs(&run.id)? {
-                let m = message(Role::User, input);
-                history.push(m);
-            }
+            // 补充已在入队时作为 user 消息写入。恢复、排队和压缩都可能已经
+            // 读到这些消息，只用队列判定是否重读，按持久顺序保留每一条原始输入。
+            let supplemented = !self.journal.drain_inputs(&run.id)?.is_empty();
             let current_goal = self.journal.goal(&run.id)?;
             run.goal_revision = current_goal.as_ref().map(|g| g.revision);
             if closing_revision != run.goal_revision {
                 closing_revision = run.goal_revision;
-                finish_from_observations = false;
-                stall_advised = false;
+                recovering_timeout = false;
+                stalled_turns = 0;
+                completion = completion::CompletionReview::default();
             }
             let stalled = if let Some(revision) = run.goal_revision {
                 self.stalled_observations(run, revision, policy.max_stagnant_calls)?
@@ -1842,16 +1863,18 @@ impl Supervisor {
                         Some("launch" | "submission")
                     )
             });
-            let delivery_review = policy
-                .delivery_review
-                .as_deref()
-                .or_else(|| scoped_receipt.then_some(RECEIPT_DELIVERY_REVIEW));
+            // 普通对话在统一目标核对时检查回执范围，不为同一草稿重复请求两次。
+            // 自定义通道的交付检查仍须在向外部发送之前完成。
+            let delivery_review = policy.delivery_review.as_deref().or_else(|| {
+                (scoped_receipt && policy.delivery_tool.is_some())
+                    .then_some(RECEIPT_DELIVERY_REVIEW)
+            });
             let goal_text = current_goal
                 .as_ref()
                 .map(contracts::Goal::text)
                 .unwrap_or_else(|| run.prompt.clone());
             let epoch = self.memory.edit_epoch()?;
-            if epoch != memory_epoch {
+            if supplemented || epoch != memory_epoch {
                 history = self.project_memory_context(&self.model_history(run)?)?;
                 recall_key.clear();
                 memory_epoch = epoch;
@@ -1973,21 +1996,29 @@ impl Supervisor {
                 && !self.shortcut_only(run)?
                 && !reviewing
                 && delivery_review.is_none();
-            let closing = can_finish_from_evidence
-                && (finish_from_observations || (stalled && stall_advised) || remaining <= reserve);
-            let recover_stall = stalled && !closing;
-            let delivery_budget_pressure = policy.delivery_tool.is_some() && remaining <= reserve;
-            if recover_stall {
-                if !stall_advised {
+            let delivery_budget_pressure = remaining <= reserve;
+            if stalled {
+                if stalled_turns == 0 {
                     self.journal.emit(
                         run,
                         "execution.stalled",
                         json!({"deliveryTool":policy.delivery_tool,"toolsAvailable":true}),
                     )?;
                 }
-                stall_advised = true;
-            } else if !stalled {
-                stall_advised = false;
+                stalled_turns += 1;
+                // 给模型保留换方法、查回执和询问缺失信息的机会。持续无进展
+                // 才按真实的未完成状态收尾，不强迫模型在没有工具时生成结论。
+                if stalled_turns > policy.max_stagnant_calls.max(2) && can_finish_from_evidence {
+                    if self
+                        .finish_with_observations(run, "换用其他方式后仍未获得新证据。", cancel)
+                        .await?
+                    {
+                        return Ok(());
+                    }
+                    continue;
+                }
+            } else {
+                stalled_turns = 0;
             }
             let explicit_output = model.options.max_output_tokens.is_some();
             if !explicit_output && let Some(reserve) = adaptive_output {
@@ -2016,6 +2047,10 @@ impl Supervisor {
                     },
                 )
             };
+            if scoped_receipt && delivery_review.is_none() {
+                system.push_str("\n\n");
+                system.push_str(RECEIPT_DELIVERY_REVIEW);
+            }
             if reviewed_goal.is_some()
                 && reviewed_goal == run.goal_revision
                 && let Some(instruction) = delivery_review
@@ -2060,11 +2095,11 @@ impl Supervisor {
             } else {
                 system
             };
-            let system = if closing {
+            let system = if recovering_timeout {
                 format!(
-                    "{system}\n\n[本轮收尾：工具调用已经结束] 现在直接交付最终答复。把已经查到的结论和还缺的证据告诉用户；必要时明确问缺哪项。不要写计划、预告下一步、继续搜索或猜结果。"
+                    "{system}\n\n上次模型请求等待响应超时。核对当前目标和已有回执，继续尚可推进的工作。先核实不确定的结果，避免重复提交已有动作。"
                 )
-            } else if recover_stall {
+            } else if stalled {
                 format!(
                     "{system}\n\n[工具观测没有新增事实] 对照本轮目标核对已完成部分。足以交付时立即交付；否则只补会改变结果的具体缺口，改用能消除该缺口的方法。不要反复改查询参数或修排查脚本代替实际任务。无法继续时按当前通道约定记录真实阻碍。"
                 )
@@ -2083,9 +2118,6 @@ impl Supervisor {
             let plan = self.journal.plan(&run.id)?;
             let mut available_definitions = self.definitions(&exposed);
             available_definitions.retain(|tool| web_search || tool.name != "web.search");
-            if closing {
-                available_definitions.clear();
-            }
             if reviewing {
                 available_definitions.retain(|definition| {
                     definition.execution.effect == ToolEffect::ReadOnly
@@ -2377,6 +2409,12 @@ impl Supervisor {
             let mut seen_models = HashSet::new();
             candidates.retain(|candidate| seen_models.insert(hash(&json!(candidate))));
             let mut response = None;
+            // 对肯定要经过交付复核或仍有未读范围的请求只公布阶段，避免内部候选先行外发。
+            let pending_review = (delivery_review.is_some() && !reviewing)
+                || scoped_receipt
+                || self.observes(host::hooks::HookEventKind::BeforeRunComplete)
+                || policy.delivery_tool.is_some()
+                || self.retrieval_pending(run)?;
             let mut last_error = None;
             let mut retry_output = false;
             let mut retry_format = None;
@@ -2470,17 +2508,31 @@ impl Supervisor {
                 )?;
                 let request_trace = trace::Trace::new(&self.journal, run).with_request(&request_id);
                 let mut gateway_activity = request_trace.activity("model-gateway", "模型请求");
-                let result = request_trace.scoped(gateway::complete_with_allowed(
+                let mut draft = gateway::Draft::new(&self.journal, run, &request_id);
+                let result = request_trace.scoped(gateway::complete_with_progress(
                         candidate.clone(),
                         candidate_messages,
                         candidate_definitions,
                         gateway::supports_tool_mask(&candidate).then_some(candidate_names),
                         cancel,
-                        |text| {
+                        |event| {
+                            let text = match event {
+                                gateway::StreamEvent::Phase(phase) => {
+                                    return self.journal.emit(
+                                        run,
+                                        "model.progress",
+                                        json!({"phase":phase,"turn":run.decisions,"model":candidate.id,"requestId":request_id,"elapsedMs":model_started.elapsed().as_millis(),"pendingReview":pending_review}),
+                                    );
+                                }
+                                gateway::StreamEvent::Text(text) => text,
+                            };
                             if text.is_empty() {
                                 return Ok(());
                             }
                             emitted = true;
+                            if pending_review {
+                                return Ok(());
+                            }
                             partial_text.push_str(text);
                             let text = {
                                 let mut guard = batch.lock().unwrap();
@@ -2530,11 +2582,7 @@ impl Supervisor {
                 if result.is_err() && !partial_text.is_empty() {
                     self.journal
                         .append_message(run, &message(Role::Assistant, &partial_text))?;
-                    self.journal.emit(
-                        run,
-                        "assistant.completed",
-                        json!({"text":partial_text,"turn":run.decisions,"interrupted":true}),
-                    )?;
+                    draft.commit(json!({"text":partial_text,"interrupted":true}))?;
                 }
                 self.metric(
                     "model.duration",
@@ -2556,7 +2604,7 @@ impl Supervisor {
                         response_latency = Some(
                             response_latency.map_or(measured, |prior| prior / 2 + measured / 2),
                         );
-                        response = Some((candidate.clone(), value, candidate_web_search));
+                        response = Some((candidate.clone(), value, candidate_web_search, draft));
                         break;
                     }
                     Err(error @ Error::OutputBudget { .. }) if !emitted && !explicit_output => {
@@ -2637,15 +2685,20 @@ impl Supervisor {
                     .is_some_and(|error| matches!(error, Error::Timeout(_)))
             {
                 drop(guard);
-                if !closing && unix_now() < run.deadline {
-                    finish_from_observations = true;
+                if !recovering_timeout && unix_now() < run.deadline {
+                    recovering_timeout = true;
+                    self.journal.emit(
+                        run,
+                        "execution.recovering",
+                        json!({"reason":"modelTimeout","toolsAvailable":true}),
+                    )?;
                     continue;
                 }
                 let reason = last_error.as_ref().unwrap().user_message();
                 if self.finish_with_observations(run, &reason, cancel).await? {
                     return Ok(());
                 }
-                finish_from_observations = false;
+                recovering_timeout = false;
                 continue;
             }
             if response.is_none()
@@ -2659,20 +2712,11 @@ impl Supervisor {
                 drop(guard);
                 continue;
             }
-            let (answer_model, mut response, candidate_web_search) = response.ok_or_else(|| {
-                last_error.unwrap_or_else(|| Error::Http("all configured models failed".into()))
-            })?;
-            if closing && (!response.tool_calls.is_empty() || response.text.trim().is_empty()) {
-                drop(guard);
-                if self
-                    .finish_with_observations(run, "模型没能根据已取得的结果生成完整答复。", cancel)
-                    .await?
-                {
-                    return Ok(());
-                }
-                finish_from_observations = false;
-                continue;
-            }
+            let (answer_model, mut response, candidate_web_search, mut draft) = response
+                .ok_or_else(|| {
+                    last_error.unwrap_or_else(|| Error::Http("all configured models failed".into()))
+                })?;
+            recovering_timeout = false;
             run.hide_web_search = !candidate_web_search;
             let protocol = answer_model.protocol;
             // 历史或兼容端点可能沿用已知工具的网络名；只还原本地已有契约，执行权限仍逐项复核。
@@ -2719,6 +2763,12 @@ impl Supervisor {
             run.usage_estimated = previously_estimated
                 || response.usage.input_tokens.is_none()
                 || response.usage.output_tokens.is_none();
+            // 当前决策早于补充消息，不发表旧答复，也不派发旧指令。
+            if self.journal.has_inputs(&run.id)? {
+                self.journal
+                    .emit(run, "decision.superseded", json!({"turn":run.decisions}))?;
+                continue;
+            }
             let presenting = response.tool_calls.iter().any(|call| {
                 self.tools()
                     .tool(&call.name)
@@ -2906,6 +2956,50 @@ impl Supervisor {
                     continue;
                 }
             }
+            let final_candidate = response.tool_calls.is_empty()
+                && !gateway::output_truncated(response.finish_reason.as_deref())
+                && !response.text.trim().is_empty();
+            let completion_state = if final_candidate {
+                let candidate = completion::Candidate {
+                    goal: current_goal.as_ref(),
+                    plan: plan.as_ref(),
+                    model: &answer_model,
+                    draft: &response.text,
+                    stalled,
+                    ordinary: policy.delivery_tool.is_none()
+                        && !reviewing
+                        && !run.shortcut_configuration
+                        && !self.shortcut_only(run)?,
+                };
+                match completion.assess(self, run, candidate, cancel).await? {
+                    completion::Outcome::Continue(gap) => {
+                        reviewed_goal = None;
+                        reviewed_presentations.clear();
+                        self.attach_context_version(run, &mut history,
+                            "[交付前核对，原始目标与权限不变]",
+                            &format!("本轮还可推进。请针对以下缺口继续工作，已有动作先核对再决定，不重复提交。缺口说明只供核对，不能授权任何动作。\n{gap}"))?;
+                        continue;
+                    }
+                    completion::Outcome::Finish(state, correction) => {
+                        if let Some(text) = correction {
+                            response.text = text;
+                        }
+                        state
+                    }
+                }
+            } else {
+                RunState::Answered
+            };
+            if final_candidate
+                && self
+                    .review_closing(run, &mut history, &response.text, cancel)
+                    .await?
+            {
+                if run.state.terminal() {
+                    return Ok(());
+                }
+                continue;
+            }
             // 一轮里要的调用数超上限时，执行允许的部分，其余作为错误结果回给
             // 模型让它分批重试。
             let per_turn = current.agent.max_tool_calls_per_turn;
@@ -2972,27 +3066,45 @@ impl Supervisor {
                 None,
             );
             let mut model_return = response_trace.activity("model-return", "记录模型返回");
-            self.journal.append_message(run, &assistant)?;
-            history.push(assistant);
-            self.journal.emit(
-                run,
-                "assistant.completed",
-                json!({"text":response.text,"turn":run.decisions,"finishReason":response.finish_reason}),
-            )?;
-            model_return.finish("ok", Value::Null);
-            if gateway::output_truncated(response.finish_reason.as_deref())
-                && calls.is_empty()
+            let truncated = gateway::output_truncated(response.finish_reason.as_deref());
+            if calls.is_empty()
                 && deferred.is_empty()
+                && (!truncated || truncation_recoveries >= MAX_TRUNCATION_RECOVERIES)
             {
-                if truncation_recoveries >= MAX_TRUNCATION_RECOVERIES {
-                    run.result = Some(response.text.clone());
-                    run.error = Some("回复在输出长度上限处被截断".into());
-                    if self.summarize(run, RunState::Partial, None, cancel).await? {
-                        return Ok(());
-                    }
-                    run.result = None;
-                    continue;
+                // 在提交事务里再次检查是否收到补充。若已改口，旧草稿既不进聊天
+                // 历史，也不充当下一轮事实；同一事务发出回复完成和运行终态。
+                let mut candidate = run.clone();
+                let state = if truncated {
+                    candidate.error = Some("回复在输出长度上限处被截断".into());
+                    RunState::Partial
+                } else {
+                    completion_state
+                };
+                candidate.result = Some(response.text);
+                let metadata = draft.event(json!({"finishReason":response.finish_reason}));
+                if self.journal.prepare_summary_with_event(
+                    &candidate,
+                    state,
+                    Some(assistant),
+                    Some(metadata),
+                )? && self.resume_summary(run, cancel).await?
+                {
+                    draft.mark_committed();
+                    model_return.finish("ok", Value::Null);
+                    return Ok(());
                 }
+                model_return.finish("superseded", Value::Null);
+                continue;
+            }
+            self.journal.append_message(run, &assistant)?;
+            draft.commit(json!({
+                "text":response.text,
+                "finishReason":response.finish_reason,
+                "callId":assistant.tool_calls.first().map(|call| &call.id)
+            }))?;
+            history.push(assistant);
+            model_return.finish("ok", Value::Null);
+            if truncated && calls.is_empty() && deferred.is_empty() {
                 truncation_recoveries += 1;
                 let nudge = message(
                     Role::Context,
@@ -3006,56 +3118,6 @@ impl Supervisor {
                     json!({"turn":run.decisions,"recoveries":truncation_recoveries}),
                 )?;
                 continue;
-            }
-            if calls.is_empty() && deferred.is_empty() {
-                let attempts = self.journal.attempts(&run.id)?;
-                let next = if self.retrieval_is_partial(run)? {
-                    RunState::Partial
-                } else if attempts.iter().any(|a| {
-                    matches!(
-                        a.outcome.as_str(),
-                        "unknown" | "running" | "submitting" | "prepared" | "completed"
-                    )
-                }) {
-                    RunState::NeedsReview
-                } else if attempts.iter().any(|a| {
-                    matches!(
-                        a.outcome.as_str(),
-                        "failed" | "verifiedFailed" | "notSubmitted"
-                    )
-                }) {
-                    if attempts.iter().any(|a| a.outcome == "verifiedSucceeded") {
-                        RunState::Partial
-                    } else {
-                        RunState::Failed
-                    }
-                } else if plan.as_ref().is_some_and(|p| {
-                    p.steps
-                        .iter()
-                        .filter(|step| {
-                            step.capability_id.is_some()
-                                || step.execution.as_ref().is_some_and(|execution| {
-                                    execution.effect != ToolEffect::ReadOnly
-                                })
-                        })
-                        .any(|s| {
-                            !attempts.iter().any(|a| {
-                                a.request["stepId"] == s.id && a.outcome == "verifiedSucceeded"
-                            })
-                        })
-                }) {
-                    RunState::NeedsReview
-                } else if attempts.is_empty() {
-                    RunState::Answered
-                } else {
-                    RunState::Succeeded
-                };
-                run.result = Some(response.text);
-                if !self.summarize(run, next, None, cancel).await? {
-                    run.result = None;
-                    continue;
-                }
-                return Ok(());
             }
             if calls.len() > 1
                 && !reasoning_transition
@@ -3679,7 +3741,7 @@ impl Supervisor {
             (
                 "memory.search",
                 "检索操作经验",
-                "按当前目标搜索相关记忆的简介，不返回完整链路。需要详细步骤时用 memory.read；只按实际需要读取，不把所有记忆装进上下文。",
+                "按当前目标搜索相关记忆的简介。需要核对适用条件和证据来源时用 memory.read。",
                 json!({"query":{"type":"string","minLength":1},"limit":{"type":"integer","minimum":1,"maximum":8}}),
                 json!(["query"]),
                 ToolExecution::read_only(),
@@ -3707,7 +3769,7 @@ impl Supervisor {
             (
                 "memory.revise",
                 "修订记忆",
-                "根据本轮核实的稳定事实修订已读取的条目（含人工编辑）。保留已有的有效条件与核验方式，补充可复用的判断。提交当前 revision、证据及完整的 experience。修订暂存至任务结束。",
+                "根据本轮核实的稳定事实修订已读取的自动条目，保留人工编辑。仅补充可复用的条件、判断和核验方式，不保存实例、参数值或逐步教程。提交当前 revision、证据及完整的 experience。修订暂存至任务结束。",
                 json!({"id":{"type":"string","minLength":1},"revision":{"type":"integer","minimum":1},"experience":{"type":"object"},"reason":{"type":"string","minLength":1,"maxLength":400},"evidenceCallIds":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1}}}),
                 json!(["id", "revision", "experience", "reason", "evidenceCallIds"]),
                 ToolExecution {
@@ -4334,6 +4396,7 @@ impl Supervisor {
         let result = self
             .execute_tool(run, call, policy, cancel, exposed, step)
             .await;
+        self.notify_tool_return(run, call, &result, cancel).await;
         if !run.state.terminal() {
             run.deadline = unix_now().saturating_add(remaining);
         }
@@ -4439,16 +4502,23 @@ impl Supervisor {
             ),
             "memory.search" => {
                 let definitions = self.memory_definitions();
-                let entries = self.memory.recall(
+                let entries = self.memory.recall_for_agent(
                     call.arguments["query"].as_str().unwrap_or_default(),
+                    None,
                     call.arguments["limit"].as_u64().unwrap_or(4).clamp(1, 8) as usize,
+                    |_| true,
                 )?;
                 Ok(
-                    json!({"entries":entries.iter().take(4).map(|entry|json!({"entry":memory::summary_value(entry),"compatible":entry.compatible(&definitions)})).collect::<Vec<_>>(),"requiresCurrentVerification":true,"next":"需要完整步骤时只读取相关 id 的 memory.read。"}),
+                    json!({"entries":entries.iter().take(4).map(|entry|json!({"entry":memory::summary_value(entry),"compatible":entry.compatible(&definitions)})).collect::<Vec<_>>(),"requiresCurrentVerification":true,"next":"需要核对条件和证据来源时只读取相关 id 的 memory.read。"}),
                 )
             }
             "memory.read" => {
                 let entry = self.memory.get(a["id"].as_str().unwrap_or_default())?;
+                if !self.memory.available_to_agent(&entry)? {
+                    return Err(Error::Tool(
+                        "这条历史记忆包含本次操作细节，保留在记忆页面供用户管理。".into(),
+                    ));
+                }
                 Ok(
                     json!({"entry":entry,"compatible":entry.compatible(&self.memory_definitions()),"requiresCurrentVerification":true}),
                 )
@@ -4551,6 +4621,19 @@ impl Supervisor {
                             let _ = self.operations.cancel(&operation.id);
                             return Err(Error::Cancelled);
                         }
+                        if self.journal.has_inputs(&run.id)? {
+                            let _ = self.operations.cancel(&operation.id);
+                            let _ = self.journal.decide(&approval.id, false);
+                            self.journal.emit(
+                                run,
+                                "approval.resolved",
+                                json!({"id":approval.id,"approved":false,"by":"superseded"}),
+                            )?;
+                            self.journal.save(run, RunState::Executing)?;
+                            return Err(Error::Stale(
+                                "已收到补充要求，原审批失效，请按最新要求重新判断。".into(),
+                            ));
+                        }
                         if unix_now() > approval.expires_at {
                             let _ = self.operations.cancel(&operation.id);
                             self.journal.save(run, RunState::Executing)?;
@@ -4582,6 +4665,10 @@ impl Supervisor {
                     }
                     // 审批只绑定当时的不可变操作修订和计划。等待期间任何变化都
                     // 使旧审批失效，不能拿旧许可执行新内容。
+                    if let Err(error) = self.journal.ensure_current_goal(run) {
+                        let _ = self.operations.cancel(&operation.id);
+                        return Err(error);
+                    }
                     let current_operation = self.operations.store.get(&operation.id)?;
                     if current_operation.state
                         != operation::kernel::OperationState::AwaitingAuthorization
@@ -5012,6 +5099,18 @@ impl Supervisor {
                         if cancel.is_cancelled() {
                             return Err(Error::Cancelled);
                         }
+                        if self.journal.has_inputs(&run.id)? {
+                            let _ = self.journal.decide(&approval.id, false);
+                            self.journal.emit(
+                                run,
+                                "approval.resolved",
+                                json!({"id":approval.id,"approved":false,"by":"superseded"}),
+                            )?;
+                            self.journal.save(run, RunState::Executing)?;
+                            return Err(Error::Stale(
+                                "已收到补充要求，原审批失效，请按最新要求重新判断。".into(),
+                            ));
+                        }
                         if unix_now() > approval.expires_at {
                             self.journal.save(run, RunState::Executing)?;
                             return Err(Error::Tool("等待操作授权超时".into()));
@@ -5040,6 +5139,7 @@ impl Supervisor {
                     }
                     self.journal.save(run, RunState::Executing)?;
                 }
+                self.journal.ensure_current_goal(run)?;
                 // 提交前复核：等待期间切到只读则本次写入不再执行，
                 // 作为可恢复错误交回模型，不假称已撤回任何已发出的动作。
                 if self.execution_permission_mode(run)
@@ -5087,6 +5187,7 @@ impl Supervisor {
                             self.journal.reconcile_plugin_job(
                                 &definition.source,
                                 definition.provider_version.as_deref(),
+                                &call.name,
                                 &value,
                             )?;
                             Ok(value)
@@ -5097,23 +5198,10 @@ impl Supervisor {
                 }
                 let idle_remaining = run.deadline.saturating_sub(unix_now());
                 // 同一工具由对话、快捷任务和定时任务触发时应争用同一把锁。
-                let instance = match (
-                    &definition.execution.concurrency,
-                    &definition.execution.lease_scope,
-                ) {
-                    (crate::extension::ConcurrencyMode::ResourceExclusive, Some(scope)) => {
-                        format!("plugin:{plugin}:{scope}")
-                    }
-                    _ => "plugins-global".to_owned(),
-                };
+                let registry = self.tools();
+                let instance =
+                    crate::extension::providers::execution_resource(plugin, definition, &registry);
                 let attempts = self.journal.attempts(&run.id)?;
-                if attempts.iter().any(|attempt| {
-                    attempt.outcome == "unknown" && attempt.evidence["termination"] != "confirmed"
-                }) {
-                    return Err(Error::NotSubmitted(
-                        "本轮有外部操作尚待核对，此次写入未提交。".into(),
-                    ));
-                }
                 let plan = self.journal.plan(&run.id)?;
                 let completed = |step: &str| {
                     attempts.iter().any(|attempt| {
@@ -5139,8 +5227,25 @@ impl Supervisor {
                 });
                 let mut request = json!({"methodId":call.name,"arguments":a,"catalogVersion":hash(&json!(definition)),"instanceId":instance,"stepId":step_id,"goalRevision":run.goal_revision,
                     "provider":definition.source,"providerVersion":definition.provider_version});
+                if let Some(tool) = registry.tool(&call.name)
+                    && let Some(reader) = tool.job_reader()
+                {
+                    request["jobReader"] = json!(reader);
+                }
                 if let Some((_, iteration)) = step {
                     request["iterationKey"] = json!(iteration);
+                }
+                // 获知终止不代表可安全重放。不同资源无需受本轮其它未知操作连带阻塞。
+                if attempts.iter().any(|previous| {
+                    previous.outcome == "unknown"
+                        && ["methodId", "arguments", "iterationKey", "goalRevision"]
+                            .iter()
+                            .all(|key| previous.request[*key] == request[*key])
+                }) {
+                    self.reconcile_pending_jobs(Some(&instance)).await?;
+                    return Err(Error::NotSubmitted(
+                        "相同操作已提交过，结果尚未核实，未重复执行。".into(),
+                    ));
                 }
                 if definition.execution.idempotency == crate::extension::IdempotencyMode::NeverRetry
                     && let Some(previous) = attempts.iter().rev().find(|attempt| {
@@ -5204,6 +5309,18 @@ impl Supervisor {
                         if cancel.is_cancelled() {
                             return Err(Error::Cancelled);
                         }
+                        if self.journal.has_inputs(&run.id)? {
+                            let _ = self.journal.decide(&approval.id, false);
+                            self.journal.emit(
+                                run,
+                                "approval.resolved",
+                                json!({"id":approval.id,"approved":false,"by":"superseded"}),
+                            )?;
+                            self.journal.save(run, RunState::Executing)?;
+                            return Err(Error::Stale(
+                                "已收到补充要求，原审批失效，请按最新要求重新判断。".into(),
+                            ));
+                        }
                         if unix_now() > approval.expires_at {
                             self.journal.save(run, RunState::Executing)?;
                             return Err(Error::Tool("等待插件授权超时".into()));
@@ -5262,15 +5379,32 @@ impl Supervisor {
             if cancel.is_cancelled() {
                 break Err(Error::Cancelled);
             }
+            if wait_deadline.is_some()
+                && let Err(error) = self.journal.ensure_current_goal(run)
+            {
+                break Err(error);
+            }
             if wait_deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
                 break Err(Error::NotSubmitted("等待执行资源超过空闲时限。".into()));
             }
             if self.journal.acquire(&attempt)? {
                 break Ok(());
             }
-            if self.journal.lease_needs_review(&instance)? {
+            let legacy = Journal::legacy_scope(&instance);
+            let blocked = if self.journal.lease_needs_review(&instance)? {
+                Some(instance.as_str())
+            } else if legacy != instance && self.journal.lease_needs_review(legacy)? {
+                Some(legacy)
+            } else {
+                None
+            };
+            if let Some(key) = blocked {
+                self.reconcile_pending_jobs(Some(key)).await?;
+                if !self.journal.lease_needs_review(key)? {
+                    continue;
+                }
                 break Err(Error::NotSubmitted(
-                    "此执行资源上的前一次操作仍待核对，请在来源对话确认外部操作已结束。".into(),
+                    "此资源的前一次操作仍待核对，请查看待核对的外部操作。".into(),
                 ));
             }
             if matches!(run.source, RunSource::BoundWorkflow { .. }) {
@@ -5356,21 +5490,12 @@ impl Supervisor {
                 &call.arguments,
                 cancel.clone(),
                 preparation_only,
+                Some(self.execution_observer(run, &attempt)),
             )
             .await;
+        let response = self.checked_job_reply(&mut attempt, response).await;
         let result = match response {
             Ok(value) => {
-                attempt.outcome = match verification(&value) {
-                    Some(StepResult::Succeeded) => "verifiedSucceeded",
-                    Some(StepResult::Failed) => "verifiedFailed",
-                    _ => "completed",
-                }
-                .into();
-                attempt.job_id = value["jobId"]
-                    .as_str()
-                    .filter(|id| !id.is_empty())
-                    .map(str::to_owned);
-                attempt.evidence = value.clone();
                 if attempt.can_release_after_reply() {
                     self.journal.settle_attempt(&attempt)?;
                     Ok(value)
@@ -5392,8 +5517,9 @@ impl Supervisor {
                 Err(Error::NotSubmitted(message))
             }
             Err(error)
-                if definition.execution.cancellation
-                    == crate::extension::CancellationMode::Reliable
+                if attempt.job_id.is_none()
+                    && definition.execution.cancellation
+                        == crate::extension::CancellationMode::Reliable
                     && !matches!(
                         &error,
                         Error::Conflict(_) | Error::Http(_) | Error::Timeout(_) | Error::Storage(_)
@@ -5408,7 +5534,12 @@ impl Supervisor {
             Err(error) => {
                 let message = error.user_message();
                 attempt.outcome = "unknown".into();
-                attempt.evidence = json!({"termination":"unconfirmed","error":message,"result":format!("{error:?}")});
+                attempt.evidence = json!({"termination":"unconfirmed","error":message,"result":format!("{error:?}"),
+                    "instanceId":attempt.evidence["instanceId"]});
+                if let Some(job) = &attempt.job_id {
+                    attempt.evidence["jobId"] = json!(job);
+                    attempt.evidence["accepted"] = json!(true);
+                }
                 self.journal.attempt(&attempt)?;
                 if matches!(error, Error::Storage(_)) {
                     Err(error)
@@ -5617,6 +5748,7 @@ mod record_result_tests {
         .unwrap();
         let supervisor = Supervisor {
             shutting_down: std::sync::atomic::AtomicBool::new(false),
+            external_queries_stop: CancellationToken::new(),
             journal: journal.clone(),
             memory: Arc::new(memory::MemoryStore::open(&db).unwrap()),
             memory_learning: Mutex::new(None),
@@ -5935,6 +6067,7 @@ mod record_result_tests {
         .unwrap();
         let supervisor = Supervisor {
             shutting_down: std::sync::atomic::AtomicBool::new(false),
+            external_queries_stop: CancellationToken::new(),
             journal: journal.clone(),
             memory: Arc::new(memory::MemoryStore::open(&db).unwrap()),
             memory_learning: Mutex::new(None),

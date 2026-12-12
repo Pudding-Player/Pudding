@@ -147,6 +147,14 @@ impl Supervisor {
         Ok(())
     }
 
+    pub(super) fn retrieval_pending(&self, run: &Run) -> Result<bool> {
+        Ok(self
+            .retrieval_ledger(run)?
+            .scopes
+            .values()
+            .any(|scope| scope.decision.is_none() && scope.frontier().is_some()))
+    }
+
     pub(super) fn retrieval_checkpoint(&self, run: &Run, draft: Value) -> Result<Option<Message>> {
         let ledger = self.retrieval_ledger(run)?;
         let pending = ledger

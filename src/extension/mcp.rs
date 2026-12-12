@@ -2,18 +2,18 @@
 use crate::{
     error::{Error, Result},
     extension::{
-        Tool, ToolDefinition, ToolExecution, ToolExposure,
+        ExecutionObserver, JobAcceptance, Tool, ToolDefinition, ToolExecution, ToolExposure,
         mcp_server::{EXECUTION_META, RegistryServer},
         plugins::{McpServerManifest, McpTransport},
     },
 };
 use rmcp::{
-    ClientLifecycleMode, ClientServiceExt, RoleClient, ServiceExt,
+    ClientHandler, ClientLifecycleMode, ClientServiceExt, RoleClient, ServiceExt,
     model::{
-        ClientCapabilities, ClientConfig, ClientRequest, Implementation, ProtocolVersion,
-        RequestMetaObject,
+        ClientCapabilities, ClientConfig, ClientRequest, Implementation, ProgressNotificationParam,
+        ProgressToken, ProtocolVersion, RequestMetaObject,
     },
-    service::{PeerRequestOptions, RunningService},
+    service::{NotificationContext, PeerRequestOptions, RunningService},
     transport::{
         StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
     },
@@ -37,8 +37,96 @@ tokio::task_local! {
     pub(crate) static PREVIOUS: Vec<Value>;
 }
 
+#[derive(Default)]
+struct ExecutionClient {
+    active: Mutex<HashMap<String, PendingAcceptance>>,
+}
+
+// SDK 分配 progressToken 后才返回请求句柄。另一线程可能已先收到通知。
+struct PendingAcceptance {
+    observer: ExecutionObserver,
+    token: Option<ProgressToken>,
+    early: Option<(ProgressToken, JobAcceptance)>,
+}
+
+impl ExecutionClient {
+    fn bind_progress(&self, id: &str, token: ProgressToken) {
+        let mut active = self.active.lock().unwrap();
+        let Some(slot) = active.get_mut(id) else {
+            return;
+        };
+        if let Some((received, job)) = slot.early.take()
+            && received == token
+        {
+            (slot.observer.accepted)(job);
+            active.remove(id);
+        } else {
+            slot.token = Some(token);
+        }
+    }
+}
+
+impl ClientHandler for ExecutionClient {
+    fn get_info(&self) -> ClientConfig {
+        client_config()
+    }
+
+    async fn on_progress(
+        &self,
+        params: ProgressNotificationParam,
+        context: NotificationContext<RoleClient>,
+    ) {
+        let Some(meta) = context
+            .meta
+            .get(EXECUTION_PROTOCOL)
+            .or_else(|| params.meta.as_ref().and_then(|m| m.get(EXECUTION_PROTOCOL)))
+        else {
+            return;
+        };
+        let (Some(id), Some(job)) = (meta["callId"].as_str(), meta["jobId"].as_str()) else {
+            return;
+        };
+        // 只接收本会话尚在执行的请求。进度通知没有终止、放锁或验收权限。
+        if meta["accepted"] == true && !job.trim().is_empty() && job.len() <= 512 {
+            let instance = match &meta["instanceId"] {
+                Value::Null => None,
+                Value::String(v) if !v.is_empty() && v.len() <= 512 => Some(v.clone()),
+                _ => return,
+            };
+            let job = JobAcceptance {
+                job_id: job.to_owned(),
+                instance_id: instance,
+            };
+            let mut active = self.active.lock().unwrap();
+            let Some(slot) = active.get_mut(id) else {
+                return;
+            };
+            // 最终响应可能紧跟通知。注销观察者前完成受理落库。
+            if let Some(token) = &slot.token {
+                if token == &params.progress_token {
+                    (slot.observer.accepted)(job);
+                    active.remove(id);
+                }
+            } else {
+                slot.early = Some((params.progress_token, job));
+            }
+        }
+    }
+}
+
+struct Observation<'a> {
+    client: &'a ExecutionClient,
+    id: String,
+}
+
+impl Drop for Observation<'_> {
+    fn drop(&mut self) {
+        self.client.active.lock().unwrap().remove(&self.id);
+    }
+}
+
 pub struct McpClient {
-    session: RunningService<RoleClient, ClientConfig>,
+    session: RunningService<RoleClient, ExecutionClient>,
     timeout: Duration,
     trusted_local: bool,
     _child: Option<Mutex<Child>>,
@@ -90,7 +178,7 @@ impl McpClient {
                         .ok_or_else(|| Error::Tool("MCP stdout 不可用".into()))?;
                     let session = tokio::time::timeout(
                         timeout,
-                        client_config()
+                        ExecutionClient::default()
                             .serve_with_lifecycle((output, input), ClientLifecycleMode::Initialize),
                     )
                     .await
@@ -118,7 +206,7 @@ impl McpClient {
                     let transport = StreamableHttpClientTransport::from_config(config);
                     let session = tokio::time::timeout(
                         timeout,
-                        client_config()
+                        ExecutionClient::default()
                             .serve_with_lifecycle(transport, ClientLifecycleMode::Initialize),
                     )
                     .await
@@ -154,7 +242,8 @@ impl McpClient {
             let timeout = Duration::from_millis(manifest.timeout_ms);
             let result = tokio::time::timeout(
                 timeout,
-                client_config().serve_with_lifecycle(client_io, ClientLifecycleMode::Initialize),
+                ExecutionClient::default()
+                    .serve_with_lifecycle(client_io, ClientLifecycleMode::Initialize),
             )
             .await;
             match result {
@@ -248,6 +337,15 @@ impl McpClient {
         let mut cursor = None::<String>;
         let mut seen = HashSet::new();
         let mut matched = HashMap::<String, McpTool>::new();
+        // 服务端只能指向清单已声明为只读的工具，不能通过握手自行赋权。
+        let job_reader = self.execution_capability("jobReader").and_then(|value| {
+            let name = value.as_str()?;
+            let policy = execution.get(name)?;
+            (policy.effect == super::ToolEffect::ReadOnly
+                && !policy.effect_is_dynamic
+                && super::valid_name(name))
+            .then(|| sanitize(&format!("{prefix}.{name}")))
+        });
         loop {
             let result = self.request(
                 "tools/list",
@@ -303,6 +401,7 @@ impl McpClient {
                 let tool = McpTool {
                     client: self.clone(),
                     remote_name: remote_name.clone(),
+                    job_reader: job_reader.clone(),
                     output_schema,
                     definition,
                 };
@@ -349,7 +448,16 @@ impl McpClient {
         options: PeerRequestOptions,
     ) -> Result<Value> {
         if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
+            return if options
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get(EXECUTION_PROTOCOL))
+                .is_some_and(|scope| scope["reportAcceptance"] == true)
+            {
+                Err(Error::NotSubmitted("调用已取消，未发送到提供者。".into()))
+            } else {
+                Err(Error::Cancelled)
+            };
         }
         let control = options
             .meta
@@ -364,6 +472,11 @@ impl McpClient {
             .send_cancellable_request(request, options)
             .await
             .map_err(request_error)?;
+        if let Some(key) = control.as_deref() {
+            self.session
+                .service()
+                .bind_progress(key, handle.progress_token.clone());
+        }
         let id = handle.id.clone();
         let response = handle.await_response();
         tokio::pin!(response);
@@ -460,11 +573,16 @@ fn client_config() -> ClientConfig {
 struct McpTool {
     client: Arc<McpClient>,
     remote_name: String,
+    job_reader: Option<String>,
     output_schema: Option<Value>,
     definition: ToolDefinition,
 }
 impl McpTool {
-    fn request_options(&self, preparation_only: bool) -> Result<PeerRequestOptions> {
+    fn request_options(
+        &self,
+        preparation_only: bool,
+        call_id: Option<&str>,
+    ) -> Result<PeerRequestOptions> {
         let budget = Duration::from_millis(self.definition.execution.timeout_ms);
         let mut options = PeerRequestOptions::with_timeout(self.client.timeout.min(budget));
         let restrict = preparation_only && self.definition.execution.effect_is_dynamic;
@@ -478,13 +596,15 @@ impl McpTool {
         let previous = PREVIOUS.try_with(Clone::clone).unwrap_or_default();
         if !previous.is_empty()
             || restrict
+            || call_id.is_some()
             || self.client.execution_capability("cancelTool").is_some()
         {
             let mut meta = RequestMetaObject::default();
             meta.insert(
                 EXECUTION_PROTOCOL.into(),
                 json!({
-                    "callId":uuid::Uuid::new_v4().to_string(),
+                    "callId":call_id.map(str::to_owned).unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                    "reportAcceptance":call_id.is_some(),
                     "preparationOnly":preparation_only,
                     "previous":previous
                 }),
@@ -522,11 +642,42 @@ impl Tool for McpTool {
         self.definition.clone()
     }
 
+    fn job_reader(&self) -> Option<&str> {
+        self.job_reader.as_deref()
+    }
+
+    fn call_observed_async(
+        self: Arc<Self>,
+        args: Value,
+        cancel: CancellationToken,
+        preparation_only: bool,
+        observer: ExecutionObserver,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>> {
+        if self.job_reader.is_none() {
+            return self.call_scoped_async(args, cancel, preparation_only);
+        }
+        Box::pin(async move {
+            let client = self.client.session.service();
+            let id = observer.call_id.clone();
+            let options = self.request_options(preparation_only, Some(&id))?;
+            client.active.lock().unwrap().insert(
+                id.clone(),
+                PendingAcceptance {
+                    observer,
+                    token: None,
+                    early: None,
+                },
+            );
+            let _observation = Observation { client, id };
+            self.invoke(&args, cancel, options).await
+        })
+    }
+
     fn call(&self, args: &Value) -> Result<Value> {
         crate::runtime::executor().block_on(self.invoke(
             args,
             CancellationToken::new(),
-            self.request_options(false)?,
+            self.request_options(false, None)?,
         ))
     }
 
@@ -545,7 +696,7 @@ impl Tool for McpTool {
         preparation_only: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>> {
         Box::pin(async move {
-            self.invoke(&args, cancel, self.request_options(preparation_only)?)
+            self.invoke(&args, cancel, self.request_options(preparation_only, None)?)
                 .await
         })
     }

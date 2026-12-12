@@ -103,7 +103,7 @@ impl MemoryStore {
             for (id, revision, source_epoch, body, schemas, evidence) in drafts {
                 let current: Option<(u64, String, String)> = tx
                     .query_row(
-                        "SELECT revision,body,tool_schemas FROM runtime_experiences WHERE id=?1",
+                        "SELECT revision,body,tool_schemas FROM runtime_experiences WHERE id=?1 AND user_edited=0",
                         [&id],
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
@@ -128,7 +128,7 @@ impl MemoryStore {
                     conflicts += 1;
                     continue;
                 }
-                updated+=tx.execute("UPDATE runtime_experiences SET intent=?2,keywords=?3,body=?4,tool_schemas=?5,implementation_key=?6,evidence_refs=?7,validation_state='candidate',user_edited=0,revision=revision+1,source_run_id=?8,source_conversation_id=?9,source_order=?10,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1 AND revision=?11",
+                updated+=tx.execute("UPDATE runtime_experiences SET intent=?2,keywords=?3,body=?4,tool_schemas=?5,implementation_key=?6,evidence_refs=?7,validation_state='candidate',revision=revision+1,source_run_id=?8,source_conversation_id=?9,source_order=?10,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1 AND revision=?11 AND user_edited=0",
                     params![id,experience.intent,experience.keywords.join(" "),body,schemas,key,evidence,run.id,run.conversation_id,run.message_boundary,revision])?;
                 tx.execute(
                     "DELETE FROM runtime_memory_invalid_methods WHERE entry_id=?1",
@@ -184,16 +184,19 @@ impl crate::runtime::Supervisor {
         &self,
         history: &[crate::model::Message],
     ) -> Result<Vec<crate::model::Message>> {
-        if self.memory_enabled() {
+        let enabled = self.memory_enabled();
+        let mut projected = if enabled {
             self.memory
-                .project_contexts(history, &self.memory_definitions())
+                .project_contexts(history, &self.memory_definitions())?
         } else {
-            Ok(history
+            history
                 .iter()
                 .filter(|m| !is_reference(m))
                 .cloned()
-                .collect())
-        }
+                .collect()
+        };
+        portability::project_reads(&self.memory, &mut projected, enabled);
+        Ok(projected)
     }
 
     fn memory_write_evidence(
@@ -285,6 +288,14 @@ impl crate::runtime::Supervisor {
         }
         let id = arguments["id"].as_str().unwrap_or_default();
         let entry = self.memory.get(id)?;
+        if entry.user_edited {
+            return Err(Error::Tool("这条记忆由用户编辑，不能自动修改。".into()));
+        }
+        if !self.memory.available_to_agent(&entry)? {
+            return Err(Error::Tool(
+                "该条目仅供用户管理，不作为自动修订依据。".into(),
+            ));
+        }
         if arguments["revision"].as_u64() != Some(entry.revision) {
             return Err(Error::Stale("记忆已变化，请重新读取".into()));
         }
@@ -319,6 +330,32 @@ impl crate::runtime::Supervisor {
             ));
         }
         let experience: Experience = serde_json::from_value(arguments["experience"].clone())?;
+        let mut bindings = BTreeSet::new();
+        for call in history
+            .iter()
+            .flat_map(|m| &m.tool_calls)
+            .filter(|c| !c.name.starts_with("memory."))
+        {
+            portability::collect_bindings(&call.arguments, &mut bindings);
+        }
+        for message in history
+            .iter()
+            .filter(|m| m.role == crate::model::Role::Tool)
+        {
+            if message
+                .tool_call_id
+                .as_ref()
+                .is_some_and(|id| evidence.contains(id))
+                && let Ok(value) = serde_json::from_str::<Value>(&message.content)
+            {
+                portability::collect_result_bindings(&value["value"], &mut bindings);
+            }
+        }
+        if !experience.portable(&bindings) {
+            return Err(Error::Tool(
+                "修订只保留可复用的条件、判断和核验依据，去掉具体实例、参数值和操作过程。".into(),
+            ));
+        }
         let schemas = tool_schemas(&experience, &self.memory_definitions())?;
         self.memory.stage_revision(
             run,

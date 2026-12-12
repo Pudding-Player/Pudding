@@ -1,4 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+const MANIFEST: &[u8] = include_bytes!("../../target/setup/payload.json");
+const PAYLOAD: &[u8] = include_bytes!("../../target/setup/payload.bin");
 #[path = "../setup_app.rs"]
 mod setup_app;
 fn main() {

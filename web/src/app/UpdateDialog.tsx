@@ -1,7 +1,7 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Button } from "@pudding/ui";
+import { Button, SlidingTabs } from "@pudding/ui";
 import { Dialog } from "@pudding/ui/overlay/Dialog";
 import { useT, type Text } from "../i18n";
 import "./UpdateDialog.css";
@@ -47,7 +47,6 @@ export function UpdateDialog({
   initialTab?: string;
 }) {
   const t = useT();
-  const id = useId();
   const body = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState(initialTab);
   useLayoutEffect(() => {
@@ -87,58 +86,42 @@ export function UpdateDialog({
         <div className="update-dialog-toolbar">
           <div
             className="update-dialog-tabs"
-            role="tablist"
-            aria-label={t.update.title}
+            onKeyDown={(event) => {
+              if (
+                !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
+              )
+                return;
+              event.preventDefault();
+              const index = items.indexOf(active);
+              const at =
+                event.key === "Home"
+                  ? 0
+                  : event.key === "End"
+                    ? items.length - 1
+                    : (index +
+                        (event.key === "ArrowRight" ? 1 : -1) +
+                        items.length) %
+                      items.length;
+              const next = items[at];
+              if (!next) return;
+              setTab(next.key);
+              event.currentTarget.querySelectorAll("button")[at]?.focus();
+            }}
           >
-            {items.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                role="tab"
-                id={`${id}-${item.key}`}
-                aria-controls={`${id}-panel`}
-                aria-selected={item.key === active.key}
-                tabIndex={item.key === active.key ? 0 : -1}
-                className={item.key === active.key ? "is-active" : undefined}
-                onClick={() => setTab(item.key)}
-                onKeyDown={(event) => {
-                  if (
-                    !["ArrowLeft", "ArrowRight", "Home", "End"].includes(
-                      event.key,
-                    )
-                  )
-                    return;
-                  event.preventDefault();
-                  const index = items.findIndex(
-                    (entry) => entry.key === active.key,
-                  );
-                  const nextIndex =
-                    event.key === "Home"
-                      ? 0
-                      : event.key === "End"
-                        ? items.length - 1
-                        : (index +
-                            (event.key === "ArrowRight" ? 1 : -1) +
-                            items.length) %
-                          items.length;
-                  const next = items[nextIndex];
-                  if (!next) return;
-                  setTab(next.key);
-                  document.getElementById(`${id}-${next.key}`)?.focus();
-                }}
-              >
-                {item.title}
-              </button>
-            ))}
+            <SlidingTabs
+              items={items.map((item) => ({ id: item.key, name: item.title }))}
+              value={active.key}
+              ariaLabel={t.update.title}
+              onChange={setTab}
+            />
           </div>
           <span className="update-dialog-version">v{CHANGELOG_VERSION}</span>
         </div>
         <div
           ref={body}
-          id={`${id}-panel`}
           className="update-dialog-body"
-          role="tabpanel"
-          aria-labelledby={`${id}-${active.key}`}
+          role="region"
+          aria-label={active.title}
           tabIndex={0}
         >
           <article className="update-dialog-article" key={active.key}>

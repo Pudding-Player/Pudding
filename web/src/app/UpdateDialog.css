@@ -3,9 +3,6 @@
   width: min(760px, 100%);
   height: min(740px, calc(100dvh - 64px));
   border-radius: var(--layout-radius);
-  box-shadow:
-    0 24px 80px #0003,
-    0 2px 8px #0001;
 }
 
 .sd-dialog:has(.update-dialog) .sd-dialog-head {
@@ -47,46 +44,10 @@
 }
 
 .update-dialog-tabs {
-  display: flex;
-  gap: 3px;
   min-width: 0;
-  padding: 3px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--subtle);
-}
-
-.update-dialog-tabs button {
-  min-height: 32px;
-  padding: 6px 14px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--secondary);
-  font-size: var(--font-meta);
-  white-space: nowrap;
-  transition:
-    background 140ms ease,
-    color 140ms ease,
-    box-shadow 140ms ease;
-}
-
-.update-dialog-tabs button:hover {
-  color: var(--text);
-  background: var(--hover);
-}
-
-.update-dialog-tabs button.is-active {
-  color: var(--text);
-  background: var(--surface);
-  border-color: var(--border);
-  box-shadow: 0 1px 3px #0000000a;
-  font-weight: 600;
-}
-
-.update-dialog-tabs button:focus-visible {
-  outline: 2px solid var(--secondary);
-  outline-offset: 1px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 
 .update-dialog-version {
@@ -286,11 +247,7 @@
     padding-bottom: 12px;
   }
   .update-dialog-tabs {
-    flex: 1;
-  }
-  .update-dialog-tabs button {
-    flex: 1;
-    padding: 6px 9px;
+    flex: 1 1 auto;
   }
   .update-dialog-body {
     padding: 16px 16px 20px;

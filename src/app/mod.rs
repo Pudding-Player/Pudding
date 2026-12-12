@@ -442,6 +442,23 @@ impl AppController {
                     .map(str::to_owned)
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                 let submitted_at = crate::runtime::types::now();
+                if let Some(target) = params["steerRunId"].as_str() {
+                    let conversation = required(&params, "conversationId")?;
+                    if params["interruptActive"] == true {
+                        return Err(Error::Config("追加和替换不能同时使用".into()));
+                    }
+                    if self.supervisor.journal.try_input(
+                        target,
+                        "supplement",
+                        &prompt,
+                        Some(&key),
+                        Some(conversation),
+                    )? {
+                        return Ok(crate::runtime::types::public_run(
+                            &self.supervisor.journal.get(target)?,
+                        ));
+                    }
+                }
                 // interruptActive=true：用户运行中发送新消息，立即打断同一对话
                 // 较早的 Agent 运行；false 保留原排队行为。
                 let run = if params["interruptActive"].as_bool().unwrap_or(false) {
@@ -487,6 +504,12 @@ impl AppController {
                     .supervisor
                     .resume(required(&params, "id")?, params["durationSec"].as_i64())?,
             )),
+            "run.executionReviews" => Ok(serde_json::to_value(
+                self.supervisor.journal.pending_execution_reviews()?,
+            )?),
+            "run.refreshExecutionReviews" => Ok(serde_json::to_value(
+                crate::runtime::executor().block_on(self.supervisor.refresh_execution_reviews())?,
+            )?),
             "run.confirmExternalEnd" => {
                 let released = self.supervisor.journal.confirm_external_end(
                     required(&params, "runId")?,
@@ -552,7 +575,8 @@ impl AppController {
             }
             "conversation.get" => {
                 let id = required(&params, "id")?;
-                let messages = self.supervisor.journal.conversation_messages(id)?;
+                let (messages, message_boundary) =
+                    self.supervisor.journal.public_conversation_messages(id)?;
                 let (activities, boundary) = self.supervisor.journal.context_activities(id)?;
                 let runs = self
                     .supervisor
@@ -566,7 +590,7 @@ impl AppController {
                 let question_requests = self.supervisor.journal.open_question_requests(id)?;
                 let execution_reviews = self.supervisor.journal.execution_reviews(id)?;
                 Ok(
-                    json!({"id":id,"messages":messages,"contextActivities":activities,"contextActivityBoundary":boundary,"runs":runs,"questionRequests":question_requests,"executionReviews":execution_reviews}),
+                    json!({"id":id,"messages":messages,"messageEventBoundary":message_boundary,"contextActivities":activities,"contextActivityBoundary":boundary,"runs":runs,"questionRequests":question_requests,"executionReviews":execution_reviews}),
                 )
             }
             "conversation.list" => Ok(json!(self.supervisor.conversations(

@@ -44,12 +44,12 @@ impl Supervisor {
         let matching = receipts
             .iter()
             .rev()
-            .filter(|r| r.tool == call.name && r.arguments_hash == signature)
             .filter(|r| {
                 !r.evidence["error"]
                     .as_str()
                     .is_some_and(|error| error.ends_with(STAGNANT_CALL))
             })
+            .take_while(|r| r.tool == call.name && r.arguments_hash == signature)
             .take(limit.max(2))
             .collect::<Vec<_>>();
         if matching.len() == limit.max(2)
@@ -84,6 +84,8 @@ impl Supervisor {
             if receipt.effect != ToolEffect::ReadOnly
                 && receipt.state != contracts::ReceiptState::Failed
             {
+                // 写入、用户答复等改变了现场，相同查询需要重新核实。
+                seen.clear();
                 stagnant = 0;
                 continue;
             }

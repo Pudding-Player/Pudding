@@ -12,7 +12,7 @@ use pudding::{
         Supervisor, gateway,
         operation::operations::{OperationEngine, OperationStore},
         store::artifacts::ArtifactStore,
-        types::{RunState, unix_now},
+        types::RunState,
     },
 };
 use serde_json::{Value, json};
@@ -541,6 +541,7 @@ impl Host {
         }
         if input["op"] == "complete" {
             let model: ModelConfig = serde_json::from_value(input["model"].clone())?;
+            let conversation = input["conversationId"].as_str().unwrap_or(&id).to_owned();
             let messages: Vec<Message> = serde_json::from_value(input["messages"].clone())?;
             let hints = pudding::runtime::context::InputHints {
                 references: serde_json::from_value(
@@ -565,9 +566,38 @@ impl Host {
                 .unwrap()
                 .insert(id.clone(), cancel.clone());
             runtime().spawn(async move {
-                let result=gateway::complete(model,&messages,&[],&cancel, |_|Ok(())).await;
+                let mut sequence = 0_u64;
+                let mut publish = |kind: &str, mut data: Value| {
+                    sequence += 1;
+                    data["requestId"] = json!(id);
+                    wire.emit(json!({
+                        "op":"event", "id":id, "event":{
+                            "runId":id,"conversationId":conversation,"sequence":sequence,
+                            "kind":kind,"data":data
+                        }
+                    }));
+                };
+                let result = gateway::complete_with_progress(
+                    model, &messages, &[], None, &cancel,
+                    |event| {
+                        match event {
+                            gateway::StreamEvent::Phase(phase) => publish("model.progress", json!({"phase":phase})),
+                            gateway::StreamEvent::Text(text) => publish("assistant.delta", json!({"text":text})),
+                        }
+                        Ok(())
+                    },
+                ).await;
                 owner.completes.lock().unwrap().remove(&id);
-                match result {Ok(answer)=>wire.emit(json!({"op":"result","id":id,"text":answer.text,"state":"answered","engine":"Pudding"})),Err(error)=>wire.emit(json!({"op":"result","id":id,"error":error.user_message(),"protocolError":match &error {Error::ModelProtocol(reason)=>Some(reason),_=>None}}))}
+                match result {
+                    Ok(answer) => {
+                        publish("assistant.completed", json!({"text":answer.text, "finishReason":answer.finish_reason}));
+                        wire.emit(json!({"op":"result","id":id,"text":answer.text,"state":"answered","engine":"Pudding"}));
+                    }
+                    Err(error) => {
+                        publish("assistant.discarded", json!({}));
+                        wire.emit(json!({"op":"result","id":id,"error":error.user_message(),"protocolError":match &error {Error::ModelProtocol(reason)=>Some(reason),_=>None}}));
+                    }
+                }
             });
             return Ok(());
         }
@@ -712,23 +742,60 @@ impl Host {
         self.wire.emit(json!({"op":"started","id":id,"runId":run.id,"engine":"Pudding","tools":channel.supervisor.tool_definitions().iter().map(|d|d.name.clone()).collect::<Vec<_>>(),"bridgeEnabled":false}));
         let wire = self.wire.clone();
         runtime().spawn(async move {
-            let mut cursor=0;
+            let mut cursor = 0;
+            let notifier = channel.supervisor.journal.notifier();
             loop {
-                match channel.supervisor.journal.events(&run.conversation_id,cursor) {
-                    Ok(events)=>for event in events {cursor=event.sequence;if event.run_id==run.id {wire.emit(json!({"op":"event","id":id,"event":event}));}},
-                    Err(error)=>{wire.emit(json!({"op":"result","id":id,"error":error.user_message()}));break;}
-                }
-                match channel.supervisor.journal.get(&run.id) {
-                    Ok(latest) if latest.state.terminal()=>{wire.emit(json!({"op":"result","id":id,"runId":run.id,"text":latest.result.unwrap_or_default(),"state":latest.state,"error":latest.error,"engine":"Pudding","contextTokens":latest.context_tokens,"toolCalls":latest.tool_calls}));break;}
-                    Ok(latest) if matches!(latest.state,RunState::AwaitingUser|RunState::AwaitingApproval)=>{
-                        let questions=channel.supervisor.journal.open_question_requests(&run.conversation_id).unwrap_or_default();
-                        if !questions.is_empty(){wire.emit(json!({"op":"result","id":id,"runId":run.id,"text":questions.iter().map(|q|q.to_string()).collect::<Vec<_>>().join("\n"),"state":latest.state,"questions":questions}));break;}
+                // 状态先于事件读取，终态出现后也要把所有分页发完。续期、等待和取消
+                // 的决定统一属于 Supervisor，通道不能用启动时的旧 deadline 强制打断。
+                let changed = notifier.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                let state = channel.supervisor.journal.get(&run.id);
+                loop {
+                    match channel.supervisor.journal.events(&run.conversation_id, cursor) {
+                        Ok(events) if events.is_empty() => break,
+                        Ok(events) => {
+                            for event in events {
+                                cursor = event.sequence;
+                                if event.run_id == run.id {
+                                    wire.emit(json!({"op":"event","id":id,"event":event}));
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            wire.emit(json!({"op":"result","id":id,"error":error.user_message()}));
+                            return;
+                        }
                     }
-                    Err(error)=>{wire.emit(json!({"op":"result","id":id,"error":error.user_message()}));break;}
-                    _=>{}
                 }
-                if unix_now()>run.deadline+5 { let _=channel.supervisor.cancel(&run.id); }
-                tokio::time::sleep(Duration::from_millis(40)).await;
+                match state {
+                    Ok(latest) if latest.state.terminal() || latest.state == RunState::Blocked => {
+                        wire.emit(json!({
+                            "op":"result","id":id,"runId":run.id,"text":latest.result.unwrap_or_default(),
+                            "state":latest.state,"error":latest.error,"engine":"Pudding",
+                            "contextTokens":latest.context_tokens,"toolCalls":latest.tool_calls
+                        }));
+                        break;
+                    }
+                    Ok(latest) if matches!(latest.state, RunState::AwaitingUser | RunState::AwaitingApproval) => {
+                        let questions = channel.supervisor.journal.open_question_requests(&run.conversation_id)
+                            .unwrap_or_default().into_iter()
+                            .filter(|request| request["runId"] == run.id)
+                            .collect::<Vec<_>>();
+                        if !questions.is_empty() {
+                            wire.emit(json!({"op":"result","id":id,"runId":run.id,
+                                "text":questions.iter().map(|q|q.to_string()).collect::<Vec<_>>().join("\n"),
+                                "state":latest.state,"questions":questions}));
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        wire.emit(json!({"op":"result","id":id,"error":error.user_message()}));
+                        break;
+                    }
+                    _ => {}
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(5), changed).await;
             }
         });
         Ok(())

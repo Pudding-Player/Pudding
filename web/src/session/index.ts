@@ -93,12 +93,57 @@ export interface Plan {
   goal: string;
   steps: Array<{ id: string; title: string; tool?: string; outcome?: string }>;
 }
+const modelPhases = [
+  "requesting",
+  "receiving",
+  "retrying",
+  "reasoning",
+  "preparingTool",
+  "responding",
+  "preparingDraft",
+  "checking",
+] as const;
+type ModelPhase = (typeof modelPhases)[number];
+const milestones = {
+  "attempt.accepted": "accepted",
+  "attempt.reconciled": "reconciled",
+  "delivery.review.started": "review",
+  "goal.completion.checked": "review",
+  "delivery.review.resumed": "rechecking",
+  "goal.completion.reopened": "rechecking",
+  "run.closing.blocked": "rechecking",
+  "retrieval.completion.reopened": "continuing",
+  "model.fallback": "fallback",
+  "output.truncated": "resuming",
+  "model.output_budget.adjusted": "resuming",
+} as const;
+export interface ProgressEntry {
+  sequence: number;
+  runId: string;
+  kind:
+    | ModelPhase
+    | (typeof milestones)[keyof typeof milestones]
+    | "analyzed"
+    | "retried"
+    | "toolAnchor"
+    | "resourceWait"
+    | "jobWait"
+    | "verification";
+  live?: boolean;
+  callId?: string;
+}
+interface ModelRequest {
+  id: string;
+  phase?: ProgressEntry;
+  reasoningAt?: number;
+}
 export interface Snapshot {
   contextUsage: ContextUsage | undefined;
   shortcutProposal: ShortcutProposal | undefined;
   messages: MessageInfo[];
   task: TaskInfo | undefined;
   stream: string;
+  progress: ProgressEntry[];
   contextActivities: ContextActivity[];
   toolActivities: ReadonlyMap<string, ToolActivity>;
   executionReviews: ExecutionReview[];
@@ -116,6 +161,7 @@ const empty: Snapshot = {
   messages: [],
   task: undefined,
   stream: "",
+  progress: [],
   contextActivities: [],
   toolActivities: new Map(),
   executionReviews: [],
@@ -141,6 +187,11 @@ class Session {
     Array<{ sequence: number; text: string }>
   >();
   private streamBoundaries = new Map<string, number>();
+  private messageEventBoundary = 0;
+  private visibleRuns = new Set<string>();
+  private progress = new Map<number, ProgressEntry>();
+  private progressStates = new Map<string, string>();
+  private activeRequests = new Map<string, ModelRequest>();
   private questions = new Map<string, string>();
   /** key = `${runId}:${requestId}`，只存 open 请求。 */
   private questionRequests = new Map<string, QuestionRequestInfo>();
@@ -176,6 +227,12 @@ class Session {
     this.snapshot = {
       ...this.snapshot,
       ...patch,
+      progress: [
+        ...this.progress.values(),
+        ...[...this.activeRequests.values()].flatMap((request) =>
+          request.phase ? [request.phase] : [],
+        ),
+      ],
       toolActivities: new Map(
         task ? this.toolActivities.get(task.id) : undefined,
       ),
@@ -189,6 +246,16 @@ class Session {
     // A snapshot from before the interrupt must not reopen the old waiting state.
     if (this.cancelledRuns.has(run.id) && isRunning(run))
       run = { ...run, state: "cancelling" };
+    // 已合并的历史快照不再逐条通知壳层。同版本下的取消与终态仍按状态合并。
+    if (
+      run.revision != null &&
+      previous &&
+      previous.revision === run.revision &&
+      previous.state === run.state &&
+      previous.error === run.error &&
+      previous.result === run.result
+    )
+      return;
     this.runs.set(run.id, run);
     this.pendingRuns.set(run.id, run);
     // 只有取消语义进 cancelledRuns；blocked/failed 等终态允许后续重试，
@@ -196,6 +263,7 @@ class Session {
     if (run.state === "cancelling" || run.state === "cancelled")
       this.cancelledRuns.add(run.id);
     if (!isRunning(run)) {
+      this.toolActivities.delete(run.id);
       this.approvals.delete(run.id);
       this.questions.delete(run.id);
       for (const key of [...this.questionRequests.keys()])
@@ -236,6 +304,91 @@ class Session {
       tools?.set(call.id, {
         ...call,
         state: result?.ok === false ? "failed" : "completed",
+      });
+    }
+  }
+  /** 阶段只使用事件类型与请求标识。旧轮次的草稿、推理和工具参数均不作为进展文案。 */
+  private acceptProgress({ runId, sequence, kind, data }: RunEvent) {
+    const callId = typeof data.callId === "string" ? data.callId : undefined;
+    const current = this.activeRequests.get(runId);
+    const id = typeof data.requestId === "string" ? data.requestId : "";
+    if (kind === "run.changed" || kind === "run.created") {
+      const state = String(data.state);
+      if (state !== this.progressStates.get(runId)) {
+        this.progressStates.set(runId, state);
+        const step =
+          state === "waitingResource"
+            ? "resourceWait"
+            : state === "waitingJob"
+              ? "jobWait"
+              : state === "verifying"
+                ? "verification"
+                : undefined;
+        if (step) this.progress.set(sequence, { sequence, runId, kind: step });
+      }
+      if (!isRunning(data as unknown as TaskInfo)) {
+        this.activeRequests.delete(runId);
+        this.streams.delete(runId);
+      }
+    }
+    if (kind === "model.progress" || kind === "assistant.delta") {
+      if (current && id && current.id !== id) this.streams.delete(runId);
+      const request: ModelRequest = current?.id === id ? current : { id };
+      this.activeRequests.set(runId, request);
+      if (kind === "model.progress") {
+        const phase = modelPhases.find((value) => data.phase === value);
+        if (!phase) return;
+        request.phase = {
+          sequence,
+          runId,
+          kind:
+            phase === "responding" && data.pendingReview
+              ? "preparingDraft"
+              : phase,
+          live: true,
+        };
+        if (phase === "reasoning") request.reasoningAt ??= sequence;
+        if (phase === "retrying")
+          this.progress.set(sequence, { sequence, runId, kind: "retried" });
+      }
+    }
+    if (kind === "goal.completion.started" && current) {
+      current.phase = { sequence, runId, kind: "checking", live: true };
+    }
+    if (
+      kind === "goal.completion.reopened" ||
+      kind === "run.closing.blocked" ||
+      kind === "retrieval.completion.reopened"
+    ) {
+      this.streams.delete(runId);
+    }
+    if (kind === "assistant.completed" || kind === "assistant.discarded") {
+      if (current && id && id !== current.id) return;
+      if (current?.reasoningAt && kind === "assistant.completed") {
+        this.progress.set(current.reasoningAt, {
+          sequence: current.reasoningAt,
+          runId,
+          kind: "analyzed",
+          ...(callId ? { callId } : {}),
+        });
+      }
+      this.activeRequests.delete(runId);
+      this.streams.delete(runId);
+    }
+    if (Object.hasOwn(milestones, kind)) {
+      this.progress.set(sequence, {
+        sequence,
+        runId,
+        kind: milestones[kind as keyof typeof milestones],
+        ...(callId ? { callId } : {}),
+      });
+    }
+    if (kind === "tool.started" && typeof data.id === "string") {
+      this.progress.set(sequence, {
+        sequence,
+        runId,
+        kind: "toolAnchor",
+        callId: data.id,
       });
     }
   }
@@ -320,7 +473,9 @@ class Session {
       });
   };
   private acceptHistory(messages: MessageInfo[]) {
+    this.visibleRuns.clear();
     for (const message of messages) {
+      if (message.runId) this.visibleRuns.add(message.runId);
       if (
         message.role !== "assistant" ||
         !message.runId ||
@@ -341,7 +496,7 @@ class Session {
     }
   }
   private streamFor(runId?: string) {
-    return runId
+    return runId && isRunning(this.runs.get(runId))
       ? (this.streams.get(runId) ?? []).map((part) => part.text).join("")
       : "";
   }
@@ -375,7 +530,9 @@ class Session {
   private async readHistory() {
     this.historyLoading = true;
     try {
-      return await api.conversation(this.id);
+      const history = await api.conversation(this.id);
+      this.messageEventBoundary = history.messageEventBoundary ?? 0;
+      return history;
     } finally {
       this.historyLoading = false;
     }
@@ -387,6 +544,11 @@ class Session {
     this.pendingRuns.clear();
     this.streams.clear();
     this.streamBoundaries.clear();
+    this.visibleRuns.clear();
+    this.messageEventBoundary = 0;
+    this.activeRequests.clear();
+    this.progress.clear();
+    this.progressStates.clear();
     this.questions.clear();
     this.questionRequests.clear();
     this.cancelledRuns.clear();
@@ -431,6 +593,9 @@ class Session {
             // 事件窗口被裁过，游标已经对不上：重取消息快照并从头续流。
             this.cursor = 0;
             this.streams.clear();
+            this.activeRequests.clear();
+            this.progress.clear();
+            this.progressStates.clear();
             this.contextActivities.clear();
             this.contextActivityBoundary = 0;
             this.toolActivities.clear();
@@ -440,10 +605,18 @@ class Session {
           let refresh = false;
           for (const event of batch.events) {
             if (event.sequence <= this.cursor) continue;
+            // 水位只覆盖持久化的聊天消息。进度、草稿、工具和交互请求始终逐条重放。
+            const unseen = event.sequence > this.messageEventBoundary;
+            this.acceptProgress(event);
             if (["run.created", "run.changed"].includes(event.kind)) {
               const run = event.data as unknown as TaskInfo;
               this.acceptRun(run);
-              refresh = true;
+              if (
+                unseen &&
+                (!isRunning(run) ||
+                  (run.state !== "queued" && !this.visibleRuns.has(run.id)))
+              )
+                refresh = true;
             }
             if (
               event.kind === "context.compaction.started" &&
@@ -483,10 +656,7 @@ class Session {
               });
               this.streams.set(event.runId, stream);
             }
-            if (event.kind === "assistant.completed") {
-              // Each completion closes only its own model response. A later
-              // delta in this batch belongs to the next response, not this one.
-              this.streams.delete(event.runId);
+            if (unseen && event.kind === "assistant.completed") {
               refresh = true;
             }
             if (event.kind === "shortcut.proposed")
@@ -527,6 +697,7 @@ class Session {
             )
               this.acceptToolActivity(event);
             if (
+              unseen &&
               [
                 "input.received",
                 "tool.completed",

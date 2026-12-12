@@ -38,6 +38,9 @@ import {
   useMessage,
 } from "@pudding/ui/overlay/Message";
 import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
+import { Dialog } from "@pudding/ui/overlay/Dialog";
+import { useLocale } from "../../appearance/locale";
+import { usePresence } from "@pudding/ui/motion";
 import type {
   Bootstrap,
   ExecutionReview,
@@ -162,6 +165,15 @@ export function ChatPage({
     loading,
   } = data;
   const busy = isRunning(task);
+  const en = useLocale() === "en";
+  const steering =
+    busy && task?.source?.kind === "agent" && !task?.shortcutConfiguration;
+  const [replaceTarget, setReplaceTarget] = useState<string>();
+  const [statusOpen, setStatusOpen] = useState(false);
+  const [showReviews, setShowReviews] = useState(false);
+  const [reviews, setReviews] = useState<ExecutionReview[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const reviewSequence = useRef(0);
   const draftKey = `pudding-draft:${conversationId ?? "new"}`;
   const prompt = useSyncExternalStore(
     subscribeToDrafts,
@@ -173,6 +185,12 @@ export function ChatPage({
   const inputId = useId();
   const [stopping, setStopping] = useState(false);
   const interrupting = stopping || task?.state === "cancelling";
+  const commandRow = useRef<HTMLDivElement>(null);
+  const showCommands = Boolean(steering && !interrupting) || reviews.length > 0;
+  const showRow = usePresence(showCommands, commandRow, {
+    y: 4,
+    duration: 180,
+  });
   // 工具名取自工具定义里的 label，没有 label 的不进表。
   const toolLabels = useMemo(
     () => ({
@@ -246,12 +264,69 @@ export function ChatPage({
   }, [onComposerDraft]);
   useEffect(() => {
     setStopping(false);
+    setReplaceTarget(undefined);
   }, [task?.id, busy]);
+  useEffect(() => {
+    setStatusOpen(false);
+  }, [conversationId]);
+  const refreshReviews = async (query = false) => {
+    const sequence = ++reviewSequence.current;
+    if (query) setRefreshing(true);
+    try {
+      const pending = await api.executionReviews(query);
+      if (sequence !== reviewSequence.current || !Array.isArray(pending))
+        return;
+      setReviews(pending);
+      if (query) {
+        if (conversationId) session(conversationId).refresh();
+        message.info(
+          pending.length
+            ? en
+              ? "Some actions still need confirmation."
+              : "仍有操作需要核对。"
+            : en
+              ? "No pending actions."
+              : "当前没有待核对的操作。",
+        );
+      }
+    } catch (error) {
+      if (query) message.error(readError(error));
+      else if (sequence === reviewSequence.current)
+        setReviews(data.executionReviews);
+    } finally {
+      if (query) setRefreshing(false);
+    }
+  };
+  const reviewKey = bootstrap.tasks
+    .filter((run) => run.state === "needsReview" || run.state === "cancelled")
+    .map((run) => run.id)
+    .join(",");
+  useEffect(() => {
+    void refreshReviews();
+    const onVisible = () => {
+      if (!document.hidden) void refreshReviews();
+    };
+    const timer =
+      reviews.length > 0 ? window.setInterval(onVisible, 15000) : undefined;
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      reviewSequence.current++;
+    };
+  }, [
+    conversationId,
+    busy,
+    reviewKey,
+    data.executionReviews.length,
+    reviews.length,
+    statusOpen,
+  ]);
   useEffect(() => {
     if (!busy && !approval && !questionRequests.length) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [busy, approval, questionRequests]);
+  }, [busy, approval, questionRequests.length]);
   const setDraft = (value: string) => {
     const submission = draftSubmissions.get(draftKey);
     if (submission) submission.edited = true;
@@ -343,23 +418,44 @@ export function ChatPage({
       node?.setSelectionRange(at + marker.length, at + marker.length);
     });
   };
-  // 发送即发起新请求：本轮仍在运行时由后端打断后接续，不排队；
-  // sending 只作防双击的事务守卫，不阻止编辑草稿或打开 + 菜单。
-  const send = async () => {
+  // 重试保留原目标和意图，防止丢失 ACK 后把同一条补充提交成新任务。
+  const send = async (replace = false) => {
     const value = prompt.trim();
     if (!value || sending || interrupting || !bootstrap.models.length) return;
+    if (steering && value === "/status") {
+      setShowReviews(false);
+      setStatusOpen(true);
+      setDraft("");
+      return;
+    }
     const origin = conversationId;
     const epoch = ++submissionEpoch.current;
     const retryKey = `${draftKey}:pending`;
-    let pending: { key: string; prompt: string } | undefined;
+    let pending:
+      | { key: string; prompt: string; target?: string; replace?: boolean }
+      | undefined;
     try {
       pending =
         JSON.parse(sessionStorage.getItem(retryKey) ?? "null") ?? undefined;
     } catch {
       /* 存的内容不是合法 JSON。 */
     }
-    const clientKey = pending?.prompt === value ? pending.key : createId();
-    const attempt = JSON.stringify({ key: clientKey, prompt: value });
+    const retry =
+      pending?.prompt === value && Boolean(pending.replace) === replace
+        ? pending
+        : undefined;
+    const clientKey = retry?.key ?? createId();
+    const target = retry
+      ? retry.target
+      : steering && !replace
+        ? task?.id
+        : undefined;
+    const attempt = JSON.stringify({
+      key: clientKey,
+      prompt: value,
+      target,
+      replace,
+    });
     sessionStorage.setItem(retryKey, attempt);
     const submission = { edited: false };
     draftSubmissions.set(draftKey, submission);
@@ -373,9 +469,14 @@ export function ChatPage({
         origin,
         clientKey,
         origin ? undefined : selectedModel,
-        true,
+        replace,
+        target,
       );
       session(run.conversationId).start();
+      if (target === run.id && current.current === origin) {
+        session(run.conversationId).refresh();
+        message.info(en ? "Added to the current task." : "已补充到当前任务。");
+      }
       const ownsDraft = draftSubmissions.get(draftKey) === submission;
       // 确认送达后清空这次发送的草稿，期间编辑过的内容留在输入框。
       if (
@@ -468,8 +569,7 @@ export function ChatPage({
     : question || questionRequests.length || approval
       ? undefined
       : phaseLabel(task);
-  // 等待用户作答/确认：输入框仍可编辑、发送即打断；这里只说明在等什么，
-  // 取消入口可用，文案换成「取消任务」。
+  // 追加要求不等于同意审批，审批保留独立入口。
   const waitingForUser = Boolean(
     question || questionRequests.length || approval,
   );
@@ -482,7 +582,11 @@ export function ChatPage({
       : "send";
   const actionLabel =
     composerAction === "send"
-      ? t.chat.send
+      ? steering
+        ? en
+          ? "Add to current task"
+          : "补充到当前任务"
+        : t.chat.send
       : interrupting
         ? t.chat.stopping
         : waitingForUser
@@ -506,7 +610,12 @@ export function ChatPage({
       const requestPad = requestDock
         ? parseFloat(getComputedStyle(requestDock).paddingTop) || 0
         : 0;
-      const available = wsH - dkH - waitH - requestPad;
+      const available =
+        wsH -
+        dkH -
+        waitH -
+        requestPad -
+        (commandRow.current?.offsetHeight ?? 0);
       const historyReserve = Math.min(
         160,
         Math.max(112, Math.floor(wsH * 0.18)),
@@ -529,7 +638,7 @@ export function ChatPage({
       cancelAnimationFrame(frame);
       ws.style.removeProperty("--pending-request-max-height");
     };
-  }, [waitingForUser]);
+  }, [waitingForUser, showRow]);
   // 结构化答复走专用 RPC；旧事件（无 journal 记录）保持 run.input 兼容。
   const answerQuestion = async (
     request: QuestionRequestInfo,
@@ -608,6 +717,7 @@ export function ChatPage({
               )}
               <div ref={flow} className="conversation-flow">
                 <Transcript
+                  progress={data.progress}
                   messages={messages}
                   stream={stream}
                   phase={phase}
@@ -627,13 +737,6 @@ export function ChatPage({
                   toolActivities={toolActivities}
                 />
                 {plan && <RunPlanCard plan={plan} />}
-                <ExecutionReviews
-                  reviews={data.executionReviews}
-                  labels={toolLabels}
-                  onResolved={() => {
-                    if (conversationId) session(conversationId).refresh();
-                  }}
-                />
               </div>
             </div>
           )}
@@ -651,6 +754,136 @@ export function ChatPage({
           </button>
         </div>
       )}
+      {showRow && (
+        <div ref={commandRow} className="run-commands" inert={!showCommands}>
+          {steering && (
+            <Button
+              variant="subtle"
+              onClick={() => {
+                setShowReviews(false);
+                setStatusOpen(true);
+              }}
+            >
+              {en ? "Progress" : "查看进度"}
+            </Button>
+          )}
+          {reviews.length > 0 && (
+            <Button
+              variant="subtle"
+              onClick={() => {
+                setShowReviews(true);
+                setStatusOpen(true);
+              }}
+            >
+              {en ? "Pending actions" : "待核对操作"}{" "}
+              <span className="tag">{reviews.length}</span>
+            </Button>
+          )}
+          {steering && canSendDraft && (
+            <Button
+              variant="subtle"
+              disabled={sending}
+              onClick={() => setReplaceTarget(task?.id)}
+            >
+              {en ? "Replace task" : "替换任务"}
+            </Button>
+          )}
+        </div>
+      )}
+      <Dialog
+        open={statusOpen}
+        onClose={() => setStatusOpen(false)}
+        className="run-status-dialog"
+        title={
+          showReviews
+            ? en
+              ? "Pending actions"
+              : "待核对操作"
+            : en
+              ? "Task activity"
+              : "任务进度"
+        }
+        compact
+        footer={
+          <>
+            {showReviews && reviews.some((review) => review.canQuery) && (
+              <Button
+                disabled={refreshing}
+                onClick={() => void refreshReviews(true)}
+              >
+                {refreshing
+                  ? en
+                    ? "Checking…"
+                    : "核对中…"
+                  : en
+                    ? "Check again"
+                    : "重新核对"}
+              </Button>
+            )}
+            <Button variant="primary" onClick={() => setStatusOpen(false)}>
+              {t.common.close}
+            </Button>
+          </>
+        }
+      >
+        <div className="run-status-body">
+          {task && !showReviews && (
+            <div role="status">
+              <strong>
+                {phaseLabel(task) ?? taskLabels[task.state] ?? t.chat.stop}
+              </strong>
+              <p>
+                {en ? "Tool calls" : "工具调用"}{" "}
+                {task.toolCalls ?? toolActivities.size}
+                {busy && (
+                  <>
+                    {" "}
+                    <span className="tag">
+                      {Math.floor(elapsed / 60)}
+                      {en ? "m " : " 分 "}
+                      {elapsed % 60}
+                      {en ? "s" : " 秒"}
+                    </span>
+                  </>
+                )}
+              </p>
+              {busy &&
+                [...toolActivities.values()]
+                  .filter((call) => call.state === "running")
+                  .map((call) => (
+                    <p key={call.id}>{toolLabels[call.name] ?? call.name}</p>
+                  ))}
+            </div>
+          )}
+          {showReviews && !reviews.length && (
+            <p>{en ? "No pending actions." : "没有待核对的操作。"}</p>
+          )}
+          <ExecutionReviews
+            reviews={showReviews ? reviews : []}
+            labels={toolLabels}
+            onResolved={() => {
+              if (conversationId) session(conversationId).refresh();
+              void refreshReviews();
+            }}
+          />
+        </div>
+      </Dialog>
+      <ConfirmDialog
+        open={Boolean(replaceTarget)}
+        title={en ? "Replace the current task?" : "替换当前任务？"}
+        confirmLabel={en ? "Stop and send" : "停止并发送"}
+        onClose={() => setReplaceTarget(undefined)}
+        onConfirm={() => {
+          if (replaceTarget === task?.id && busy) void send(true);
+          setReplaceTarget(undefined);
+        }}
+      >
+        <p>
+          {en
+            ? "This stops the current reply and starts a new task. External actions may still be running."
+            : "将停止本轮处理，用输入框里的内容开始新任务。已交给外部软件的操作可能仍在执行。"}
+        </p>
+      </ConfirmDialog>
       {/* 等待期间明示在等什么；ContextMeter（上下文用量）照常保留，不画 spinner。 */}
       {waitingForUser && (
         <p className="composer-waiting" role="status">
@@ -676,8 +909,13 @@ export function ChatPage({
             id={inputId}
             ref={textarea}
             aria-label={t.chat.message}
-            // 任意运行/等待态都保持可编辑：草稿随时可写，发送会打断上一轮。
-            placeholder={t.chat.composerPlaceholderNew}
+            placeholder={
+              steering
+                ? en
+                  ? "Add instructions to this task"
+                  : "补充要求，继续当前任务"
+                : t.chat.composerPlaceholderNew
+            }
             value={prompt}
             enterKeyHint={
               localStorage.getItem("pudding-send-key") === "modifier"
@@ -874,10 +1112,29 @@ function ExecutionReviews({
   const [selected, setSelected] = useState<ExecutionReview>();
   const [busy, setBusy] = useState(false);
   const formatTime = useTimestampFormatter();
+  const en = useLocale() === "en";
   const label = (review: ExecutionReview) => {
-    const tool = labels[review.tool] ?? t.chat.externalExecution;
+    const sources = en
+      ? {
+          chat: "Chat",
+          schedule: "Schedule",
+          shortcut: "Shortcut",
+          strategy: "Strategy",
+        }
+      : {
+          chat: "对话",
+          schedule: "定时任务",
+          shortcut: "快捷任务",
+          strategy: "策略",
+        };
+    const tool = [
+      review.sourceKind && sources[review.sourceKind],
+      labels[review.tool] ?? review.tool ?? t.chat.externalExecution,
+    ]
+      .filter(Boolean)
+      .join(" ");
     const time = formatTime(review.endedAt ?? undefined);
-    return time ? t.chat.executionAt(tool, time) : tool;
+    return [tool, time].filter(Boolean).join("  ");
   };
   const confirm = async () => {
     if (!selected || busy) return;
@@ -903,7 +1160,7 @@ function ExecutionReviews({
               variant="secondary"
               onClick={() => setSelected(review)}
             >
-              {t.chat.reviewExecution(label(review))}
+              {label(review)}
             </Button>
           ))}
         </div>
@@ -918,6 +1175,11 @@ function ExecutionReviews({
         onConfirm={() => void confirm()}
       >
         {selected && <p>{t.chat.externalEndNote(label(selected))}</p>}
+        {selected?.jobId && (
+          <p className="run-review-job">
+            {en ? "Task ID" : "任务编号"} {selected.jobId}
+          </p>
+        )}
       </ConfirmDialog>
     </>
   );

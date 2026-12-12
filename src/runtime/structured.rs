@@ -48,14 +48,16 @@ pub(super) fn memory(
         .collect::<Vec<_>>();
     let step = json!({"type":"object","additionalProperties":false,"required":["tool","action"],
         "properties":{"tool":{"type":"string","enum":tools},"methodId":{"type":["string","null"],"enum":method_ids},
-        "action":{"type":"string","minLength":1},"inputRoles":{"type":"object","additionalProperties":{"type":"string","minLength":1}}}});
+        "action":{"type":"string","minLength":1,"maxLength":200,"description":"这个入口能证明的稳定事实、通用条件或判断机制。省略本次实例、参数值和操作过程。"},
+        "inputRoles":{"type":"object","description":"仅说明字段之间的关系及通用取值来源，禁止保存具体值。","additionalProperties":{"type":"string","minLength":1}}}});
     let experience = json!({"type":"object","additionalProperties":false,"required":["intent","conditions","steps","verification","reuse"],
-        "properties":{"title":{"type":"string","minLength":1,"maxLength":24,"description":"简短的通用软件操作名称，不写单次任务或流程判断，例如兑换码输入、定时任务创建"},"intent":{"type":"string","minLength":1,"maxLength":160},"summary":{"type":"string","minLength":1,"maxLength":240},
+        "properties":{"title":{"type":"string","minLength":1,"maxLength":24,"description":"概括可迁移的能力或约束，省略本次对象与任务名称"},"intent":{"type":"string","minLength":1,"maxLength":160},"summary":{"type":"string","minLength":1,"maxLength":240},
           "keywords":strings(12),"conditions":required_strings(8),"verification":required_strings(8),"pitfalls":strings(8),"anchors":strings(6),
         "reuse":{"type":"object","additionalProperties":false,"required":["differentSituation","decision"],
-            "properties":{"differentSituation":{"type":"string","minLength":1,"maxLength":240},"decision":{"type":"string","minLength":1,"maxLength":240}}},
+            "properties":{"kind":{"type":"string","enum":["constraint","verification","compatibility","cause","procedure","instance"],"description":"区分可迁移的约束、核验、兼容性、原因，以及仅描述本次流程或实例的内容。"},
+            "differentSituation":{"type":"string","minLength":1,"maxLength":240},"decision":{"type":"string","minLength":1,"maxLength":240}}},
         "mergeInto":{"type":"string","minLength":1,"maxLength":80,"description":"覆盖同一发现的已有经验 id，必须来自 existingExperiences。新增时省略。"},
-        "steps":{"type":"array","minItems":1,"maxItems":6,"items":step}}});
+        "steps":{"type":"array","minItems":1,"maxItems":6,"description":"支撑同一判断的证据入口和条件，按需保留。不能照抄本次调用顺序或编写配置教程。","items":step}}});
     tool(
         "runtime.memory_experiences",
         "提交与真实用户目标相关的经验；没有实质增量时提交空 experiences",

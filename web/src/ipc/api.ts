@@ -249,6 +249,7 @@ export const api = {
     clientKey: string = createId(),
     modelId?: string | null,
     interruptActive?: boolean,
+    steerRunId?: string,
   ) =>
     invoke<TaskInfo>("task.submit", {
       prompt,
@@ -256,10 +257,14 @@ export const api = {
       ...(conversationId ? { conversationId } : {}),
       // 新对话里先挑好的模型随第一条消息一起生效；留空表示跟随默认模型。
       ...(modelId ? { modelId } : {}),
-      // 有本轮运行时由发送方打断后接续，而不是排队等旧回复结束。
+      ...(steerRunId ? { steerRunId } : {}),
       ...(interruptActive ? { interruptActive: true } : {}),
     }),
   task: (id: string) => invoke<TaskInfo>("task.get", { id }),
+  executionReviews: (refresh = false) =>
+    invoke<ExecutionReview[]>(
+      refresh ? "run.refreshExecutionReviews" : "run.executionReviews",
+    ),
   confirmExternalEnd: (runId: string, attemptId: string) =>
     invoke<{ released: boolean }>("run.confirmExternalEnd", {
       runId,
@@ -298,6 +303,7 @@ export const api = {
     invoke<{
       id: string;
       messages: MessageInfo[];
+      messageEventBoundary?: number;
       runs?: TaskInfo[];
       contextActivities?: import("./types").ContextActivity[];
       contextActivityBoundary?: number;

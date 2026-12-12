@@ -84,7 +84,44 @@ fn build_setup() {
     println!("cargo:rerun-if-changed=src/setup/ui.slint");
     println!("cargo:rerun-if-changed=src/setup/brand-avatar.png");
     println!("cargo:rerun-if-changed=assets/pudding-setup.rc");
-    slint_build::compile(root.join("src/setup/ui.slint")).expect("compiling native installer UI");
+    let generated = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    println!("cargo:rerun-if-changed=scripts/setup-font.mjs");
+    println!("cargo:rerun-if-changed=packages/ui/assets/fonts");
+    println!("cargo:rerun-if-changed=src/setup");
+    println!("cargo:rerun-if-changed=src/setup_app.rs");
+    println!("cargo:rerun-if-changed=src/webview_runtime.rs");
+    let mut sources = vec![
+        root.join("src/setup_app.rs"),
+        root.join("src/webview_runtime.rs"),
+    ];
+    for file in std::fs::read_dir(root.join("src/setup")).expect("安装模块目录") {
+        let path = file.expect("读取安装模块").path();
+        if matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("rs" | "slint")
+        ) {
+            sources.push(path);
+        }
+    }
+    let status = std::process::Command::new(if cfg!(windows) { "pnpm.cmd" } else { "pnpm" })
+        .current_dir(&root)
+        .args(["exec", "node", "scripts/setup-font.mjs"])
+        .args(sources)
+        .status()
+        .expect("运行 Pudding UI 安装字体构建");
+    assert!(status.success(), "生成安装字体失败");
+    println!("cargo:rerun-if-changed=packages/ui/src/styles.css");
+    let css = std::fs::read_to_string(root.join("packages/ui/src/styles.css"))
+        .expect("Pudding UI 的主题变量不可用");
+    std::fs::write(generated.join("pudding-theme.slint"), setup_theme(&css))
+        .expect("生成安装器主题");
+    slint_build::compile_with_config(
+        root.join("src/setup/ui.slint"),
+        slint_build::CompilerConfiguration::new()
+            .with_include_paths(vec![generated])
+            .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles),
+    )
+    .expect("compiling native installer UI");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rustc-link-arg-bin=pudding-setup=/MANIFEST:EMBED");
         println!(
@@ -100,6 +137,74 @@ fn build_setup() {
         .manifest_required()
         .expect("compiling installer resources");
     }
+}
+
+/// 原生窗口只读取共用 UI 的常量，不需要浏览器或运行时 CSS 解析。
+#[cfg(feature = "setup")]
+fn setup_theme(css: &str) -> String {
+    fn rule<'a>(css: &'a str, selector: &str) -> &'a str {
+        css.split_once(selector)
+            .and_then(|(_, s)| s.split_once('}'))
+            .map(|(body, _)| body)
+            .unwrap_or_else(|| panic!("缺少 UI 选择器 {selector}"))
+    }
+    fn token<'a>(body: &'a str, name: &str) -> &'a str {
+        body.lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix(name)
+                    .and_then(|rest| rest.strip_prefix(':'))
+                    .map(|s| s.trim().trim_end_matches(';'))
+            })
+            .unwrap_or_else(|| panic!("缺少 UI 变量 {name}"))
+    }
+    let light = rule(css, ":root {");
+    let dark = rule(css, r#":root[data-theme="dark"] {"#);
+    let mut source =
+        String::from("export global PuddingTheme {\n in-out property <bool> dark: false;\n");
+    for name in [
+        "surface",
+        "text",
+        "secondary",
+        "muted",
+        "border",
+        "border-strong",
+        "subtle",
+        "hover",
+        "selected",
+        "sidebar",
+        "accent",
+        "inverse",
+    ] {
+        let key = format!("--{name}");
+        source.push_str(&format!(
+            "out property <color> {name}: dark ? {} : {};\n",
+            token(dark, &key),
+            token(light, &key)
+        ));
+    }
+    for name in [
+        "control-height",
+        "layout-radius",
+        "font-body",
+        "font-meta",
+        "font-section",
+        "font-page",
+        "motion-fast",
+        "motion-base",
+    ] {
+        let ty = if name.starts_with("motion-") {
+            "duration"
+        } else {
+            "length"
+        };
+        source.push_str(&format!(
+            "out property <{ty}> {name}: {};\n",
+            token(light, &format!("--{name}"))
+        ));
+    }
+    source.push_str("}\n");
+    source
 }
 
 fn windows_version_macros() -> [String; 2] {

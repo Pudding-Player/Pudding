@@ -12,6 +12,77 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::OnceLock, time::Duration};
 use tokio_util::sync::CancellationToken;
 
+/// 各协议都只向调用者公开正文与阶段。推理、签名和半截工具参数只交解码器。
+pub enum StreamEvent<'a> {
+    Phase(&'static str),
+    Text(&'a str),
+}
+
+fn text_only(
+    mut emit: impl FnMut(&str) -> Result<()>,
+) -> impl FnMut(StreamEvent<'_>) -> Result<()> {
+    move |event| match event {
+        StreamEvent::Text(text) => emit(text),
+        StreamEvent::Phase(_) => Ok(()),
+    }
+}
+
+/// 一个模型请求只拥有自己的临时正文。检索续读、交付复核、重试或取消
+/// 均可提前离开当前分支，未提交的请求在离开时统一通知订阅者移除预览。
+pub(super) struct Draft {
+    journal: std::sync::Arc<super::store::journal::Journal>,
+    run: super::types::Run,
+    request: String,
+    committed: bool,
+}
+
+impl Draft {
+    pub(super) fn new(
+        journal: &std::sync::Arc<super::store::journal::Journal>,
+        run: &super::types::Run,
+        request: &str,
+    ) -> Self {
+        Self {
+            journal: journal.clone(),
+            run: run.clone(),
+            request: request.into(),
+            committed: false,
+        }
+    }
+
+    pub(super) fn event(&self, mut data: Value) -> Value {
+        data["requestId"] = json!(self.request);
+        data["turn"] = json!(self.run.decisions);
+        data
+    }
+
+    pub(super) fn commit(&mut self, data: Value) -> Result<()> {
+        self.journal
+            .emit(&self.run, "assistant.completed", self.event(data))?;
+        self.mark_committed();
+        Ok(())
+    }
+
+    /// 最终正文由总结事务与运行终态一起写入；这里不能再次发送完成事件。
+    pub(super) fn mark_committed(&mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for Draft {
+    fn drop(&mut self) {
+        if !self.committed
+            && let Err(error) = self.journal.emit(
+                &self.run,
+                "assistant.discarded",
+                json!({"requestId":self.request,"turn":self.run.decisions}),
+            )
+        {
+            log::warn!("记录模型草稿失效失败：{error}");
+        }
+    }
+}
+
 fn model_output_error(value: &Value) -> Option<Error> {
     (value["error"]["type"] == "invalid_model_output" && value["error"]["tools_executed"] == false)
         .then(|| {
@@ -61,6 +132,17 @@ pub async fn complete_with_allowed(
     cancel: &CancellationToken,
     emit: impl FnMut(&str) -> Result<()>,
 ) -> Result<ModelResponse> {
+    complete_with_progress(config, messages, tools, allowed, cancel, text_only(emit)).await
+}
+
+pub async fn complete_with_progress(
+    config: ModelConfig,
+    messages: &[Message],
+    tools: &[ToolDefinition],
+    allowed: Option<&[String]>,
+    cancel: &CancellationToken,
+    emit: impl FnMut(StreamEvent<'_>) -> Result<()>,
+) -> Result<ModelResponse> {
     complete_request(config, messages, tools, allowed, None, cancel, emit).await
 }
 
@@ -78,7 +160,7 @@ pub(super) async fn complete_tool(
         None,
         Some(&tool.name),
         cancel,
-        emit,
+        text_only(emit),
     )
     .await
 }
@@ -90,7 +172,7 @@ async fn complete_request(
     allowed: Option<&[String]>,
     required: Option<&str>,
     cancel: &CancellationToken,
-    emit: impl FnMut(&str) -> Result<()>,
+    emit: impl FnMut(StreamEvent<'_>) -> Result<()>,
 ) -> Result<ModelResponse> {
     let started = std::time::Instant::now();
     let logged = format!("{}（{}）", config.model, config.protocol);
@@ -154,7 +236,7 @@ async fn complete_inner(
     allowed: Option<&[String]>,
     required: Option<&str>,
     cancel: &CancellationToken,
-    mut emit: impl FnMut(&str) -> Result<()>,
+    mut emit: impl FnMut(StreamEvent<'_>) -> Result<()>,
 ) -> Result<ModelResponse> {
     // Anthropic 要求显式上限；可省略的协议沿用用户配置或服务端默认值。
     // 上下文预留是预算估计，不能冒充模型的生成上限。
@@ -218,6 +300,7 @@ async fn complete_inner(
     // 只在收到响应体之前重试。已经开始的流不重放：它的工具参数与正文可能已被观测。
     let mut attempt = 0;
     let response = loop {
+        emit(StreamEvent::Phase("requesting"))?;
         let request = req
             .try_clone()
             .ok_or_else(|| Error::Config("模型请求无法重试".into()))?;
@@ -275,6 +358,7 @@ async fn complete_inner(
             break result?;
         };
         attempt += 1;
+        emit(StreamEvent::Phase("retrying"))?;
         let delay =
             if response.is_some_and(|response| response.headers().contains_key("retry-after")) {
                 delay
@@ -331,6 +415,7 @@ async fn complete_inner(
     } else {
         super::trace::BodyTrace::from_upstream()
     };
+    emit(StreamEvent::Phase("receiving"))?;
     if !content_type.contains("event-stream") && !content_type.contains("ndjson") {
         let raw = read_json_with_trace(response, cancel, body_trace.as_mut()).await?;
         let mut result = parse_response(config.protocol, &raw)?;
@@ -340,13 +425,23 @@ async fn complete_inner(
             }
         }
         validate(&result)?;
-        emit(&result.text)?;
+        if result.reasoning.is_some() {
+            emit(StreamEvent::Phase("reasoning"))?;
+        }
+        if !result.tool_calls.is_empty() {
+            emit(StreamEvent::Phase("preparingTool"))?;
+        }
+        if !result.text.is_empty() {
+            emit(StreamEvent::Phase("responding"))?;
+            emit(StreamEvent::Text(&result.text))?;
+        }
         return Ok(result);
     }
     let mut stream = response.bytes_stream();
     let mut pending = Vec::new();
     let mut decoder = Decoder::new(config.protocol);
     let mut upstream_sequence = 0;
+    let mut phase = "receiving";
     let content_idle = tokio::time::sleep(idle);
     tokio::pin!(content_idle);
     'frames: loop {
@@ -413,8 +508,22 @@ async fn complete_inner(
                     .as_mut()
                     .reset(tokio::time::Instant::now() + idle);
             }
-            if let Some(delta) = decoder.push(raw)? {
-                emit(&delta)?;
+            let stage = frame_phase(config.protocol, &raw);
+            let delta = decoder.push(raw)?;
+            // 同一帧可能同时携带推理及正文，避免为每个片段往返切换、重复写库。
+            if let Some(next) = stage
+                && phase != next
+                && (delta.is_none() || phase != "responding")
+            {
+                phase = next;
+                emit(StreamEvent::Phase(next))?;
+            }
+            if let Some(delta) = delta {
+                if phase != "responding" {
+                    phase = "responding";
+                    emit(StreamEvent::Phase(phase))?;
+                }
+                emit(StreamEvent::Text(&delta))?;
             }
             if decoder.completed
                 && matches!(
@@ -463,6 +572,59 @@ fn model_http_client(idle: Duration) -> Result<reqwest::Client> {
         clients.insert(idle, client.clone());
     }
     Ok(client)
+}
+
+fn frame_phase(protocol: ModelProtocol, frame: &Value) -> Option<&'static str> {
+    let (reasoning, tool) = match protocol {
+        ModelProtocol::AnthropicMessages => {
+            let kind = frame["delta"]["type"]
+                .as_str()
+                .or_else(|| frame["content_block"]["type"].as_str())?;
+            (
+                matches!(kind, "thinking" | "redacted_thinking" | "thinking_delta"),
+                matches!(kind, "tool_use" | "input_json_delta"),
+            )
+        }
+        ModelProtocol::OpenaiChat => {
+            let delta = &frame["choices"][0]["delta"];
+            (
+                ["reasoning_content", "reasoning"]
+                    .iter()
+                    .any(|key| delta[*key].as_str().is_some_and(|text| !text.is_empty())),
+                delta["tool_calls"]
+                    .as_array()
+                    .is_some_and(|v| !v.is_empty()),
+            )
+        }
+        ModelProtocol::OpenaiResponses => {
+            let kind = frame["type"].as_str()?;
+            (
+                kind.starts_with("response.reasoning") || frame["item"]["type"] == "reasoning",
+                kind.starts_with("response.function_call_arguments.")
+                    || frame["item"]["type"] == "function_call",
+            )
+        }
+        ModelProtocol::Gemini => {
+            let parts = frame["candidates"][0]["content"]["parts"].as_array()?;
+            (
+                parts.iter().any(|part| part["thought"] == true),
+                parts.iter().any(|part| part["functionCall"].is_object()),
+            )
+        }
+        ModelProtocol::OllamaChat => (
+            frame["message"]["thinking"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            frame["message"]["tool_calls"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty()),
+        ),
+    };
+    if tool {
+        Some("preparingTool")
+    } else {
+        reasoning.then_some("reasoning")
+    }
 }
 
 fn advances_generation(protocol: ModelProtocol, frame: &Value) -> bool {
@@ -730,15 +892,15 @@ struct ReasoningBlock {
 impl ReasoningBlock {
     fn new(block: Value) -> Self {
         Self {
+            text: block["thinking"].as_str().unwrap_or_default().into(),
+            signature: block["signature"].as_str().unwrap_or_default().into(),
             block,
-            text: String::new(),
-            signature: String::new(),
         }
     }
 
     /// 提供方跳过起始帧、直接送增量帧时的占位块。
     fn orphan() -> Self {
-        Self::new(json!({"type":"thinking","thinking":"","signature":""}))
+        Self::new(json!({"type":"thinking","thinking":""}))
     }
 }
 
@@ -807,10 +969,10 @@ impl Pending {
                     if block["type"] == "thinking"
                         && let Some(map) = block.as_object_mut()
                     {
-                        // 无条件写入：提供方可能在起始帧里省略 signature，
-                        // 只经 `signature_delta` 给出。
                         map.insert("thinking".into(), json!(r.text));
-                        map.insert("signature".into(), json!(r.signature));
+                        if !r.signature.is_empty() {
+                            map.insert("signature".into(), json!(r.signature));
+                        }
                     }
                     // `redacted_thinking` 只有 `data`，原样回传。
                     blocks.push(block);
@@ -959,13 +1121,18 @@ impl Decoder {
                     let index = v["index"].as_u64().unwrap_or(0) as usize;
                     let b = &v["content_block"];
                     match b["type"].as_str().unwrap_or("") {
+                        "text" => delta = b["text"].as_str().unwrap_or_default().into(),
                         "tool_use" => {
                             self.calls.insert(
                                 index,
                                 (
                                     b["id"].as_str().unwrap_or("").into(),
                                     b["name"].as_str().unwrap_or("").into(),
-                                    String::new(),
+                                    b["input"]
+                                        .as_object()
+                                        .filter(|map| !map.is_empty())
+                                        .map(|_| b["input"].to_string())
+                                        .unwrap_or_default(),
                                 ),
                             );
                         }
@@ -1023,7 +1190,7 @@ impl Decoder {
             ModelProtocol::Gemini => {
                 let c = &v["candidates"][0];
                 for p in c["content"]["parts"].as_array().into_iter().flatten() {
-                    // 思考文本不进 `delta`，只留给界面。
+                    // 思考文本不进正文，只保留协议所需载荷。
                     if p["thought"] == true {
                         if let (Some(s), Pending::Gemini { text, .. }) =
                             (p["text"].as_str(), &mut self.pending)
@@ -1067,7 +1234,7 @@ impl Decoder {
             }
             ModelProtocol::OllamaChat => {
                 delta = v["message"]["content"].as_str().unwrap_or("").into();
-                // 只为界面：Ollama 不要求回传思考内容。
+                // Ollama 不要求回传思考内容。
                 if let Some(thinking) = v["message"]["thinking"].as_str() {
                     self.push_reasoning_text(thinking);
                 }

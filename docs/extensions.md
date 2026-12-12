@@ -254,9 +254,72 @@ BGI 桥仓的 `plugins/bgi` 清单使用 schemaVersion 2，`entry.run` 指向包
 
 显式设置模型配置路径、模型 ID、阶段名以及 `PUDDING_TEST_ROOT`（当前仓库内 `target/.tmp/currencywars-agent` 的绝对路径），并将工具临时变量指向该根，再运行 `cargo test --no-default-features --lib live_glm_currencywars_isolated_plugins -- --ignored --nocapture`。报告固定为 `target/reports/currencywars-agent.json`，保留不同阶段的原始记录；结束后清理隔离根。同一测试 EXE 仍在运行时不得重建它，避免 Windows 文件占用。单一问法通过不能代表所有问法和真实宿主通过。
 
-插件写工具在调用动作之前明确拒绝时，可返回 `{"submissionStatus":"notSubmitted","error":{"code":"…","message":"…"}}`。MCP 工具通过 `isError: true` 与 `structuredContent` 传递该回执。运行时记录未提交、释放本次执行占用并交给模型解释。该回执不能同时返回 `accepted:true` 或 `jobId`。仅有 HTTP 409、`executed:false`、超时或断线均不构成未提交证明，仍保留结果未知与防重放约束。三月七桥仅为已核实在动作之前拒绝的错误码发出该回执。
+## 生命周期与交付检查
 
-插件提交前的资源排队使用对话的空闲时限，超时回报本次未提交。占锁的前一次操作已经待核对时立即回报。提交后的插件执行和等待保留空闲预算。声明 `verification: "job"` 的写工具在同一次调用中等待提供方的任务结果。MCP 执行等待提供方返回、连接结束或用户取消。结果未知时保留执行记录和资源占用，并交给对话继续核对。本轮后续插件写入等待核对。已收到的执行结果和占用释放在同一笔事务中保存。启动时会回收旧数据库中已有确定终态的占用。仍在运行的任务、仅启动或提交的回执保留占用。外部操作确实结束后，可在来源对话逐项确认并释放对应占用。业务结果继续保留原核对状态。PowerShell 命令默认等到退出或用户停止。需要限制单条命令的运行时间时可指定 `timeoutMs`。
+原有运行、审批、工具调用、恢复和结束事件继续使用。普通对话可以向同一次运行追加要求，`runId` 保持不变，`goalRevision` 递增。使用 `/status` 或「查看进度」只读取状态，不改目标。只有明确替换任务才会请求中断旧运行。
+
+使用适配器的 `capabilities/list.hookEvents` 声明订阅，再通过 `hooks/handle` 接收事件。也可在配置的 `hooks` 中登记仅本机回环的 HTTP 接口。已有的 `beforeToolUse`、`beforePlanCommit` 和通道交付复核仍按原契约执行。
+
+| 事件 | 触发点与用途 |
+| --- | --- |
+| `afterToolUse`、`toolUseFailed` | 工具返回时观察调用。携带调用标识、工具名、目标修订、结果摘要哈希与核验状态。观察者报错不会重试已经派发的操作。 |
+| `beforeRunComplete` | 普通 Agent 准备提交最终正文时检查候选答复。包含 `candidate`、`turn`、`goalRevision`、`previousBlocks` 和目标回执列表。回执仅传标识、工具、影响范围和结论。只给受信任的本机观察者订阅该事件，候选答复可能含用户内容。 |
+| `runCompleted`、`runNeedsReview` | 运行终态通知。以事件中的实际状态区分回答、部分完成、成功、失败和取消。 |
+
+例如本机调试服务可以按下列配置参与结束检查。
+
+```json
+{"id":"completion-review","event":"beforeRunComplete","url":"http://127.0.0.1:8410/review","canBlock":true,"canAppendContext":true,"timeoutMs":3000}
+```
+
+允许交付时返回 `{}`。需要补查时返回 `{"blocked":true,"reason":"缺少最终状态回读","context":["核对原操作的结果，不要重复派发。"]}`。回调只能指出缺口，不能扩大权限。HTTP 的两个能力分别由配置授权。相同目标修订最多接受三次继续请求，持续否决会转为待核对。调试时查阅 `run.closing.blocked`、`run.closing.accepted` 与 `goal.completion.*`。已发送的通道消息和固定工作流不通过这个正文钩子重放。
+
+## 写入互斥与作业核对
+
+对话、快捷任务与定时任务按同一份 `toolExecution` 声明争用资源。各入口使用同一个插件 ID 和固定资源名，才能保护同一目标。
+
+| 并发声明 | 互斥范围 |
+| --- | --- |
+| `"concurrency": "serial"` | 缺省按插件串行。无关插件可以独立写入。 |
+| `"concurrency": "gameExclusive"` 或 `"effect": "gameWrite"` | 游戏输入共享桌面执行权。同一插件的普通串行写入也进入这条队列，以覆盖动态写入口。 |
+| `"concurrency": "resourceExclusive", "leaseScope": "settings"` | 仅与同插件、同名资源互斥。只给确实可以独立执行的操作声明专属范围。空范围回到插件或游戏队列。 |
+
+旧版留下的全局写入占用继续保护原来的执行范围。普通调用在提交前按对话空闲时限排队，超过时限返回未提交。绑定定时任务遇到资源忙时直接返回本项未提交。若原作业待核对，运行时会先查一次，拿到终态后再争用资源。
+
+插件在派发前确认拒绝写请求时，可返回 `{"submissionStatus":"notSubmitted","error":{"code":"…","message":"…"}}`。MCP 工具通过 `isError: true` 与 `structuredContent` 传递该回执。运行时记录未提交、释放本次占用并交给模型解释。回执不能同时包含 `accepted:true` 或 `jobId`。仅有 HTTP 409、`executed:false`、超时或断线都不能证明请求未提交。已收到作业标识时优先核对原作业。
+
+### MCP 作业受理通知
+
+声明 `verification: "job"` 的写工具在同一次调用内等待作业回执。等待期间保留对话的空闲预算，MCP 请求仍遵守服务与工具各自的 `timeoutMs`。插件可按以下方式让宿主在中途断线后找回作业。
+
+1. 在握手的 `capabilities.experimental["io.pudding/execution"]` 中声明 `{"jobReader":"job.get"}`。值是服务端工具原名。清单必须把查询工具声明为 `effect: "readOnly"`、`unattended: "allowed"`、`modelUsage: "none"`，并保持 `effectIsDynamic: false`。
+2. 写请求的 `params._meta["io.pudding/execution"]` 带有 `reportAcceptance: true` 时，取出其中的 `callId`。外部系统受理后，立即用原请求的 `progressToken` 发送一次 `notifications/progress`。继续等待原作业并返回最终结果。旧版客户端未请求通知时沿用原调用方式。
+3. 宿主将受理凭据与本次执行记录一起保存。查询工具接收 `{"jobId":"job-42"}`，返回同一个 `jobId`、`instanceId`、`state` 和 `verification`。提供者、版本或作业身份不匹配时，保留原占用。旧服务在受理和查询两端均省略实例标识时仍可按作业标识匹配。
+
+示例通知中的 `callId` 和 `progressToken` 均来自本次请求。
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "notifications/progress",
+  "params": {
+    "progressToken": 7,
+    "progress": 1,
+    "_meta": {
+      "io.pudding/execution": {
+        "callId": "75f1880f-aab9-4a15-8395-10db08be717e",
+        "accepted": true,
+        "jobId": "job-42",
+        "instanceId": "worker-3"
+      }
+    }
+  }
+}
+```
+
+原请求中断、取消后没有终态、恢复运行或遇到待核对占用时，宿主可发起独立的只读查询。桌面端也会在启动时和随后每 30 秒核对仍持有占用的已结束运行。只查询已启用且已登记查询工具的插件。一次查询最多等待 3 秒。查询失败、作业仍在运行或返回 `termination: "unconfirmed"` 时保留占用，绝不因时间流逝而重放或强制释放。明确的作业终态包括 `completed`、`failed`、`cancelled` 和 `interrupted`。核对只释放原持有者的占用，已经结束的运行保留原业务结论。无法自动核实时，可在确认外部操作确实结束后逐项人工释放。
+
+PowerShell 命令默认等待进程退出或用户停止。需要限制单条命令的运行时间时可指定 `timeoutMs`。
 
 对声明不可重试的写工具，明确未提交后，同一目标版本、步骤、工具契约和相同参数不会再次派发；执行器直接保留拒绝原因结束，不依赖模型自行记住限制。参数或用户目标变化后重新校验，既定独立步骤使用各自的步骤标识。
 

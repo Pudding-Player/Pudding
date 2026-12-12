@@ -4,31 +4,14 @@ export struct SetupRow {
     value: string,
 }
 
+import { PuddingTheme } from "pudding-theme.slint";
+import "pudding-setup.ttf";
+
 global SetupTheme {
-    out property <color> background: #1b1b1b;
-    out property <color> foreground: #e9e9e9;
-    out property <color> secondary: #b4b4b4;
-    out property <color> muted: #a0a0a0;
-    out property <color> line: #303030;
-    out property <color> line-strong: #494949;
-    out property <color> soft: #222222;
-    out property <color> hover: #262626;
-    out property <color> selected: #3d3d3d;
-    out property <color> rail: #151515;
-    out property <color> on-primary: #ffffff;
-    out property <color> primary: #fa7924;
-    out property <color> primary-hover: #ff8a2c;
+    out property <color> primary-hover: PuddingTheme.accent.brighter(10%);
     out property <color> error: #b64c35;
-    out property <color> selection: #2f4f78;
-    out property <color> selection-ink: #f2f5f8;
-    out property <length> control-height: 36px;
-    out property <length> layout-radius: 16px;
-    out property <length> font-body: 15px;
-    out property <length> font-meta: 14px;
-    out property <length> font-section: 18px;
-    out property <length> font-page: 24px;
-    out property <duration> motion-fast: 120ms;
-    out property <duration> motion-base: 240ms;
+    out property <color> selection: PuddingTheme.dark ? #2f4f78 : #b7d3f5;
+    out property <color> selection-ink: PuddingTheme.dark ? #f2f5f8 : #10131a;
 }
 
 component SetupActionFocus inherits FocusScope {
@@ -60,17 +43,17 @@ component SetupButton inherits Rectangle {
     in property <bool> quiet;
     in property <bool> enabled: true;
     in property <bool> folder-icon;
-    in property <length> label-size: SetupTheme.font-body;
+    in property <length> label-size: PuddingTheme.font-body;
     callback clicked();
-    width: max(SetupTheme.control-height, label.preferred-width + 2 * root.side-padding + (root.folder-icon ? 23px : 0px));
-    height: SetupTheme.control-height;
+    width: max(PuddingTheme.control-height, label.preferred-width + 2 * root.side-padding + (root.folder-icon ? 23px : 0px));
+    height: PuddingTheme.control-height;
     horizontal-stretch: 0;
     vertical-stretch: 0;
     opacity: root.enabled ? 1 : 0.4;
-    animate opacity { duration: SetupTheme.motion-fast; easing: ease-out; }
+    animate opacity { duration: PuddingTheme.motion-fast; easing: ease-out; }
     property <length> side-padding: root.quiet ? 13px : 16px;
     property <float> visual-scale: root.enabled && area.pressed ? 0.975 : 1;
-    animate visual-scale { duration: SetupTheme.motion-fast; easing: ease-out; }
+    animate visual-scale { duration: PuddingTheme.motion-fast; easing: ease-out; }
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
@@ -83,13 +66,13 @@ component SetupButton inherits Rectangle {
         height: root.height * root.visual-scale;
         border-radius: self.height / 2;
         border-width: 1px;
-        border-color: root.primary || root.quiet ? transparent : SetupTheme.line-strong;
+        border-color: root.primary || root.quiet ? transparent : PuddingTheme.border-strong;
         background: root.primary
-            ? (root.enabled && area.has-hover ? SetupTheme.primary-hover : SetupTheme.primary)
-            : root.enabled && area.pressed ? SetupTheme.selected
-            : root.enabled && area.has-hover ? SetupTheme.hover
-            : root.quiet ? transparent : SetupTheme.background;
-        animate background { duration: SetupTheme.motion-fast; easing: ease-out; }
+            ? (root.enabled && area.has-hover ? SetupTheme.primary-hover : PuddingTheme.accent)
+            : root.enabled && area.pressed ? PuddingTheme.selected
+            : root.enabled && area.has-hover ? PuddingTheme.hover
+            : root.quiet ? transparent : PuddingTheme.surface;
+        animate background { duration: PuddingTheme.motion-fast; easing: ease-out; }
 
         HorizontalLayout {
             x: (parent.width - self.width) / 2; y: 0px;
@@ -101,13 +84,13 @@ component SetupButton inherits Rectangle {
                 y: (parent.height - 16px) / 2;
                 width: 16px; height: 16px;
                 viewbox-width: 24; viewbox-height: 24;
-                stroke: SetupTheme.foreground; stroke-width: 1.8px;
+                stroke: PuddingTheme.text; stroke-width: 1.8px;
                 commands: "M 3 7 V 5 A 2 2 0 0 1 5 3 H 9 L 12 6 H 19 A 2 2 0 0 1 21 8 V 9 M 3 7 H 8 L 11 10 H 21 L 18 21 H 2 Z";
             }
             label := Text {
                 text: root.text;
                 font-size: root.label-size; font-weight: 500;
-                color: root.primary ? SetupTheme.on-primary : root.quiet ? SetupTheme.secondary : SetupTheme.foreground;
+                color: root.primary ? PuddingTheme.inverse : root.quiet ? PuddingTheme.secondary : PuddingTheme.text;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -118,9 +101,9 @@ component SetupButton inherits Rectangle {
         width: root.width + 10px; height: root.height + 10px;
         border-radius: self.height / 2;
         border-width: 2px;
-        border-color: SetupTheme.secondary;
+        border-color: PuddingTheme.secondary;
         opacity: root.enabled && keyboard.focus-visible ? 1 : 0;
-        animate opacity { duration: SetupTheme.motion-fast; easing: ease-out; }
+        animate opacity { duration: PuddingTheme.motion-fast; easing: ease-out; }
     }
     keyboard := SetupActionFocus {
         enabled: root.enabled;
@@ -139,7 +122,7 @@ component SetupCheckbox inherits Rectangle {
     in-out property <bool> checked;
     height: 28px;
     opacity: root.enabled ? 1 : 0.4;
-    animate opacity { duration: SetupTheme.motion-fast; easing: ease-out; }
+    animate opacity { duration: PuddingTheme.motion-fast; easing: ease-out; }
     forward-focus: keyboard;
     accessible-role: checkbox;
     accessible-label: root.text;
@@ -152,31 +135,31 @@ component SetupCheckbox inherits Rectangle {
         x: 0px; y: (parent.height - self.height) / 2;
         width: 18px; height: 18px;
         border-radius: 5px; border-width: 1px;
-        border-color: root.checked ? SetupTheme.primary : area.has-hover ? SetupTheme.muted : SetupTheme.line-strong;
-        background: root.checked ? SetupTheme.primary : SetupTheme.background;
-        animate background, border-color { duration: SetupTheme.motion-fast; easing: ease-out; }
+        border-color: root.checked ? PuddingTheme.accent : area.has-hover ? PuddingTheme.muted : PuddingTheme.border-strong;
+        background: root.checked ? PuddingTheme.accent : PuddingTheme.surface;
+        animate background, border-color { duration: PuddingTheme.motion-fast; easing: ease-out; }
         Path {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             width: root.checked ? 12px : 9px; height: self.width;
             viewbox-width: 16; viewbox-height: 16;
-            stroke: SetupTheme.on-primary; stroke-width: 2.7px;
+            stroke: PuddingTheme.inverse; stroke-width: 2.7px;
             commands: "M 2 8 L 6 12 L 14 4";
             opacity: root.checked ? 1 : 0;
-            animate width { duration: SetupTheme.motion-base; easing: ease-out; }
-            animate opacity { duration: SetupTheme.motion-fast; easing: ease-out; }
+            animate width { duration: PuddingTheme.motion-base; easing: ease-out; }
+            animate opacity { duration: PuddingTheme.motion-fast; easing: ease-out; }
         }
     }
     Rectangle {
         x: box.x - 4px; y: box.y - 4px;
         width: box.width + 8px; height: box.height + 8px;
-        border-radius: 9px; border-width: 2px; border-color: SetupTheme.secondary;
+        border-radius: 9px; border-width: 2px; border-color: PuddingTheme.secondary;
         opacity: root.enabled && keyboard.focus-visible ? 1 : 0;
-        animate opacity { duration: SetupTheme.motion-fast; easing: ease-out; }
+        animate opacity { duration: PuddingTheme.motion-fast; easing: ease-out; }
     }
     Text {
         x: 26px; y: 0px; width: parent.width - 26px; height: parent.height;
-        text: root.text; color: SetupTheme.foreground;
-        font-size: SetupTheme.font-body;
+        text: root.text; color: PuddingTheme.text;
+        font-size: PuddingTheme.font-body;
         vertical-alignment: center;
     }
     keyboard := SetupActionFocus {
@@ -197,9 +180,9 @@ component StatusIcon inherits Rectangle {
     width: 28px; height: 28px;
     border-radius: 14px;
     border-width: 1px;
-    border-color: SetupTheme.line;
-    background: SetupTheme.soft;
-    property <color> ink: root.bad ? SetupTheme.error : SetupTheme.secondary;
+    border-color: PuddingTheme.border;
+    background: PuddingTheme.subtle;
+    property <color> ink: root.bad ? SetupTheme.error : PuddingTheme.secondary;
     animate ink { duration: 180ms; easing: ease-out; }
     // 统一使用 24 单位的细线图标，不依赖字体图形。
     if root.kind == 1: Path {
@@ -247,14 +230,15 @@ component StatusIcon inherits Rectangle {
 }
 
 export component SetupWindow inherits Window {
+    in-out property <bool> dark-theme <=> PuddingTheme.dark;
     title: "Pudding";
     preferred-width: 720px; preferred-height: 460px;
     min-width: 720px; max-width: 720px;
     min-height: 460px; max-height: 460px;
     no-frame: true;
-    background: SetupTheme.background;
-    default-font-family: "Segoe UI";
-    default-font-size: SetupTheme.font-body;
+    background: PuddingTheme.surface;
+    default-font-family: "Noto Sans SC";
+    default-font-size: PuddingTheme.font-body;
 
     in property <string> heading: "安装 Pudding";
     in property <string> status-title;
@@ -334,13 +318,13 @@ export component SetupWindow inherits Window {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         border-radius: 8px;
         border-width: 1px;
-        border-color: SetupTheme.line;
-        background: SetupTheme.background;
+        border-color: PuddingTheme.border;
+        background: PuddingTheme.surface;
         clip: true;
 
         Rectangle {
             x: 1px; y: 33px; width: 231px; height: parent.height - 34px;
-            background: SetupTheme.rail;
+            background: PuddingTheme.sidebar;
             clip: true;
             Rectangle {
                 x: (parent.width - 300px) / 2; y: -59.64px;
@@ -358,7 +342,7 @@ export component SetupWindow inherits Window {
                 Text {
                     x: 0px; y: 108px; width: parent.width; height: 33px;
                     text: "Pudding";
-                    color: SetupTheme.foreground;
+                    color: PuddingTheme.text;
                     font-size: 20px; font-weight: 700;
                     letter-spacing: -0.4px;
                     horizontal-alignment: center;
@@ -367,21 +351,20 @@ export component SetupWindow inherits Window {
                 Text {
                     x: 0px; y: 144px; width: parent.width; height: 22px;
                     text: "版本 " + root.target-version;
-                    color: SetupTheme.muted; font-size: SetupTheme.font-meta;
+                    color: PuddingTheme.muted; font-size: PuddingTheme.font-meta;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
             }
         }
-        Rectangle { x: 232px; y: 33px; width: 1px; height: parent.height - 34px; background: SetupTheme.line; }
+        Rectangle { x: 232px; y: 33px; width: 1px; height: parent.height - 34px; background: PuddingTheme.border; }
 
         Text {
             x: 259px; y: 53px; width: 434px; height: 32px;
             text: root.heading;
-            font-family: "Microsoft YaHei UI";
-            font-size: SetupTheme.font-page; font-weight: 600;
+            font-size: PuddingTheme.font-page; font-weight: 600;
             letter-spacing: -0.4px;
-            color: SetupTheme.foreground;
+            color: PuddingTheme.text;
             vertical-alignment: center;
         }
 
@@ -395,19 +378,19 @@ export component SetupWindow inherits Window {
                 spacing: 8px;
                 Text {
                     height: 20px; text: "安装位置";
-                    font-size: SetupTheme.font-meta;
-                    color: SetupTheme.secondary;
+                    font-size: PuddingTheme.font-meta;
+                    color: PuddingTheme.secondary;
                     vertical-alignment: center;
                 }
                 HorizontalLayout {
-                    height: SetupTheme.control-height;
+                    height: PuddingTheme.control-height;
                     spacing: 8px;
                     path-box := Rectangle {
                         horizontal-stretch: 1;
                         border-radius: self.height / 2; border-width: 1px;
-                        border-color: path-input.has-focus ? SetupTheme.foreground : path-area.has-hover ? SetupTheme.line-strong : SetupTheme.line;
-                        background: SetupTheme.background;
-                        animate border-color { duration: SetupTheme.motion-fast; easing: ease-out; }
+                        border-color: path-input.has-focus ? PuddingTheme.text : path-area.has-hover ? PuddingTheme.border-strong : PuddingTheme.border;
+                        background: PuddingTheme.surface;
+                        animate border-color { duration: PuddingTheme.motion-fast; easing: ease-out; }
                         clip: true;
                         path-area := TouchArea {
                             width: parent.width; height: parent.height;
@@ -421,8 +404,8 @@ export component SetupWindow inherits Window {
                                 width: max(parent.width - 24px, self.preferred-width + self.text-cursor-width);
                                 height: parent.height - 2px;
                                 text <=> root.directory;
-                                font-size: SetupTheme.font-body;
-                                color: SetupTheme.foreground;
+                                font-size: PuddingTheme.font-body;
+                                color: PuddingTheme.text;
                                 selection-background-color: SetupTheme.selection;
                                 selection-foreground-color: SetupTheme.selection-ink;
                                 single-line: true;
@@ -449,7 +432,7 @@ export component SetupWindow inherits Window {
                 Text {
                     height: 22px;
                     text: "配置和会话记录也会保存在此文件夹中。";
-                    color: SetupTheme.muted; font-size: SetupTheme.font-meta;
+                    color: PuddingTheme.muted; font-size: PuddingTheme.font-meta;
                     vertical-alignment: center;
                 }
                 SetupCheckbox {
@@ -468,8 +451,8 @@ export component SetupWindow inherits Window {
                         padding-left: 26px;
                         Text {
                             text: "向 Google Analytics 发送启动和更新事件、版本、渠道、平台及随机安装和会话标识。可在设置中关闭。";
-                            color: SetupTheme.muted;
-                            font-size: SetupTheme.font-body;
+                            color: PuddingTheme.muted;
+                            font-size: PuddingTheme.font-body;
                             wrap: word-wrap;
                         }
                     }
@@ -487,34 +470,32 @@ export component SetupWindow inherits Window {
                     if root.status-icon != 0: StatusIcon { kind: root.status-icon; bad: root.bad; }
                     Text {
                         text: root.status-title;
-                        font-family: "Microsoft YaHei UI";
-                        color: SetupTheme.foreground;
-                        font-size: SetupTheme.font-section; font-weight: 600;
+                        color: PuddingTheme.text;
+                        font-size: PuddingTheme.font-section; font-weight: 600;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
                 }
                 if root.description != "": Text {
                     text: root.description;
-                    font-family: "Microsoft YaHei UI";
-                    color: SetupTheme.secondary;
+                    color: PuddingTheme.secondary;
                     wrap: word-wrap;
                 }
                 if root.rows.length > 0: Rectangle {
                     height: root.rows.length * 28.796875px + 19px;
-                    border-width: 1px; border-radius: SetupTheme.layout-radius;
-                    border-color: SetupTheme.line; background: SetupTheme.soft;
+                    border-width: 1px; border-radius: PuddingTheme.layout-radius;
+                    border-color: PuddingTheme.border; background: PuddingTheme.subtle;
                     for row[index] in root.rows: Rectangle {
                         x: 15px; y: 14px + index * 28.796875px;
                         width: parent.width - 30px; height: 19.796875px;
                         Text {
                             x: 0px; y: 0px; width: 64px; height: parent.height;
-                            text: row.label; color: SetupTheme.muted; font-size: SetupTheme.font-meta;
+                            text: row.label; color: PuddingTheme.muted; font-size: PuddingTheme.font-meta;
                             vertical-alignment: center;
                         }
                         Text {
                             x: 74px; y: 0px; width: parent.width - 74px; height: parent.height;
-                            text: row.value; color: row.label == "更新至" ? SetupTheme.foreground : SetupTheme.secondary;
+                            text: row.value; color: row.label == "更新至" ? PuddingTheme.text : PuddingTheme.secondary;
                             vertical-alignment: center;
                             overflow: elide;
                         }
@@ -526,12 +507,12 @@ export component SetupWindow inherits Window {
                         height: 22px; spacing: 10px;
                         Text {
                             width: 16px; text: index < root.active-step ? "✓" : "·";
-                            color: SetupTheme.secondary;
+                            color: PuddingTheme.secondary;
                             horizontal-alignment: center;
                         }
                         Text {
                             text: step;
-                            color: index == root.active-step ? SetupTheme.foreground : SetupTheme.muted;
+                            color: index == root.active-step ? PuddingTheme.text : PuddingTheme.muted;
                             horizontal-stretch: 1;
                         }
                     }
@@ -542,42 +523,41 @@ export component SetupWindow inherits Window {
                         height: 22px;
                         Text {
                             text: root.progress-label;
-                            color: SetupTheme.secondary; font-size: SetupTheme.font-meta;
+                            color: PuddingTheme.secondary; font-size: PuddingTheme.font-meta;
                             horizontal-stretch: 1;
                         }
                         Text {
                             text: root.progress < 0 ? "请稍候" : round(root.progress) + "%";
-                            color: SetupTheme.secondary; font-size: SetupTheme.font-meta;
+                            color: PuddingTheme.secondary; font-size: PuddingTheme.font-meta;
                         }
                     }
                     Rectangle {
                         height: 6px; border-radius: 3px;
-                        background: SetupTheme.selected;
+                        background: PuddingTheme.selected;
                         clip: true;
                         Rectangle {
                             y: 0px;
                             height: parent.height; border-radius: 3px;
                             width: root.progress < 0 ? parent.width * 0.31 : parent.width * min(100, max(0, root.progress)) / 100;
                             x: root.progress < 0 ? (parent.width + self.width) * root.progress-phase - self.width : 0px;
-                            background: SetupTheme.primary;
-                            animate width { duration: SetupTheme.motion-base; easing: ease-out; }
+                            background: PuddingTheme.accent;
+                            animate width { duration: PuddingTheme.motion-base; easing: ease-out; }
                         }
                     }
                 }
                 if root.note != "": Text {
-                    font-family: "Microsoft YaHei UI";
-                    text: root.note; color: SetupTheme.muted;
-                    font-size: SetupTheme.font-meta; wrap: word-wrap;
+                    text: root.note; color: PuddingTheme.muted;
+                    font-size: PuddingTheme.font-meta; wrap: word-wrap;
                 }
                 if root.show-download: Rectangle {
                     height: 24px;
                     download-label := Text {
                         x: 0px; y: 0px; width: parent.width; height: parent.height;
                         text: "下载 WebView2（微软官网）";
-                        color: SetupTheme.secondary;
-                        font-size: SetupTheme.font-body;
+                        color: PuddingTheme.secondary;
+                        font-size: PuddingTheme.font-body;
                     }
-                    Rectangle { x: 0px; y: 21px; width: download-label.preferred-width; height: 1px; background: SetupTheme.secondary; }
+                    Rectangle { x: 0px; y: 21px; width: download-label.preferred-width; height: 1px; background: PuddingTheme.secondary; }
                     TouchArea {
                         x: 0px; y: 0px; width: download-label.preferred-width; height: parent.height; mouse-cursor: pointer;
                         clicked => { root.open-download(); }
@@ -588,7 +568,7 @@ export component SetupWindow inherits Window {
                     height: 62px;
                     Text {
                         x: 0px; y: 0px; width: parent.width; height: 22px; text: "查看详细信息";
-                        color: SetupTheme.muted; font-size: SetupTheme.font-meta;
+                        color: PuddingTheme.muted; font-size: PuddingTheme.font-meta;
                     }
                     TouchArea {
                         x: 0px; y: 0px; width: 100px; height: 22px; mouse-cursor: pointer;
@@ -600,13 +580,13 @@ export component SetupWindow inherits Window {
                         content-width: self.width;
                         interactive: root.detail-open;
                         opacity: root.detail-open ? 1 : 0;
-                        animate opacity { duration: SetupTheme.motion-base; easing: ease-out; }
+                        animate opacity { duration: PuddingTheme.motion-base; easing: ease-out; }
                         diagnostic := Text {
                             x: 0px; y: 0px;
                             width: parent.width;
                             text: root.detail;
-                            color: SetupTheme.muted;
-                            font-size: SetupTheme.font-meta; wrap: word-wrap;
+                            color: PuddingTheme.muted;
+                            font-size: PuddingTheme.font-meta; wrap: word-wrap;
                         }
                     }
                 }
@@ -614,15 +594,15 @@ export component SetupWindow inherits Window {
         }
 
         HorizontalLayout {
-            x: 259px; y: parent.height - SetupTheme.control-height - 19px;
-            width: 434px; height: SetupTheme.control-height;
+            x: 259px; y: parent.height - PuddingTheme.control-height - 19px;
+            width: 434px; height: PuddingTheme.control-height;
             alignment: end; spacing: 8px;
             if root.cancel-visible: SetupButton {
                 text: root.cancel-label; quiet: true;
                 enabled: !root.busy && !root.modal-visible;
                 clicked => { root.cancel(); }
             }
-            SetupButton {
+            if !root.busy: SetupButton {
                 text: root.primary-label; primary: true;
                 enabled: root.primary-enabled && !root.modal-visible;
                 clicked => { root.primary(); }
@@ -634,15 +614,15 @@ export component SetupWindow inherits Window {
             accessible-role: button;
             accessible-label: "最小化";
             accessible-action-default => { root.minimize(); }
-            background: minimize-area.has-hover ? SetupTheme.hover : transparent;
-            animate background { duration: SetupTheme.motion-fast; }
+            background: minimize-area.has-hover ? PuddingTheme.hover : transparent;
+            animate background { duration: PuddingTheme.motion-fast; }
             Path {
                 x: 15px; y: 8px; width: 16px; height: 16px;
                 viewbox-width: 24; viewbox-height: 24;
-                stroke: minimize-area.has-hover ? SetupTheme.foreground : SetupTheme.secondary;
+                stroke: minimize-area.has-hover ? PuddingTheme.text : PuddingTheme.secondary;
                 stroke-width: 1.8px;
                 commands: "M 5 12 H 19";
-                animate stroke { duration: SetupTheme.motion-fast; easing: ease-out; }
+                animate stroke { duration: PuddingTheme.motion-fast; easing: ease-out; }
             }
             minimize-area := TouchArea {
                 x: 0px; y: 0px; width: 46px; height: 32px;
@@ -657,14 +637,14 @@ export component SetupWindow inherits Window {
             accessible-action-default => { if !root.busy { root.dismiss(); } }
             background: close-area.has-hover && !root.busy ? #e81123 : transparent;
             opacity: root.busy ? 0.4 : 1;
-            animate background, opacity { duration: SetupTheme.motion-fast; }
+            animate background, opacity { duration: PuddingTheme.motion-fast; }
             Path {
                 x: 15px; y: 8px; width: 16px; height: 16px;
                 viewbox-width: 24; viewbox-height: 24;
-                stroke: close-area.has-hover && !root.busy ? SetupTheme.on-primary : SetupTheme.secondary;
+                stroke: close-area.has-hover && !root.busy ? PuddingTheme.inverse : PuddingTheme.secondary;
                 stroke-width: 1.8px;
                 commands: "M 5 5 L 19 19 M 19 5 L 5 19";
-                animate stroke { duration: SetupTheme.motion-fast; easing: ease-out; }
+                animate stroke { duration: PuddingTheme.motion-fast; easing: ease-out; }
             }
             close-area := TouchArea {
                 x: 0px; y: 0px; width: 46px; height: 32px;
@@ -677,23 +657,23 @@ export component SetupWindow inherits Window {
             x: 1px; y: 33px; width: parent.width - 2px; height: parent.height - 34px;
             background: #00000066;
             opacity: root.modal-visible ? 1 : 0;
-            animate opacity { duration: SetupTheme.motion-base; easing: ease-out; }
+            animate opacity { duration: PuddingTheme.motion-base; easing: ease-out; }
             TouchArea { enabled: root.modal-visible; }
             Rectangle {
                 x: (parent.width - 410px) / 2;
                 y: (parent.height - self.height) / 2 + (root.modal-visible ? 0px : 8px);
-                animate y { duration: SetupTheme.motion-base; easing: ease-out; }
+                animate y { duration: PuddingTheme.motion-base; easing: ease-out; }
                 width: 410px; height: 240px;
-                background: SetupTheme.background;
-                border-width: 1px; border-color: SetupTheme.line; border-radius: SetupTheme.layout-radius;
+                background: PuddingTheme.surface;
+                border-width: 1px; border-color: PuddingTheme.border; border-radius: PuddingTheme.layout-radius;
                 Text {
                     x: 24px; y: 24px; width: parent.width - 48px;
-                    text: root.modal-title; color: SetupTheme.foreground;
-                    font-size: SetupTheme.font-section; font-weight: 600;
+                    text: root.modal-title; color: PuddingTheme.text;
+                    font-size: PuddingTheme.font-section; font-weight: 600;
                 }
                 Text {
                     x: 24px; y: 60px; width: parent.width - 48px; height: 58px;
-                    text: root.modal-description; color: SetupTheme.secondary;
+                    text: root.modal-description; color: PuddingTheme.secondary;
                     wrap: word-wrap;
                 }
                 Flickable {
@@ -703,13 +683,13 @@ export component SetupWindow inherits Window {
                     interactive: root.modal-visible;
                     modal-detail-copy := Text {
                         width: parent.width;
-                        text: root.modal-detail; color: SetupTheme.muted;
-                        font-size: SetupTheme.font-meta; wrap: word-wrap;
+                        text: root.modal-detail; color: PuddingTheme.muted;
+                        font-size: PuddingTheme.font-meta; wrap: word-wrap;
                     }
                 }
                 HorizontalLayout {
-                    x: 24px; y: parent.height - SetupTheme.control-height - 24px;
-                    width: parent.width - 48px; height: SetupTheme.control-height;
+                    x: 24px; y: parent.height - PuddingTheme.control-height - 24px;
+                    width: parent.width - 48px; height: PuddingTheme.control-height;
                     alignment: end; spacing: 8px;
                     SetupButton { text: root.modal-cancel-label; quiet: true; enabled: root.modal-visible; clicked => { root.modal-cancel(); } }
                     SetupButton { text: root.modal-primary-label; primary: true; enabled: root.modal-visible; clicked => { root.modal-primary(); } }
@@ -722,15 +702,15 @@ export component SetupWindow inherits Window {
             y: root.message-open ? 44px : 36px;
             width: 496px;
             height: max(52px, min(140px, message-copy.preferred-height + 24px));
-            background: SetupTheme.background;
-            border-color: SetupTheme.line;
+            background: PuddingTheme.surface;
+            border-color: PuddingTheme.border;
             border-width: 1px;
-            border-radius: SetupTheme.layout-radius;
+            border-radius: PuddingTheme.layout-radius;
             drop-shadow-offset-y: 8px;
             drop-shadow-blur: 22px;
             drop-shadow-color: #00000044;
             opacity: root.message-open ? 1 : 0;
-            animate y, opacity { duration: SetupTheme.motion-base; easing: ease-out; }
+            animate y, opacity { duration: PuddingTheme.motion-base; easing: ease-out; }
             accessible-role: text;
             accessible-label: root.message-open ? root.last-error : "";
             accessible-live-region: assertive;
@@ -744,15 +724,15 @@ export component SetupWindow inherits Window {
                 message-copy := Text {
                     width: parent.width;
                     text: root.last-error;
-                    color: SetupTheme.foreground;
-                    font-size: SetupTheme.font-body;
+                    color: PuddingTheme.text;
+                    font-size: PuddingTheme.font-body;
                     wrap: word-wrap;
                 }
             }
             SetupButton {
                 x: parent.width - self.width - 10px;
                 y: (parent.height - self.height) / 2;
-                height: 32px; label-size: SetupTheme.font-meta;
+                height: 32px; label-size: PuddingTheme.font-meta;
                 text: "关闭"; quiet: true; enabled: root.message-open;
                 clicked => {
                     message-timeout.stop();

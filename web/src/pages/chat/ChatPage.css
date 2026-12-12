@@ -241,6 +241,61 @@
   min-width: 0;
 }
 
+.run-commands {
+  display: flex;
+  align-self: center;
+  gap: 4px;
+  width: min(100%, var(--chat-prose-width));
+  padding-inline: var(--page-padding);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.run-commands .subtle-action {
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: var(--font-meta);
+  animation: run-control-appear var(--motion-base) var(--ease-standard) both;
+}
+@keyframes run-control-appear {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.sd-dialog.run-status-dialog {
+  width: min(480px, 100%);
+}
+.run-review-job,
+.run-status-body {
+  overflow-wrap: anywhere;
+  font-size: var(--font-body);
+  line-height: 1.6;
+  color: var(--secondary);
+}
+.run-status-body strong {
+  font-size: 16px;
+  color: var(--text);
+}
+.run-status-body p {
+  margin: 4px 0;
+}
+.run-status-body .detail-actions {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+.run-status-body .detail-actions button {
+  white-space: normal;
+  height: auto;
+  text-align: start;
+  justify-content: start;
+  padding: 10px 20px;
+}
+
 /* 等待用户期间的 composer 提示行：说明在等什么，不是 spinner。 */
 .composer-waiting {
   width: 100%;

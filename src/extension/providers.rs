@@ -1,5 +1,42 @@
 //! 工具来源由插件注册记录确定。打包和仓库锁定不参与运行时装载。
+use super::{ConcurrencyMode, ToolDefinition, ToolEffect, ToolRegistry};
 use std::collections::HashSet;
+
+/// 游戏输入共享桌面执行权。涉及游戏的插件还可能通过动态写入口操作同一个宿主，
+/// 所以它的普通串行写入也进入同一队列。其余插件的串行队列相互独立。
+pub(crate) fn execution_resource(
+    plugin: &str,
+    definition: &ToolDefinition,
+    tools: &ToolRegistry,
+) -> String {
+    if definition.execution.concurrency == ConcurrencyMode::ResourceExclusive
+        && let Some(scope) = definition
+            .execution
+            .lease_scope
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+    {
+        return format!("plugin:{plugin}:{scope}");
+    }
+    let game = |d: &ToolDefinition| {
+        d.execution.concurrency == ConcurrencyMode::GameExclusive
+            || d.execution.effect == ToolEffect::GameWrite
+    };
+    if game(definition)
+        || tools.tools.values().any(|tool| {
+            let d = tool.definition();
+            game(&d)
+                && d.source
+                    .strip_prefix("plugin:")
+                    .and_then(|s| s.split(':').next())
+                    == Some(plugin)
+        })
+    {
+        "game-exclusive".into()
+    } else {
+        format!("plugins-serial:{plugin}")
+    }
+}
 
 pub const WEB_PROVIDER: &str = "web-search";
 pub const WEB_TOOL_SOURCE: &str = "plugin:web-search:native";

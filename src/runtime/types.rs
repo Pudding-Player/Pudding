@@ -314,6 +314,35 @@ pub struct Attempt {
 }
 
 impl Attempt {
+    pub(crate) fn may_check_job(&self, state: RunState) -> bool {
+        self.job_id.as_deref().is_some_and(|id| !id.is_empty())
+            && (self.outcome == "unknown"
+                || ((state.terminal() || state == RunState::Recovering)
+                    && self.needs_execution_review()))
+    }
+
+    pub(crate) fn matches_job(&self, receipt: &Value) -> bool {
+        self.job_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty() && receipt["jobId"].as_str() == Some(id))
+            && self.evidence["instanceId"] == receipt["instanceId"]
+    }
+
+    pub(crate) fn apply_reply(&mut self, value: &Value) {
+        use super::operation::executor::{StepResult, verification};
+        self.outcome = match verification(value) {
+            Some(StepResult::Succeeded) => "verifiedSucceeded",
+            Some(StepResult::Failed) => "verifiedFailed",
+            _ => "completed",
+        }
+        .into();
+        self.job_id = value["jobId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        self.evidence = value.clone();
+    }
+
     pub(crate) fn received_result(&self) -> bool {
         matches!(
             self.outcome.as_str(),

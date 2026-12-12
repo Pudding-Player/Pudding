@@ -5,6 +5,8 @@ pub(crate) struct SummaryCheckpoint {
     pub state: RunState,
     pub run: Run,
     pub reply: Option<crate::model::Message>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_event: Option<Value>,
     pub request_boundary: i64,
 }
 
@@ -31,6 +33,16 @@ impl Journal {
         state: RunState,
         reply: Option<crate::model::Message>,
     ) -> Result<bool> {
+        self.prepare_summary_with_event(run, state, reply, None)
+    }
+
+    pub(crate) fn prepare_summary_with_event(
+        &self,
+        run: &Run,
+        state: RunState,
+        reply: Option<crate::model::Message>,
+        reply_event: Option<Value>,
+    ) -> Result<bool> {
         if run.state.terminal() || !state.terminal() {
             return Err(Error::Conflict("invalid summary transition".into()));
         }
@@ -56,6 +68,7 @@ impl Journal {
             state,
             run: run.clone(),
             reply,
+            reply_event,
             request_boundary: tx.query_row("SELECT COALESCE(MAX(rowid),0) FROM runtime_model_requests WHERE run_id=?1 AND purpose='memory'", [&run.id], |r| r.get(0))?,
         };
         tx.execute("INSERT INTO runtime_summaries(run_id,payload) VALUES(?1,?2) ON CONFLICT(run_id) DO UPDATE SET payload=excluded.payload", params![run.id,serde_json::to_string(&checkpoint)?])?;
@@ -69,12 +82,18 @@ impl Journal {
         let summary = self
             .summary_checkpoint(&run.id)?
             .ok_or_else(|| Error::Conflict("缺少总结检查点".into()))?;
-        let (state, revision) = (run.state, run.revision);
-        *run = summary.run;
-        run.state = state;
-        run.revision = revision;
-        let finished = self.finish_with_reply(run, summary.state, summary.reply.as_ref())?;
-        if !finished {
+        let mut candidate = summary.run;
+        candidate.state = run.state;
+        candidate.revision = run.revision;
+        let finished = self.finish_with_reply(
+            &mut candidate,
+            summary.state,
+            summary.reply.as_ref(),
+            summary.reply_event,
+        )?;
+        if finished {
+            *run = candidate;
+        } else {
             self.discard_summary(&run.id)?;
         }
         Ok(finished)

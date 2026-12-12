@@ -1443,6 +1443,7 @@ fn dispatch_ipc(
                     std::process::Command::new(installer)
                         .arg("--apply-update")
                         .arg(std::process::id().to_string())
+                        .arg("--show-progress")
                         .env("PUDDING_CONFIG", &config_path)
                         .spawn()?;
                     Ok(())

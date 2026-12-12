@@ -24,7 +24,7 @@ pub struct ToolCall {
 ///
 /// Anthropic 的 `thinking` 块连同 `signature`、Gemini 的 `thoughtSignature`、
 /// Responses 的 `reasoning` 项连同 `encrypted_content` 都必须带回，否则下一轮
-/// 被拒；GLM 的 OpenAI Chat 接口也需要原始 `reasoning_content`，Ollama 只展示。
+/// 被拒。部分 Chat 兼容接口需要原始 `reasoning_content`。
 ///
 /// 各协议的块形态与签名语义互不兼容，所以载荷带协议标签。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -37,7 +37,7 @@ pub struct Reasoning {
     /// （如 `redacted_thinking.data`），丢键会被服务端拒绝。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<Value>,
-    /// 界面展示用的可读文本。协议不返回可读推理时为空。
+    /// 提供方的原始文本，用于预算估计及兼容旧会话，不作为进度文案。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
 }

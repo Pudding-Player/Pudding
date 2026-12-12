@@ -16,6 +16,8 @@
   "task.list": { "lan": true },
   "run.submit": { "serialConfig": true },
   "run.confirmExternalEnd": { "lan": true },
+  "run.executionReviews": { "lan": true },
+  "run.refreshExecutionReviews": { "lan": true, "timeoutMs": 30000 },
   "run.input": { "lan": true, "serialConfig": true },
   "run.question.answer": { "lan": true, "serialConfig": true },
   "permission.get": { "lan": true },

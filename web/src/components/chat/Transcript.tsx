@@ -20,6 +20,7 @@ import type {
 } from "../../ipc/types";
 import "./Transcript.css";
 import { useT } from "../../i18n";
+import type { ProgressEntry } from "../../session";
 import { useTimestampFormatter } from "../../timestamps";
 import { usePresentedText } from "./usePresentedText";
 import { remarkBareLinkBoundary } from "./remarkBareLinkBoundary";
@@ -46,6 +47,7 @@ type Part =
   | { kind: "stream"; text: string; visibleText: string }
   | { kind: "activities"; activities: Activity[] }
   | { kind: "memory"; activities: Activity[] }
+  | { kind: "progress"; entry: ProgressEntry }
   | { kind: "context"; activity: ContextActivity };
 export interface Turn {
   key: string;
@@ -110,6 +112,7 @@ export function buildTurns(
   >,
   streamRunId?: string,
   contextActivities: ContextActivity[] = [],
+  progress: ProgressEntry[] = [],
 ): Turn[] {
   const results = new Map(
     messages
@@ -163,10 +166,10 @@ export function buildTurns(
       });
     for (const call of calls) {
       const memory = call.name.startsWith("memory.");
-      let part = memory
+      let part: Part | undefined = memory
         ? turn.parts.find((part) => part.kind === "memory")
-        : turn.parts.at(-1);
-      if (memory ? part?.kind !== "memory" : part?.kind !== "activities") {
+        : undefined;
+      if (!part) {
         part = memory
           ? { kind: "memory", activities: [] }
           : { kind: "activities", activities: [] };
@@ -180,42 +183,81 @@ export function buildTurns(
       }
     }
   }
-  for (const activity of contextActivities) {
-    let turn = [...turns]
-      .reverse()
-      .find(
-        (candidate) =>
-          candidate.role === "assistant" && candidate.runId === activity.runId,
-      );
-    if (!turn) {
-      const userIndex = turns.findIndex(
-        (candidate) =>
-          candidate.role === "user" && candidate.runId === activity.runId,
+  // 同一运行可因追加输入拆成多段。按序合并时间线，每个事件只插入一次。
+  const calls = new Map<string, number>();
+  const timelines = new Map<string, Array<{ sequence: number; part: Part }>>();
+  const record = (runId: string, sequence: number, part: Part) => {
+    const timeline = timelines.get(runId) ?? [];
+    timeline.push({ sequence, part });
+    timelines.set(runId, timeline);
+  };
+  for (const activity of contextActivities)
+    record(activity.runId, activity.id, { kind: "context", activity });
+  for (const entry of progress) {
+    if (entry.live) continue;
+    if (entry.kind === "toolAnchor") {
+      if (entry.callId) calls.set(entry.callId, entry.sequence);
+      continue;
+    }
+    if (entry.callId && entry.kind === "analyzed" && !calls.has(entry.callId))
+      calls.set(entry.callId, entry.sequence);
+    record(entry.runId, entry.sequence, { kind: "progress", entry });
+  }
+  const byRun = new Map<string, Turn[]>();
+  for (const turn of turns) {
+    if (turn.role !== "assistant" || !turn.runId) continue;
+    const list = byRun.get(turn.runId) ?? [];
+    list.push(turn);
+    byRun.set(turn.runId, list);
+  }
+  for (const [runId, timeline] of timelines) {
+    const candidates = byRun.get(runId) ?? [];
+    if (!candidates.length) {
+      const userIndex = turns.findLastIndex(
+        (candidate) => candidate.role === "user" && candidate.runId === runId,
       );
       if (userIndex < 0) continue;
-      turn = {
-        key: keyFor("assistant", activity.runId),
+      const placeholder: Turn = {
+        key: keyFor("assistant", runId),
         role: "assistant",
-        runId: activity.runId,
+        runId,
         parts: [],
       };
-      turns.splice(userIndex + 1, 0, turn);
+      turns.splice(userIndex + 1, 0, placeholder);
+      candidates.push(placeholder);
     }
-    const nextText = turn.parts.findIndex(
-      (part) =>
-        part.kind === "text" &&
-        part.boundary != null &&
-        part.boundary >= activity.id,
-    );
-    const last = turn.parts.at(-1);
-    // Legacy messages may not have event boundaries. Keep their final answer outside the process.
+    timeline.sort((a, b) => a.sequence - b.sequence);
+    let index = 0;
+    for (const turn of candidates) {
+      const parts: Part[] = [];
+      for (const part of turn.parts) {
+        const boundary =
+          part.kind === "text"
+            ? part.boundary
+            : part.kind === "activities" || part.kind === "memory"
+              ? calls.get(part.activities[0]?.id ?? "")
+              : undefined;
+        while (
+          index < timeline.length &&
+          timeline[index]!.sequence <= (boundary ?? 0)
+        )
+          parts.push(timeline[index++]!.part);
+        parts.push(part);
+      }
+      turn.parts = parts;
+    }
+    // 旧消息或未流式外发的草稿没有正文边界，最终答复仍然放在过程之后。
+    const last = candidates.at(-1)!;
+    const terminal = last.parts.at(-1);
     const at =
-      nextText >= 0
-        ? nextText
-        : last?.kind === "text" && !last.hasTools
-          ? turn.parts.length - 1
-          : turn.parts.length;
-    turn.parts.splice(at, 0, { kind: "context", activity });
+      terminal?.kind === "text" && !terminal.hasTools
+        ? last.parts.length - 1
+        : last.parts.length;
+    last.parts.splice(
+      at,
+      0,
+      ...timeline.slice(index).map((event) => event.part),
+    );
   }
   if (stream) {
     let turn = turns.at(-1);
@@ -235,7 +277,10 @@ export function buildTurns(
     turn.parts.push({
       kind: "stream",
       text: stream,
-      visibleText: presentation?.stream ?? stream,
+      visibleText:
+        presentation && stream.startsWith(presentation.stream)
+          ? presentation.stream
+          : stream,
     });
   }
   return turns;
@@ -256,13 +301,48 @@ export function stabilizeMarkdown(text: string) {
   return fences % 2 === 1 ? `${text}\n\`\`\`` : text;
 }
 
-function outcome(activity: Activity) {
+/** 只从通用回执读取可核对的状态，不把任意插件正文当作界面提示。 */
+function outcome(
+  activity: Activity,
+  text: ReturnType<typeof useT>["transcript"],
+) {
   if (activity.result === undefined) return undefined;
   try {
-    return JSON.parse(activity.result).ok === false ? "failed" : "done";
+    const response = JSON.parse(activity.result);
+    const result = response?.value;
+    const verdict = result?.verification ?? result?.result?.verification;
+    if (
+      response?.outcome === "unknown" ||
+      result?.termination === "unconfirmed" ||
+      verdict?.status === "unknown"
+    )
+      return text.needsReview;
+    if (
+      response?.submissionStatus === "notSubmitted" ||
+      result?.submissionStatus === "notSubmitted"
+    )
+      return text.notSubmitted;
+    if (
+      response?.ok === false ||
+      verdict?.status === "failed" ||
+      ["failed", "interrupted", "cancelled"].includes(result?.state)
+    )
+      return text.callFailed;
+    if (
+      verdict?.scope === "submission" ||
+      verdict?.scope === "launch" ||
+      (result?.accepted === true && result?.executed === false)
+    )
+      return text.handedOff;
+    if (verdict?.status === "succeeded") return text.verified;
+    if (Array.isArray(result?.items))
+      return text.itemsRead(result.items.length);
+    if (typeof result?.found === "boolean")
+      return result.found ? text.found : text.notFound;
   } catch {
-    return "done";
+    // 旧插件可以只返回纯文本。
   }
+  return undefined;
 }
 
 /** 返回内容只留工具给出的部分：失败的错误，或成功时的取值。 */
@@ -341,20 +421,22 @@ function OperationRow({
 }) {
   const t = useT();
   const { open, setOpen, motion, present } = useDisclosure();
-  const result = outcome(activity);
-  const failed = result === "failed" || state === "failed";
+  const result = outcome(activity, t.transcript);
+  const failed = result === t.transcript.callFailed || state === "failed";
   // 等待用户确认或作答的那一步还没开始，不算执行中。
   const running = active && !waiting && state === "running";
   // 执行中的行由“正在…”说明状态；只有等待用户时才另注提示。
-  const status = failed
-    ? t.transcript.callFailed
-    : running || result === "done" || state === "completed"
-      ? undefined
-      : !active
-        ? t.transcript.noToolResult
-        : state === "running"
-          ? waiting
-          : t.transcript.toolPending;
+  const status =
+    result ??
+    (failed
+      ? t.transcript.callFailed
+      : running || activity.result !== undefined || state === "completed"
+        ? undefined
+        : !active
+          ? t.transcript.noToolResult
+          : state === "running"
+            ? waiting
+            : t.transcript.toolPending);
   const name = activity.displayLabel ?? labels[activity.name] ?? activity.name;
   const subject = subjectOf(activity.arguments);
   return (
@@ -663,6 +745,7 @@ export const Transcript = memo(function Transcript({
   running = Boolean(phase),
   waiting,
   contextActivities = [],
+  progress = [],
   toolActivities = emptyToolActivities,
 }: {
   messages: MessageInfo[];
@@ -676,6 +759,7 @@ export const Transcript = memo(function Transcript({
   /** 等待用户输入（问答/审批）的提示文案：active turn 不再画执行中 spinner。 */
   waiting?: string | undefined;
   contextActivities?: ContextActivity[];
+  progress?: ProgressEntry[] | undefined;
   toolActivities?: ReadonlyMap<string, ToolActivity>;
 }) {
   const t = useT();
@@ -688,6 +772,7 @@ export const Transcript = memo(function Transcript({
     presented,
     currentTask?.id,
     contextActivities,
+    progress,
   );
   // 首个 delta 到来前就占据同一助手轮次，等待状态不另建一个临时节点。
   const latest = turns.at(-1);
@@ -709,6 +794,13 @@ export const Transcript = memo(function Transcript({
   // 每个运行只在它的最后一轮收尾处显示一次总用时。
   const isRunLast = turns.map(() => false);
   const seenRuns = new Set<string>();
+  const recordedCalls = new Set(
+    messages.flatMap((message) =>
+      message.role === "assistant" && message.runId === currentTask?.id
+        ? (message.toolCalls ?? []).map((call) => call.id)
+        : [],
+    ),
+  );
   for (let i = turns.length - 1; i >= 0; i -= 1) {
     const runId = turns[i]!.runId;
     if (!runId || seenRuns.has(runId)) continue;
@@ -729,39 +821,39 @@ export const Transcript = memo(function Transcript({
           (!currentTask || !turn.runId || currentTask.id === turn.runId);
         const terminal = turn.parts.at(-1);
         const answer =
-          terminal?.kind === "stream" ||
-          (terminal?.kind === "text" && !terminal.hasTools)
+          terminal?.kind === "text" && !terminal.hasTools
             ? terminal
             : undefined;
-        const live = active ? toolActivities : undefined;
-        const knownCalls = new Map(
-          turn.parts.flatMap((part) =>
-            part.kind === "activities"
-              ? part.activities.map((call) => [call.id, call] as const)
-              : [],
-          ),
-        );
-        const visibleCalls = [...(live?.values() ?? [])].filter(
-          (call) =>
-            isVisibleTool(call.name) && !call.name.startsWith("memory."),
-        );
-        const unrecorded = visibleCalls.filter(
-          (call) => !knownCalls.has(call.id),
-        );
+        const live =
+          active || (running && currentTask && currentTask.id === turn.runId)
+            ? toolActivities
+            : undefined;
+        const unrecorded = active
+          ? [...toolActivities.values()].filter(
+              (call) =>
+                isVisibleTool(call.name) &&
+                !call.name.startsWith("memory.") &&
+                !recordedCalls.has(call.id),
+            )
+          : [];
         const compacting = turn.parts.some(
           (part) =>
             part.kind === "context" && part.activity.state === "running",
         );
-        const waitingForResource = active && task?.state === "waitingResource";
-        // 正在执行的工具由它所在的行说明，这里只报运行阶段；正文输出中报“正在回复”。
-        const label =
-          waitingForResource && phase
-            ? phase
-            : compacting
-              ? t.context.compacting
-              : stream
-                ? t.transcript.responding
-                : (phase ?? t.transcript.thinkingRunning);
+        const modelPhase =
+          active && task?.state === "deciding"
+            ? progress.findLast(
+                (entry) => entry.live && entry.runId === turn.runId,
+              )?.kind
+            : undefined;
+        // 活动阶段来自当前请求。已写入的工具行继续独立展示真实状态。
+        const label = compacting
+          ? t.context.compacting
+          : modelPhase && modelPhase !== "toolAnchor"
+            ? t.transcript.phases[modelPhase]
+            : stream
+              ? t.transcript.responding
+              : (phase ?? t.transcript.thinkingRunning);
         const elapsed = isRunLast[index]
           ? elapsedLabel(turn, task, t)
           : undefined;
@@ -779,7 +871,11 @@ export const Transcript = memo(function Transcript({
         const working = active && !paused;
         const activityLabel =
           paused ??
-          (working ? label : (!active && elapsed) || t.transcript.process);
+          (working
+            ? label
+            : elapsed
+              ? `${t.transcript.process} (${elapsed})`
+              : t.transcript.process);
         const copy =
           turn.role === "assistant" && answer?.kind === "text"
             ? answer.text
@@ -793,7 +889,7 @@ export const Transcript = memo(function Transcript({
               activity={activity}
               labels={toolLabels}
               state={live?.get(activity.id)?.state}
-              active={active}
+              active={Boolean(live)}
               waiting={waiting}
             />
           ));
@@ -802,6 +898,27 @@ export const Transcript = memo(function Transcript({
           const key = `${part.kind === "stream" ? "text" : part.kind}:${at}`;
           if (part.kind === "text" || part.kind === "stream")
             return renderText(part, key, part === answer);
+          if (part.kind === "progress") {
+            if (part.entry.kind === "toolAnchor") return null;
+            const current =
+              active &&
+              ((part.entry.kind === "jobWait" &&
+                task?.state === "waitingJob") ||
+                (part.entry.kind === "resourceWait" &&
+                  task?.state === "waitingResource") ||
+                (part.entry.kind === "verification" &&
+                  task?.state === "verifying"));
+            if (current && at === turn.parts.length - 1) return null;
+            return (
+              <div
+                className="progress-activity"
+                key={`progress:${part.entry.sequence}`}
+              >
+                <span className="operation-marker" aria-hidden="true" />
+                <span>{t.transcript.phases[part.entry.kind]}</span>
+              </div>
+            );
+          }
           if (part.kind === "memory")
             return (
               <div key={key} className="memory-activity">

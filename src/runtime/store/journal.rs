@@ -18,6 +18,10 @@ mod summary;
 pub struct ExecutionReview {
     pub attempt_id: String,
     pub run_id: String,
+    pub conversation_id: String,
+    pub source_kind: &'static str,
+    pub job_id: Option<String>,
+    pub can_query: bool,
     pub tool: String,
     pub ended_at: Option<String>,
 }
@@ -1502,6 +1506,51 @@ impl Journal {
         Ok(())
     }
 
+    /// 接收通知和最终回执可能交错。只补当前占用者缺失的作业标识，绝不覆盖终态。
+    pub(crate) fn mark_job_accepted(
+        &self,
+        run: &Run,
+        id: &str,
+        accepted: crate::extension::JobAcceptance,
+    ) -> Result<()> {
+        let mut db = self.connection.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: Option<String> = tx.query_row(
+            "SELECT a.payload FROM runtime_attempts a JOIN runtime_leases l ON l.attempt_id=a.id
+             WHERE a.id=?1 AND a.run_id=?2",
+            params![id, run.id], |row| row.get(0),
+        ).optional()?;
+        let Some(current) = current else {
+            return Ok(());
+        };
+        let mut a: Attempt = serde_json::from_str(&current)?;
+        if !matches!(a.outcome.as_str(), "running" | "unknown")
+            || a.job_id.is_some()
+            || (!a.evidence.is_object() && !a.evidence.is_null())
+        {
+            return Ok(());
+        }
+        a.job_id = Some(accepted.job_id);
+        a.evidence["jobId"] = json!(a.job_id);
+        if let Some(instance) = accepted.instance_id {
+            a.evidence["instanceId"] = json!(instance);
+        }
+        a.evidence["accepted"] = json!(true);
+        Self::write_attempt(&tx, &a)?;
+        Self::insert_event(
+            &tx,
+            run,
+            "attempt.accepted",
+            &json!({
+                "attemptId":id,"callId":a.call_id,"tool":a.request["methodId"],"jobId":a.job_id
+            }),
+        )?;
+        tx.commit()?;
+        drop(db);
+        self.touch();
+        Ok(())
+    }
+
     fn release_attempt(db: &Connection, a: &Attempt) -> Result<bool> {
         Ok(db.execute(
             "DELETE FROM runtime_leases WHERE instance_id=?1 AND attempt_id=?2",
@@ -1551,17 +1600,27 @@ impl Journal {
         .collect()
     }
 
+    pub(crate) fn pending_jobs(&self, resource: Option<&str>) -> Result<Vec<Attempt>> {
+        Ok(Self::lease_owners(&self.connection.lock().unwrap(), None)?
+            .into_iter()
+            .filter_map(|(state, a, _)| {
+                // 全局刷新只核对已退出的运行。仍在恢复的作业由原执行器自行接续。
+                (resource.map_or_else(|| state.terminal(), |key| a.instance_id == key)
+                    && a.may_check_job(state))
+                .then_some(a)
+            })
+            .collect())
+    }
+
     /// 仅接收同一提供者、同版本、同一外部任务的明确终态。
     /// 业务记录继续保留原始核验结论，查询不能改写旧任务的成败。
     pub(crate) fn reconcile_plugin_job(
         &self,
         provider: &str,
         version: Option<&str>,
+        reader: &str,
         receipt: &Value,
     ) -> Result<()> {
-        let Some(job) = receipt["jobId"].as_str().filter(|s| !s.is_empty()) else {
-            return Ok(());
-        };
         if receipt["termination"] == "unconfirmed"
             || !matches!(
                 receipt["state"].as_str(),
@@ -1576,16 +1635,24 @@ impl Journal {
             Self::lease_owners(&tx, None)?
                 .into_iter()
                 .filter(|(_, attempt, _)| {
-                    attempt.outcome == "unknown"
-                        && attempt.job_id.as_deref() == Some(job)
+                    attempt.matches_job(receipt)
                         && attempt.request["provider"] == provider
                         && attempt.request["providerVersion"].as_str() == version
-                        && attempt.evidence["instanceId"] == receipt["instanceId"]
                 });
-        let Some((_, mut attempt, _)) = candidates.next() else {
+        let Some((state, mut attempt, _)) = candidates.next() else {
             return Ok(());
         };
-        if candidates.next().is_some() {
+        if candidates.next().is_some()
+            || !attempt.may_check_job(state)
+            || attempt.request["jobReader"]
+                .as_str()
+                .is_some_and(|name| name != reader)
+        {
+            return Ok(());
+        }
+        let mut observed = attempt.clone();
+        observed.apply_reply(receipt);
+        if !observed.can_release_after_reply() {
             return Ok(());
         }
         let run: String = tx.query_row(
@@ -1594,6 +1661,14 @@ impl Journal {
             |row| row.get(0),
         )?;
         let run: Run = serde_json::from_str(&run)?;
+        // 断点恢复中拿到原调用的终态才可接回执行器。已结束的运行只解除占用。
+        if state == RunState::Recovering
+            && matches!(attempt.outcome.as_str(), "running" | "submitting")
+        {
+            attempt = observed;
+        } else if state.terminal() && matches!(attempt.outcome.as_str(), "running" | "submitting") {
+            attempt.outcome = "unknown".into();
+        }
         let evidence = json!({"state":receipt["state"],"verification":receipt["verification"],"observedAt":now()});
         attempt.evidence["reconciled"] = evidence.clone();
         attempt.evidence["termination"] = json!("confirmed");
@@ -1643,11 +1718,36 @@ impl Journal {
     }
 
     pub fn execution_reviews(&self, conversation: &str) -> Result<Vec<ExecutionReview>> {
-        Ok(
-            Self::lease_owners(&self.connection.lock().unwrap(), Some(conversation))?
-                .into_iter()
-                .filter(|(state, attempt, _)| state.terminal() && attempt.needs_execution_review())
-                .map(|(_, attempt, ended_at)| ExecutionReview {
+        self.execution_reviews_for(Some(conversation))
+    }
+
+    pub fn pending_execution_reviews(&self) -> Result<Vec<ExecutionReview>> {
+        self.execution_reviews_for(None)
+    }
+
+    fn execution_reviews_for(&self, conversation: Option<&str>) -> Result<Vec<ExecutionReview>> {
+        let db = self.connection.lock().unwrap();
+        Self::lease_owners(&db, conversation)?
+            .into_iter()
+            .filter(|(state, attempt, _)| state.terminal() && attempt.needs_execution_review())
+            .map(|(state, attempt, ended_at)| {
+                let payload: String = db.query_row(
+                    "SELECT payload FROM runtime_runs WHERE id=?1",
+                    [&attempt.run_id],
+                    |row| row.get(0),
+                )?;
+                let run: Run = serde_json::from_str(&payload)?;
+                Ok(ExecutionReview {
+                    can_query: attempt.may_check_job(state)
+                        && attempt.request["jobReader"].is_string(),
+                    job_id: attempt.job_id,
+                    conversation_id: run.conversation_id,
+                    source_kind: match run.source {
+                        RunSource::Agent => "chat",
+                        RunSource::SavedWorkflow { .. } => "shortcut",
+                        RunSource::BoundWorkflow { .. } => "schedule",
+                        RunSource::SavedStrategy { .. } => "strategy",
+                    },
                     attempt_id: attempt.id,
                     run_id: attempt.run_id,
                     tool: attempt.request["methodId"]
@@ -1656,8 +1756,8 @@ impl Journal {
                         .to_owned(),
                     ended_at,
                 })
-                .collect(),
-        )
+            })
+            .collect()
     }
 
     /// 用户核对过外部操作已结束，记录确认并释放该次尝试持有的占用。
@@ -1716,6 +1816,15 @@ impl Journal {
         self.touch();
         Ok(true)
     }
+    pub(crate) fn current_attempt(&self, a: &Attempt) -> Result<Attempt> {
+        let payload: String = self.connection.lock().unwrap().query_row(
+            "SELECT payload FROM runtime_attempts WHERE id=?1 AND run_id=?2",
+            params![a.id, a.run_id],
+            |row| row.get(0),
+        )?;
+        Ok(serde_json::from_str(&payload)?)
+    }
+
     pub fn attempt_by_call(&self, run: &str, call_id: &str) -> Result<Option<Attempt>> {
         let payload: Option<String> = self
             .connection
@@ -1743,10 +1852,20 @@ impl Journal {
             .collect()
     }
     pub fn acquire(&self, a: &Attempt) -> Result<bool> {
+        // 旧版全局占用可能来自任何插件。分队列后仍须在同一条 SQL 中检查旧锁。
         Ok(self.connection.lock().unwrap().execute(
-            "INSERT OR IGNORE INTO runtime_leases VALUES(?1,?2)",
-            params![a.instance_id, a.id],
+            "INSERT OR IGNORE INTO runtime_leases SELECT ?1,?2 WHERE NOT EXISTS
+             (SELECT 1 FROM runtime_leases WHERE instance_id=?3)",
+            params![a.instance_id, a.id, Self::legacy_scope(&a.instance_id)],
         )? == 1)
+    }
+
+    pub(crate) fn legacy_scope(instance: &str) -> &str {
+        if instance == "game-exclusive" || instance.starts_with("plugins-serial:") {
+            "plugins-global"
+        } else {
+            instance
+        }
     }
     pub(crate) fn holds_attempt_lease(&self, attempt: &Attempt) -> Result<bool> {
         Ok(self.connection.lock().unwrap().query_row(
@@ -1842,11 +1961,37 @@ impl Journal {
         content: &str,
         key: Option<&str>,
     ) -> Result<()> {
+        if self.try_input(run, kind, content, key, None)? {
+            Ok(())
+        } else {
+            Err(Error::Conflict("运行已经结束，不能追加内容".into()))
+        }
+    }
+
+    /// 在同一事务内确认归属、幂等键和活跃状态。原轮已结束时才让发送方新建任务。
+    pub(crate) fn try_input(
+        &self,
+        run: &str,
+        kind: &str,
+        content: &str,
+        key: Option<&str>,
+        conversation: Option<&str>,
+    ) -> Result<bool> {
         if content.trim().is_empty() || content.len() > 128 * 1024 {
             return Err(Error::Config("补充内容为空或过长".into()));
         }
         let mut db = self.connection.lock().unwrap();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let payload: String =
+            tx.query_row("SELECT payload FROM runtime_runs WHERE id=?1", [run], |r| {
+                r.get(0)
+            })?;
+        let current: Run = serde_json::from_str(&payload)?;
+        if let Some(id) = conversation
+            && (id != current.conversation_id || !matches!(current.source, RunSource::Agent))
+        {
+            return Err(Error::Conflict("只能向同一对话中的助手追加要求".into()));
+        }
         if let Some(key) = key {
             let existing: Option<(String, String)> = tx
                 .query_row(
@@ -1857,19 +2002,16 @@ impl Journal {
                 .optional()?;
             if let Some((saved_kind, saved_content)) = existing {
                 return if saved_kind == kind && saved_content == content {
-                    Ok(())
+                    Ok(true)
                 } else {
                     Err(Error::Conflict("同一请求标识不能提交不同的补充内容".into()))
                 };
             }
         }
-        let payload: String =
-            tx.query_row("SELECT payload FROM runtime_runs WHERE id=?1", [run], |r| {
-                r.get(0)
-            })?;
-        let current: Run = serde_json::from_str(&payload)?;
-        if current.state.terminal() {
-            return Err(Error::Conflict("run already finished".into()));
+        if current.state.terminal()
+            || matches!(current.state, RunState::Blocked | RunState::Cancelling)
+        {
+            return Ok(false);
         }
         tx.execute(
             "INSERT INTO runtime_inputs(run_id,kind,content) VALUES(?1,?2,?3)",
@@ -1890,7 +2032,7 @@ impl Journal {
         }
         tx.commit()?;
         self.touch();
-        Ok(())
+        Ok(true)
     }
 
     /// 记录待回答的结构化问题，并在同一事务里发出 question 事件与取代旧请求。
@@ -2139,7 +2281,7 @@ impl Journal {
             .collect()
     }
     pub fn finish(&self, run: &mut Run, next: RunState) -> Result<bool> {
-        self.finish_with_reply(run, next, None)
+        self.finish_with_reply(run, next, None, None)
     }
 
     fn finish_with_reply(
@@ -2147,6 +2289,7 @@ impl Journal {
         run: &mut Run,
         next: RunState,
         reply: Option<&crate::model::Message>,
+        reply_event: Option<Value>,
     ) -> Result<bool> {
         if run.state.terminal() || !next.terminal() {
             return Err(Error::Conflict("invalid finish transition".into()));
@@ -2181,12 +2324,10 @@ impl Journal {
         }
         if let Some(reply) = reply {
             Self::append_message_in(&tx, &candidate, reply)?;
-            Self::insert_event(
-                &tx,
-                &candidate,
-                "assistant.completed",
-                &json!({"text":reply.content,"turn":candidate.decisions,"handoff":true}),
-            )?;
+            let mut event = reply_event.unwrap_or_else(|| json!({"handoff":true}));
+            event["text"] = json!(reply.content);
+            event["turn"] = json!(candidate.decisions);
+            Self::insert_event(&tx, &candidate, "assistant.completed", &event)?;
         }
         tx.execute("DELETE FROM runtime_summaries WHERE run_id=?1", [&run.id])?;
         Self::insert_event(&tx, &candidate, "run.changed", &public_run(&candidate))?;
@@ -2975,11 +3116,38 @@ impl Journal {
     }
 
     pub fn conversation_messages(&self, conversation: &str) -> Result<Vec<ConversationMessage>> {
+        self.read_conversation_messages(conversation, true)
+            .map(|(messages, _)| messages)
+    }
+
+    /// 聊天消息不读取模型回传载荷。水位只用于避免重复加载消息，不能跳过进度事件。
+    pub(crate) fn public_conversation_messages(
+        &self,
+        conversation: &str,
+    ) -> Result<(Vec<ConversationMessage>, u64)> {
+        self.read_conversation_messages(conversation, false)
+    }
+
+    fn read_conversation_messages(
+        &self,
+        conversation: &str,
+        include_reasoning: bool,
+    ) -> Result<(Vec<ConversationMessage>, u64)> {
         let db = self.connection.lock().unwrap();
+        let boundary = if include_reasoning {
+            0
+        } else {
+            db.query_row(
+                "SELECT COALESCE(MAX(sequence),0) FROM runtime_events WHERE conversation_id=?1",
+                [conversation],
+                |row| row.get::<_, u64>(0),
+            )?
+        };
         // Legacy rows have no stored boundary. A completed event always follows
         // persistence, so it safely covers prior deltas without guessing text.
         let mut query = db.prepare(
-            "SELECT m.role,m.content,m.tool_call_id,m.tool_calls_json,m.reasoning_json,m.created_at,o.run_id,
+            "SELECT m.role,m.content,m.tool_call_id,m.tool_calls_json,
+                    CASE WHEN ?2 THEN m.reasoning_json ELSE NULL END,m.created_at,o.run_id,
                     COALESCE(m.stream_boundary,completed.boundary)
              FROM messages m
              LEFT JOIN runtime_message_owners o ON o.message_id=m.id
@@ -2992,7 +3160,7 @@ impl Journal {
              ORDER BY COALESCE(json_extract(r.payload,'$.messageBoundary'),m.id),m.id",
         )?;
         let rows = query
-            .query_map([conversation], |row| {
+            .query_map(params![conversation, include_reasoning], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -3005,7 +3173,10 @@ impl Journal {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter()
+        drop(query);
+        drop(db);
+        let messages = rows
+            .into_iter()
             .map(
                 |(
                     role,
@@ -3023,9 +3194,11 @@ impl Journal {
                             content,
                             tool_call_id,
                             tool_calls: serde_json::from_str(calls.as_deref().unwrap_or("[]"))?,
-                            reasoning: serde_json::from_str(
-                                reasoning.as_deref().unwrap_or("null"),
-                            )?,
+                            reasoning: if include_reasoning {
+                                serde_json::from_str(reasoning.as_deref().unwrap_or("null"))?
+                            } else {
+                                None
+                            },
                         },
                         created_at,
                         run_id,
@@ -3033,7 +3206,8 @@ impl Journal {
                     })
                 },
             )
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok((messages, boundary))
     }
     pub fn fork_conversation(&self, conversation: &str, title: Option<&str>) -> Result<String> {
         let id = format!("conversation-{}", uuid::Uuid::new_v4());
@@ -3107,7 +3281,7 @@ impl Journal {
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
         tx.execute(
-            "UPDATE runtime_inputs SET consumed=1 WHERE run_id=?1",
+            "UPDATE runtime_inputs SET consumed=1 WHERE run_id=?1 AND consumed=0",
             [run],
         )?;
         tx.commit()?;

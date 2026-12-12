@@ -333,9 +333,37 @@ pub struct ToolDefinition {
     pub execution: ToolExecution,
 }
 
+pub struct JobAcceptance {
+    pub job_id: String,
+    pub instance_id: Option<String>,
+}
+
+/// 由运行时分配请求标识，收到受理凭据时即持久化，不依赖最终响应。
+#[derive(Clone)]
+pub struct ExecutionObserver {
+    pub call_id: String,
+    pub accepted: Arc<dyn Fn(JobAcceptance) + Send + Sync>,
+}
+
 pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
     fn call(&self, arguments: &Value) -> Result<Value>;
+    /// 同一提供者声明的只读作业查询工具。声明本身不授予调用权限。
+    fn job_reader(&self) -> Option<&str> {
+        None
+    }
+    fn call_observed_async(
+        self: Arc<Self>,
+        arguments: Value,
+        cancel: tokio_util::sync::CancellationToken,
+        preparation_only: bool,
+        _observer: ExecutionObserver,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>>
+    where
+        Self: 'static,
+    {
+        self.call_scoped_async(arguments, cancel, preparation_only)
+    }
     /// 宿主声明本批交付动作的先后；缺省保持模型给出的调用顺序。
     fn response_priority(&self) -> i32 {
         0
@@ -405,6 +433,10 @@ impl ToolRegistry {
         self.tools.get(name).cloned()
     }
 
+    pub(crate) fn has_job_reader(&self) -> bool {
+        self.tools.values().any(|tool| tool.job_reader().is_some())
+    }
+
     pub fn response_priority(&self, name: &str) -> i32 {
         self.tools
             .get(name)
@@ -423,7 +455,8 @@ impl ToolRegistry {
         args: &Value,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<Value> {
-        self.call_scoped_async(name, args, cancel, false).await
+        self.call_scoped_async(name, args, cancel, false, None)
+            .await
     }
 
     pub(crate) async fn call_scoped_async(
@@ -432,6 +465,7 @@ impl ToolRegistry {
         args: &Value,
         cancel: tokio_util::sync::CancellationToken,
         preparation_only: bool,
+        observer: Option<ExecutionObserver>,
     ) -> Result<Value> {
         let tool = self
             .tools
@@ -458,9 +492,13 @@ impl ToolRegistry {
                 .join("；");
             return Err(Error::Tool(format!("工具参数不符合契约：{details}")));
         }
-        let value = tool
-            .call_scoped_async(args.clone(), cancel, preparation_only)
-            .await?;
+        let value = match observer {
+            Some(observer) => {
+                tool.call_observed_async(args.clone(), cancel, preparation_only, observer)
+            }
+            None => tool.call_scoped_async(args.clone(), cancel, preparation_only),
+        }
+        .await?;
         validate_output(&value, definition.output_schema.as_ref())?;
         Ok(value)
     }

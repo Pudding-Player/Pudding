@@ -66,9 +66,15 @@ pub struct ModelOptions {
     pub timeout_ms: u64,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
-    /// OpenAI 兼容端点的显式思考选项，保留提供方原始字段；未配置则不改变默认行为。
+    /// Chat / Messages 兼容端点的显式思考选项，未配置时保留提供方默认行为。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<serde_json::Value>,
+    /// Chat 端点是否接收原样 reasoning_content，未声明时根据协议能力判断。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_reasoning_content: Option<bool>,
+    /// Messages 兼容端点是否支持 adaptive + output_config.effort。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptive_thinking: Option<bool>,
     /// 该模型的上下文窗口（token）。运行时的上下文预算由它推导。
     #[serde(default = "default_context_window")]
     pub context_window: u64,
@@ -97,6 +103,8 @@ impl Default for ModelOptions {
             timeout_ms: default_model_timeout(),
             reasoning_effort: None,
             thinking: None,
+            replay_reasoning_content: None,
+            adaptive_thinking: None,
             context_window: default_context_window(),
             prompt_cache: true,
             native_web_search: None,

@@ -18,6 +18,7 @@ pub enum HookEventKind {
     ToolUseFailed,
     ApprovalRequested,
     VerificationFailed,
+    BeforeRunComplete,
     RunNeedsReview,
     RunCompleted,
     AdapterStarted,
@@ -98,6 +99,16 @@ impl HookBus {
         self.internal.write().unwrap().push((event, hook));
     }
 
+    pub fn listens_for(&self, kind: HookEventKind) -> bool {
+        self.http.iter().any(|hook| hook.event == kind)
+            || self
+                .internal
+                .read()
+                .unwrap()
+                .iter()
+                .any(|(event, _)| *event == kind)
+    }
+
     pub async fn emit(&self, event: &HookEvent) -> Result<HookOutcome> {
         let mut outcome = HookOutcome::default();
         for (_, hook) in self
@@ -111,6 +122,8 @@ impl HookBus {
         }
         for hook in self.http.iter().filter(|hook| hook.event == event.kind) {
             let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
                 .timeout(Duration::from_millis(hook.timeout_ms))
                 .build()?;
             let response = client.post(&hook.url).json(event).send().await;
@@ -143,7 +156,8 @@ impl HookBus {
                 Err(_) => {}
             }
         }
-        if outcome.blocked {
+        // 交付前的否决是继续执行的反馈，与工具权限拒绝分开处理。
+        if outcome.blocked && event.kind != HookEventKind::BeforeRunComplete {
             return Err(Error::Conflict(
                 outcome
                     .reason

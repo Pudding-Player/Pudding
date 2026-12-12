@@ -191,6 +191,10 @@ export interface ToolActivity {
 }
 
 export interface ExecutionReview {
+  conversationId?: string;
+  sourceKind?: "chat" | "shortcut" | "schedule" | "strategy";
+  jobId?: string | null;
+  canQuery?: boolean;
   attemptId: string;
   runId: string;
   tool: string;
@@ -198,6 +202,8 @@ export interface ExecutionReview {
 }
 
 export interface TaskInfo {
+  toolCalls?: number;
+  shortcutConfiguration?: boolean;
   revision?: number;
   id: string;
   conversationId: string;
