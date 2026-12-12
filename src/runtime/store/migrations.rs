@@ -410,6 +410,11 @@ const MIGRATIONS: &[(i64, &str)] = &[
     "#,
     ),
     (
+        23,
+        // 只有新建对话的首轮能自动命名。旧对话、分支和手动标题默认不参与。
+        "ALTER TABLE conversations ADD COLUMN title_run_id TEXT;",
+    ),
+    (
         24,
         r#"
         ALTER TABLE runtime_experiences ADD COLUMN plugin_ids TEXT;

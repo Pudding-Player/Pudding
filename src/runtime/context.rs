@@ -199,6 +199,10 @@ pub fn tool_evidence(value: &serde_json::Value) -> serde_json::Value {
                     "nextOffset",
                     "total",
                     "found",
+                    "name",
+                    "label",
+                    "title",
+                    "id",
                     "value",
                     "evidence",
                     "result",
@@ -227,17 +231,29 @@ pub fn tool_evidence(value: &serde_json::Value) -> serde_json::Value {
                 }
                 serde_json::Value::Object(output)
             }
-            serde_json::Value::Array(values)
-                if values.len() <= 16 && value.to_string().len() < *budget / 2 =>
-            {
-                serde_json::Value::Array(
-                    values
-                        .iter()
-                        .map(|v| project(v, budget, depth + 1))
-                        .collect(),
-                )
+            serde_json::Value::Array(values) => {
+                // 大列表也必须保留实际命中。逐项分配预算，避免一条长描述挤掉后续名称。
+                let count = values.len().min(16);
+                let mut items = Vec::with_capacity(count);
+                for (index, item) in values.iter().take(count).enumerate() {
+                    let allowance = *budget / (count - index);
+                    if allowance < 16 {
+                        break;
+                    }
+                    let mut left = allowance;
+                    let projected = project(item, &mut left, depth + 1);
+                    if projected.is_null() && !item.is_null() {
+                        continue;
+                    }
+                    *budget = budget.saturating_sub(allowance - left + 1);
+                    items.push(projected);
+                }
+                if items.len() == values.len() {
+                    serde_json::Value::Array(items)
+                } else {
+                    json!({"evidenceTruncated":true,"total":values.len(),"items":items})
+                }
             }
-            serde_json::Value::Array(_) => serde_json::Value::Null,
             serde_json::Value::String(text) if text.len() > 2048 || text.len() > *budget => {
                 serde_json::Value::Null
             }

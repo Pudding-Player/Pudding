@@ -31,6 +31,8 @@ pub struct ExecutionReview {
 pub struct ConversationSummary {
     pub id: String,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_run_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub pinned: bool,
@@ -883,7 +885,18 @@ impl Journal {
             goal_revision: None,
             memory_epoch: None,
         };
-        tx.execute("INSERT OR IGNORE INTO conversations(id,title,created_at,updated_at) VALUES(?1,?2,?3,?3)",params![conversation,prompt.chars().take(120).collect::<String>(),stamp])?;
+        let chat =
+            matches!(run.source, RunSource::Agent) && !shortcut_configuration && context.is_none();
+        let title = if chat {
+            crate::runtime::title::preview(prompt)
+        } else {
+            prompt.chars().take(120).collect()
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO conversations(id,title,created_at,updated_at,title_run_id)
+             VALUES(?1,?2,?3,?3,?4)",
+            params![conversation, title, stamp, chat.then_some(&run.id)],
+        )?;
         tx.execute(
             "INSERT INTO runtime_runs VALUES(?1,?2,?3,?4,0,?5)",
             params![
@@ -2299,6 +2312,9 @@ impl Journal {
             event["text"] = json!(reply.content);
             event["turn"] = json!(candidate.decisions);
             Self::insert_event(&tx, &candidate, "assistant.completed", &event)?;
+            if Self::owns_title(&tx, &candidate)? {
+                Self::insert_event(&tx, &candidate, "conversation.title.pending", &json!({}))?;
+            }
         }
         tx.execute("DELETE FROM runtime_summaries WHERE run_id=?1", [&run.id])?;
         Self::insert_event(&tx, &candidate, "run.changed", &public_run(&candidate))?;
@@ -2326,7 +2342,7 @@ impl Journal {
         let mut statement = connection.prepare(
             "SELECT c.id,c.title,c.created_at,c.updated_at,c.pinned,c.archived_at,c.model_id,
                     (SELECT COUNT(*) FROM task_definitions t
-                     WHERE t.source_conversation_id=c.id AND t.deleted=0)
+                     WHERE t.source_conversation_id=c.id AND t.deleted=0), c.title_run_id
              FROM conversations c
              WHERE (?1=1 OR c.archived_at IS NULL)
                AND c.id NOT LIKE 'task-%'
@@ -2354,6 +2370,7 @@ impl Journal {
                         archived: row.get::<_, Option<String>>(5)?.is_some(),
                         model_id: row.get(6)?,
                         task_count: row.get::<_, i64>(7)? as usize,
+                        title_run_id: row.get(8)?,
                     })
                 },
             )?
@@ -2367,13 +2384,43 @@ impl Journal {
             .ok_or_else(|| Error::Config("会话不存在".into()))
     }
 
+    fn owns_title(db: &Connection, run: &Run) -> Result<bool> {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND title_run_id=?2)",
+            params![run.conversation_id, run.id],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn can_title(&self, run: &Run) -> Result<bool> {
+        Self::owns_title(&self.connection.lock().unwrap(), run)
+    }
+
+    pub(crate) fn finish_title(&self, run: &Run, title: Option<&str>) -> Result<()> {
+        let mut db = self.connection.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // 仅替换仍属于本轮的临时标题，绝不重新创建已删除的对话，也不改变对话排序。
+        if tx.execute(
+            "UPDATE conversations SET title=COALESCE(?1,title),title_run_id=NULL
+             WHERE id=?2 AND title_run_id=?3",
+            params![title, run.conversation_id, run.id],
+        )? == 1
+        {
+            Self::insert_event(&tx, run, "conversation.title", &json!({"title":title}))?;
+        }
+        tx.commit()?;
+        drop(db);
+        self.touch();
+        Ok(())
+    }
+
     pub fn rename_conversation(&self, id: &str, title: &str) -> Result<()> {
         let title = title.trim();
         if title.is_empty() || title.chars().count() > 120 {
             return Err(Error::Config("会话标题应为 1 到 120 个字符".into()));
         }
         let updated = self.connection.lock().unwrap().execute(
-            "UPDATE conversations SET title=?1,updated_at=?2 WHERE id=?3",
+            "UPDATE conversations SET title=?1,updated_at=?2,title_run_id=NULL WHERE id=?3",
             params![title, now(), id],
         )?;
         if updated == 0 {

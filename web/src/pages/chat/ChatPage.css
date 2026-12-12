@@ -320,9 +320,16 @@
 .composer-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 2px;
   min-height: 32px;
   flex: 0 0 auto;
+}
+
+/* 加号的笔画与正文对齐。把共用按钮的视觉偏移也计入布局，避免留出空的按钮位。 */
+.composer-actions > .skill-menu {
+  display: flex;
+  flex: none;
+  margin-inline-end: -9.5px;
 }
 
 .composer-submit {
@@ -448,6 +455,9 @@
 }
 .composer-menu [data-ui="select-trigger"] > span {
   min-width: 0;
+}
+.composer-approval [data-ui="select-trigger"] {
+  padding-inline: 6px;
 }
 /* 对齐文字字面和箭头图形，而不只对齐各自的外框。 */
 .composer-menu [data-ui="select-trigger"]:hover,
@@ -616,6 +626,10 @@
 
   .app-shell[data-compact-web="true"] .sd-composer-leading-action {
     inset-inline-start: 0;
+  }
+
+  .app-shell[data-compact-web="true"] .composer-actions > .skill-menu {
+    margin-inline-end: 0;
   }
 
   .app-shell[data-compact-web="true"]

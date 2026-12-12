@@ -28,12 +28,7 @@ import { withPermission } from "./types";
 import { dictOf } from "../i18n";
 import { readLocale } from "../appearance/locale";
 import { ipcTimeoutMs } from "./timeouts";
-import {
-  isLanPage,
-  lanIpcUrl,
-  lanSessionEnded,
-  type LanControlState,
-} from "./lan";
+import { isLanPage, lanIpcUrl, type LanControlState } from "./lan";
 
 declare global {
   interface Window {
@@ -162,10 +157,6 @@ async function invokeHttp<T>(
     );
   } finally {
     window.clearTimeout(timer);
-  }
-  if (lan && response.status === 401) {
-    window.dispatchEvent(new Event(lanSessionEnded));
-    throw new Error(dictOf(readLocale()).lan.expired);
   }
   if (!text) {
     throw new Error(

@@ -335,6 +335,7 @@ function outcome(
     )
       return text.handedOff;
     if (verdict?.status === "succeeded") return text.verified;
+    if (Array.isArray(result)) return text.itemsRead(result.length);
     if (Array.isArray(result?.items))
       return text.itemsRead(result.items.length);
     if (typeof result?.found === "boolean")
@@ -869,13 +870,23 @@ export const Transcript = memo(function Transcript({
         // 运行期间一直报当前阶段与已用时间；等待用户时报在等什么，结束后留一行总用时。
         const paused = active ? waiting : undefined;
         const working = active && !paused;
+        const toolCount = process.reduce(
+          (sum, part) =>
+            part.kind === "activities" || part.kind === "memory"
+              ? sum + part.activities.length
+              : sum,
+          0,
+        );
+        const processLabel = toolCount
+          ? t.transcript.processTools(toolCount)
+          : t.transcript.process;
         const activityLabel =
           paused ??
           (working
             ? label
             : elapsed
-              ? `${t.transcript.process} (${elapsed})`
-              : t.transcript.process);
+              ? `${processLabel}  ${elapsed}`
+              : processLabel);
         const copy =
           turn.role === "assistant" && answer?.kind === "text"
             ? answer.text
@@ -915,7 +926,11 @@ export const Transcript = memo(function Transcript({
                 key={`progress:${part.entry.sequence}`}
               >
                 <span className="operation-marker" aria-hidden="true" />
-                <span>{t.transcript.phases[part.entry.kind]}</span>
+                <span>
+                  {part.entry.kind === "analyzed" && part.entry.analysisSeconds
+                    ? t.transcript.analyzedFor(part.entry.analysisSeconds)
+                    : t.transcript.phases[part.entry.kind]}
+                </span>
               </div>
             );
           }

@@ -49,6 +49,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let explicit = env::var_os("PUDDING_DEV_CONFIG");
+    // 隔离实例使用系统分配的回环端口，不接管日常开发前端的 ipc.port。
+    let isolated = env::var("PUDDING_DEV_ISOLATED").as_deref() == Ok("1");
+    if isolated && explicit.is_none() {
+        return Err("隔离运行需要指定独立的 PUDDING_DEV_CONFIG".into());
+    }
     if explicit.is_none() {
         pudding::config::migrate_developer_configuration(
             std::path::Path::new(concat!(
@@ -68,11 +73,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("无法写入日志（{error}），本次运行的记录只有标准错误。");
     }
     let controller = Arc::new(AppController::load(&config)?);
-    let (server, port) = bind_ipc()?;
-    if let Some(parent) = std::path::Path::new(IPC_PORT_FILE).parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(IPC_PORT_FILE, format!("{port}\n"))?;
+    let (server, port) = if isolated {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        (
+            Server::from_listener(listener, None).map_err(|e| e.to_string())?,
+            port,
+        )
+    } else {
+        let pair = bind_ipc()?;
+        if let Some(parent) = std::path::Path::new(IPC_PORT_FILE).parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(IPC_PORT_FILE, format!("{}\n", pair.1))?;
+        pair
+    };
     println!("Pudding dev backend: http://127.0.0.1:{port}/ipc");
     println!("UI preview: Vite 默认 http://127.0.0.1:5173/ ，占用则顺延");
     println!("Configuration: {}", config.display());

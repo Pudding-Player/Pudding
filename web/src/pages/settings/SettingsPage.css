@@ -233,10 +233,6 @@
     width: min(172px, 52vw);
     max-width: 100%;
   }
-
-  .lan-settings-address-input {
-    width: min(17rem, 100%);
-  }
 }
 
 @media (pointer: coarse) and (max-height: 540px) {
@@ -274,12 +270,24 @@
   overflow: hidden;
 }
 
+.settings-general .lan-settings > .setting-row {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.lan-settings > .setting-row .setting-row-control {
+  flex: none;
+}
+
 .lan-settings > .setting-row .setting-row-copy {
   display: grid;
+  min-width: 0;
   gap: 4px;
 }
 
 .lan-settings > .setting-row .setting-row-hint {
+  font-family: inherit;
+  font-size: var(--font-body);
   white-space: normal;
   line-height: 1.5;
 }
@@ -323,8 +331,9 @@
 }
 
 .lan-settings-address-input {
-  width: 17rem;
+  width: min(17rem, 100%);
   height: var(--control-height);
+  font-size: var(--font-body);
   padding: 0 10px;
   border: var(--border-width, 1px) solid var(--border);
   border-radius: var(--radius);

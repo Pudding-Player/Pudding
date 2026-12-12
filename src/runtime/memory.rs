@@ -1259,7 +1259,7 @@ fn sanitized(value: &Value, depth: usize) -> Value {
     }
 }
 
-fn scrub_text(text: &str) -> String {
+pub(super) fn scrub_text(text: &str) -> String {
     static SECRET: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     SECRET.get_or_init(|| regex::Regex::new(r#"(?i)sk-[a-z0-9_-]{12,}|(?:api[_-]?key|password|secret|token|密钥|密码)["']?\s*[:=：]\s*["']?[^\s,;"'}]+"#).unwrap())
         .replace_all(text,"[凭据已省略]").into_owned()

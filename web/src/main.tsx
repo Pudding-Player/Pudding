@@ -7,7 +7,6 @@ import { DesktopReady } from "./components/shell/DesktopReady";
 import { WindowResizeHandles } from "./components/shell/TitleBar";
 import { framelessWindow } from "./ipc/api";
 import { initAnalytics } from "./app/analytics";
-import { LanAccess } from "./app/LanAccess";
 import { isLanPage } from "./ipc/lan";
 import { installTouchViewport } from "./appearance/touch-viewport";
 import {
@@ -65,13 +64,7 @@ createRoot(document.getElementById("root")!).render(
       <MessageProvider>
         {framelessWindow() && <WindowResizeHandles />}
         <ErrorBoundary>
-          {isLanPage() ? (
-            <LanAccess>
-              <App />
-            </LanAccess>
-          ) : (
-            <App />
-          )}
+          <App />
         </ErrorBoundary>
         <ContextMenu />
         <DesktopReady />

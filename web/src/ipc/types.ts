@@ -113,6 +113,8 @@ export interface SoftwareSupportStatus {
 export interface ConversationInfo {
   id: string;
   title: string;
+  /** 仅在等待首轮自动命名时存在。手动改名后由宿主清除。 */
+  titleRunId?: string | null;
   createdAt: string;
   updatedAt: string;
   pinned?: boolean;

@@ -15,6 +15,8 @@ import { TasksPage } from "./pages/tasks/TasksPage";
 import { SchedulesPage } from "./pages/tasks/SchedulesPage";
 import { UpdateDialog, hasReleaseNotes } from "./app/UpdateDialog";
 import { ReleaseNotifications } from "./app/ReleaseSettings";
+import { LanAccess } from "./app/LanAccess";
+import { isLanPage } from "./ipc/lan";
 import { AiSetupWelcome } from "./app/AiSetupWelcome";
 import { isSettingsPage, useAppNavigation } from "./app/navigation";
 import { usageGuideKey } from "./app/UsageGuide";
@@ -23,6 +25,7 @@ import { restoreLocale } from "./appearance/locale";
 import {
   isRunning,
   readError,
+  subscribeConversationTitles,
   subscribeRuns,
   subscribeSessionDeletions,
   watchTasks,
@@ -284,6 +287,26 @@ export default function App() {
     return () => window.removeEventListener("pudding:open-release-notes", open);
   }, []);
 
+  useEffect(
+    () =>
+      subscribeConversationTitles((id, runId, title) => {
+        setBootstrap((previous) => {
+          const entry = previous?.conversations.find((item) => item.id === id);
+          if (!previous || !entry || entry.titleRunId !== runId)
+            return previous;
+          return {
+            ...previous,
+            conversations: previous.conversations.map((item) =>
+              item === entry
+                ? { ...entry, title: title ?? entry.title, titleRunId: null }
+                : item,
+            ),
+          };
+        });
+      }),
+    [],
+  );
+
   useEffect(() => {
     // 运行列表靠会话事件推进，不定时打 task.list。
     return subscribeRuns((task) => {
@@ -348,6 +371,8 @@ export default function App() {
   }, [page, detailsOpen, showShortcutEntry]);
 
   if (!bootstrap) {
+    if (loadFailed && isLanPage())
+      return <LanAccess onRetry={() => void reload()} />;
     return (
       <div className="product-loading">
         <h1>

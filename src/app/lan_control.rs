@@ -15,7 +15,6 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tiny_http::{Header, Method, Request, Response, Server};
 use uuid::Uuid;
 
@@ -26,7 +25,6 @@ use network::Network;
 const DEFAULT_PORT: u16 = 47180;
 const PORT_COUNT: u16 = 32;
 const MAX_ACTIVE_REQUESTS: usize = 24;
-const SESSION_COOKIE: &str = "pudding_lan";
 const MAX_IPC_BYTES: u64 = 4 * 1024 * 1024;
 
 type AssetLoader = fn(&str) -> Option<Cow<'static, [u8]>>;
@@ -39,7 +37,6 @@ struct Preferences {
     address: Option<Ipv4Addr>,
     port: u16,
     requested_endpoint: Option<SocketAddrV4>,
-    access_key: Option<Uuid>,
 }
 
 impl Default for Preferences {
@@ -49,7 +46,6 @@ impl Default for Preferences {
             address: None,
             port: DEFAULT_PORT,
             requested_endpoint: None,
-            access_key: None,
         }
     }
 }
@@ -61,7 +57,7 @@ struct State {
     closed: bool,
 }
 
-/// 桌面窗口拥有开关与访问链接；监听器只复用同一个应用控制器处理已授权的请求。
+/// 桌面窗口拥有开关与访问链接；仅在所选本地网段提供同源页面和允许的操作。
 pub struct LanControl {
     file: PathBuf,
     state: Mutex<State>,
@@ -253,11 +249,6 @@ impl LanControl {
             next.port = port;
             (listener, port)
         };
-        let key = next
-            .access_key
-            .get_or_insert_with(Uuid::new_v4)
-            .simple()
-            .to_string();
         let endpoint = SocketAddrV4::new(network.address, port);
         let server = Arc::new(
             Server::from_listener(listener, None)
@@ -271,8 +262,6 @@ impl LanControl {
             network: *network,
             origin: format!("http://{authority}"),
             authority,
-            session: format!("{:x}", Sha256::digest(format!("{endpoint}/{key}"))),
-            key,
             app: self.app.clone(),
             assets: self.assets,
             bridge_changed: self.bridge_changed.clone(),
@@ -318,21 +307,18 @@ fn authority(endpoint: SocketAddrV4) -> String {
 }
 
 fn snapshot(state: &State) -> Value {
-    let address = state
+    // 设置页和复制按钮只使用监听器的同一地址。保留未生效的手动地址供编辑。
+    let active = state
         .running
         .as_ref()
-        .map(|running| format!("{}/", running.host.origin))
-        .or_else(|| {
-            state
-                .preferences
-                .requested_endpoint
-                .map(|endpoint| format!("http://{}/", authority(endpoint)))
-        });
-    let access_url = state
-        .running
-        .as_ref()
-        .map(|running| format!("{}/#access={}", running.host.origin, running.host.key));
-    json!({"enabled":state.preferences.enabled,"address":address,"accessUrl":access_url,"error":state.problem})
+        .map(|running| running.host.origin.as_str());
+    let address = active.map(str::to_owned).or_else(|| {
+        state
+            .preferences
+            .requested_endpoint
+            .map(|endpoint| format!("http://{}", authority(endpoint)))
+    });
+    json!({"enabled":state.preferences.enabled,"address":address,"accessUrl":active,"error":state.problem})
 }
 
 fn bind(address: Ipv4Addr, preferred: u16) -> Result<(TcpListener, u16)> {
@@ -423,8 +409,6 @@ struct WebHost {
     network: Network,
     authority: String,
     origin: String,
-    key: String,
-    session: String,
     app: Arc<AppController>,
     assets: AssetLoader,
     bridge_changed: Arc<dyn Fn(bool) + Send + Sync>,
@@ -475,48 +459,13 @@ impl WebHost {
             }
         }
         match (method, path.as_str()) {
-            (Method::Get, "/lan/session") => {
-                empty(if self.authorized(request) { 204 } else { 401 })
-            }
-            (Method::Post, "/lan/session") => self.open_session(request),
-            (Method::Post, "/lan/ipc") if self.authorized(request) => self.ipc(request),
-            (Method::Post, "/lan/ipc") => empty(401),
+            (Method::Post, "/lan/ipc") => self.ipc(request),
             (Method::Get | Method::Head, "/" | "/index.html") => self.index(),
             (Method::Get | Method::Head, path) if path.starts_with("/assets/") => {
                 self.asset(path.trim_start_matches('/'))
             }
             _ => empty(404),
         }
-    }
-
-    fn authorized(&self, request: &Request) -> bool {
-        request_header(request, "Cookie").is_some_and(|cookies| {
-            cookies.split(';').any(|cookie| {
-                cookie.trim().split_once('=').is_some_and(|(name, value)| {
-                    name == SESSION_COOKIE && secrets_match(value, &self.session)
-                })
-            })
-        })
-    }
-
-    fn open_session(&self, request: &mut Request) -> HttpResponse {
-        #[derive(Deserialize)]
-        struct Access {
-            key: String,
-        }
-        let Ok(access) = read_json::<Access>(request, 512) else {
-            return empty(400);
-        };
-        if !secrets_match(&access.key, &self.key) {
-            return empty(401);
-        }
-        empty(204).with_header(header(
-            "set-cookie",
-            &format!(
-                "{SESSION_COOKIE}={}; Path=/lan; HttpOnly; SameSite=Strict; Max-Age=2592000",
-                self.session
-            ),
-        ))
     }
 
     fn ipc(&self, request: &mut Request) -> HttpResponse {
@@ -643,13 +592,4 @@ fn read_json<T: serde::de::DeserializeOwned>(request: &mut Request, limit: u64) 
         return Err(Error::Config("局域网请求超过大小限制".into()));
     }
     Ok(serde_json::from_slice(&body)?)
-}
-
-fn secrets_match(value: &str, expected: &str) -> bool {
-    value.len() == expected.len()
-        && value
-            .bytes()
-            .zip(expected.bytes())
-            .fold(0u8, |difference, (a, b)| difference | (a ^ b))
-            == 0
 }

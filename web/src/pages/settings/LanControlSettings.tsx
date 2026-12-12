@@ -81,7 +81,7 @@ export function LanControlSettings() {
   };
 
   const details = lastExpanded.current;
-  const accessUrl = details?.accessUrl;
+  const address = details?.accessUrl && details.address;
   const editLabel = draft === null ? t.lan.editAddress : t.lan.saveAddress;
   return (
     <section className="settings-group lan-settings" data-enabled={enabled}>
@@ -155,11 +155,11 @@ export function LanControlSettings() {
                 </span>
               }
             >
-              {accessUrl ? (
+              {address ? (
                 <Button
                   variant="secondary"
-                  disabled={saving}
-                  onClick={() => void copy(accessUrl)}
+                  disabled={saving || draft !== null}
+                  onClick={() => void copy(address)}
                 >
                   {t.lan.copy}
                 </Button>

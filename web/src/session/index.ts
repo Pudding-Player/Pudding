@@ -120,6 +120,7 @@ const milestones = {
 export interface ProgressEntry {
   sequence: number;
   runId: string;
+  analysisSeconds?: number;
   kind:
     | ModelPhase
     | (typeof milestones)[keyof typeof milestones]
@@ -136,6 +137,8 @@ interface ModelRequest {
   id: string;
   phase?: ProgressEntry;
   reasoningAt?: number;
+  reasoningStartMs?: number;
+  analysisSeconds?: number;
 }
 export interface Snapshot {
   contextUsage: ContextUsage | undefined;
@@ -188,6 +191,7 @@ class Session {
   >();
   private streamBoundaries = new Map<string, number>();
   private messageEventBoundary = 0;
+  private titleUntil = 0;
   private visibleRuns = new Set<string>();
   private progress = new Map<number, ProgressEntry>();
   private progressStates = new Map<string, string>();
@@ -347,7 +351,19 @@ class Session {
               : phase,
           live: true,
         };
-        if (phase === "reasoning") request.reasoningAt ??= sequence;
+        if (phase === "reasoning") {
+          request.reasoningAt ??= sequence;
+          if (typeof data.elapsedMs === "number")
+            request.reasoningStartMs ??= data.elapsedMs;
+        } else if (
+          request.reasoningStartMs !== undefined &&
+          typeof data.elapsedMs === "number"
+        ) {
+          request.analysisSeconds ??= Math.max(
+            0,
+            Math.round((data.elapsedMs - request.reasoningStartMs) / 1000),
+          );
+        }
         if (phase === "retrying")
           this.progress.set(sequence, { sequence, runId, kind: "retried" });
       }
@@ -369,6 +385,9 @@ class Session {
           sequence: current.reasoningAt,
           runId,
           kind: "analyzed",
+          ...(current.analysisSeconds
+            ? { analysisSeconds: current.analysisSeconds }
+            : {}),
           ...(callId ? { callId } : {}),
         });
       }
@@ -608,6 +627,19 @@ class Session {
             // 水位只覆盖持久化的聊天消息。进度、草稿、工具和交互请求始终逐条重放。
             const unseen = event.sequence > this.messageEventBoundary;
             this.acceptProgress(event);
+            // 首次命名在答复交付后异步完成。切到别的对话时仍接收这一次结果。
+            if (event.kind === "conversation.title.pending" && unseen) {
+              this.titleUntil = Date.now() + 25000;
+            } else if (event.kind === "conversation.title") {
+              this.titleUntil = 0;
+              const title =
+                typeof event.data.title === "string"
+                  ? event.data.title
+                  : undefined;
+              titleListeners.forEach((listener) =>
+                listener(this.id, event.runId, title),
+              );
+            }
             if (["run.created", "run.changed"].includes(event.kind)) {
               const run = event.data as unknown as TaskInfo;
               this.acceptRun(run);
@@ -827,7 +859,9 @@ class Session {
         }
       } while (
         !this.disposed &&
-        (this.listeners.size || [...this.runs.values()].some(isRunning))
+        (this.listeners.size ||
+          Date.now() < this.titleUntil ||
+          [...this.runs.values()].some(isRunning))
       );
     } catch (error) {
       this.publish({
@@ -864,6 +898,19 @@ export function session(id: string) {
   return entry;
 }
 const runListeners = new Set<(task: TaskInfo) => void>();
+type TitleListener = (
+  conversationId: string,
+  runId: string,
+  title: string | undefined,
+) => void;
+const titleListeners = new Set<TitleListener>();
+
+export function subscribeConversationTitles(listener: TitleListener) {
+  titleListeners.add(listener);
+  return () => {
+    titleListeners.delete(listener);
+  };
+}
 
 function emitRun(task: TaskInfo) {
   runListeners.forEach((listener) => listener(task));

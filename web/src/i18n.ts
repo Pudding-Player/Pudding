@@ -161,6 +161,8 @@ const zh = {
     memoryActivity: "记忆",
     stopped: "已停止",
     process: "执行过程",
+    processTools: (n: number) => `执行过程（${n} 次工具调用）`,
+    analyzedFor: (seconds: number) => `分析用时 ${seconds} 秒`,
     phases: {
       requesting: "等待模型响应",
       receiving: "正在接收模型响应",
@@ -304,7 +306,7 @@ const zh = {
 
   lan: {
     title: "局域网控制",
-    description: "开启后相同网络内可使用配置的地址打开网页",
+    description: "开启后，同一网段内的任何人都能通过此地址查看对话和操作任务。",
     address: "局域网页面地址",
     editAddress: "编辑局域网页面地址",
     saveAddress: "保存局域网页面地址",
@@ -312,10 +314,7 @@ const zh = {
     preparing: "正在获取局域网地址",
     copy: "复制访问链接",
     copied: "已复制访问链接",
-    accessTitle: "打开 Pudding 的访问链接",
-    accessHint:
-      "在电脑端的设置中开启「局域网控制」，复制访问链接，再用此设备打开。",
-    expired: "访问链接或会话已失效，请从电脑重新复制链接。",
+    accessTitle: "暂时无法连接 Pudding",
     offline: "无法连接电脑，请确认 Pudding 正在运行且两台设备连接同一网络。",
     updateOnDesktop: "请在电脑端安装更新",
   },
@@ -838,6 +837,8 @@ const en: Dict = {
     memoryActivity: "Memory",
     stopped: "Stopped",
     process: "Activity",
+    processTools: (n: number) => `Activity (${n} tool ${n === 1 ? "call" : "calls"})`,
+    analyzedFor: (seconds: number) => `Analyzed for ${seconds}s`,
     phases: {
       requesting: "Waiting for the model",
       receiving: "Receiving a response",
@@ -986,7 +987,7 @@ const en: Dict = {
   lan: {
     title: "LAN control",
     description:
-      "When enabled, devices on the same network can open Pudding at the configured address.",
+      "Anyone on the same subnet can view chats and control tasks at this address.",
     address: "LAN web address",
     editAddress: "Edit LAN web address",
     saveAddress: "Save LAN web address",
@@ -994,11 +995,7 @@ const en: Dict = {
     preparing: "Getting the network address",
     copy: "Copy access link",
     copied: "Access link copied",
-    accessTitle: "Open a Pudding access link",
-    accessHint:
-      "Enable LAN control in Settings on your computer. Copy the access link and open it on this device.",
-    expired:
-      "The access link or session has expired. Copy the link again from your computer.",
+    accessTitle: "Cannot connect to Pudding",
     offline:
       "Cannot reach your computer. Check that Pudding is running and both devices are on the same network.",
     updateOnDesktop: "Install updates on your computer",

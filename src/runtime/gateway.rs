@@ -323,7 +323,7 @@ async fn complete_inner(
                 !declined
                     && matches!(
                         response.status().as_u16(),
-                        429 | 500 | 502 | 503 | 504 | 529
+                        429 | 500 | 502 | 503 | 504 | 522 | 529
                     )
             }
             // 等响应头超时不代表服务没有处理请求，不能再盲目重发整轮生成。

@@ -265,6 +265,23 @@ impl CompletionReview {
                     }
                 }
             }
+            // 数组按名称保留索引。草稿引用的候选排在摘要前面，避免截断后只剩第一项。
+            let result = &summary["value"];
+            if let Some(items) = result.as_array().or_else(|| result["items"].as_array()) {
+                let names = items.iter().filter_map(|item| {
+                    ["name","label","title"].into_iter()
+                        .find_map(|key| item[key].as_str().filter(|s| !s.is_empty() && s.len() <= 96))
+                }).take(16).collect::<Vec<_>>();
+                if !names.is_empty() {
+                    row["matches"] = json!(names);
+                }
+                if let Some(hit) = items.iter().find(|item| {
+                    ["name","label","title"].iter().any(|key| item[*key].as_str()
+                        .is_some_and(|s| s.chars().count() > 1 && candidate.draft.contains(s)))
+                }) {
+                    row["citedItem"] = json!(hit.to_string().chars().take(480).collect::<String>());
+                }
+            }
             let body = summary.to_string();
             row["observation"] = json!(body.chars().take(640).collect::<String>());
             row["truncated"] = json!(body.chars().count()>640);

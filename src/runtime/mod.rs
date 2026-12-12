@@ -21,6 +21,7 @@ mod search_batch;
 pub mod store;
 mod structured;
 mod summary;
+mod title;
 pub mod tool_policy;
 pub(crate) mod trace;
 pub mod types;
@@ -1178,6 +1179,10 @@ impl Supervisor {
                 let notifier = s.journal.notifier();
                 notifier.notify_waiters();
                 notifier.notify_one();
+                // 此时回复已持久化，前台和队列都不等待标题请求。
+                if let Err(error) = s.title_first_turn(&run).await {
+                    log::warn!("对话标题未更新：{error}");
+                }
             });
         }
         Ok(())
