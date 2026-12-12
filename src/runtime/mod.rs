@@ -138,7 +138,7 @@ pub fn configured_agent_instructions(prompt: &str) -> &str {
     prompt.trim()
 }
 
-const RECEIPT_DELIVERY_REVIEW: &str = "根据原始要求和实际回执交付。分清已接纳、已启动和业务完成；核验仅覆盖提交或启动时，不推断进展、收益或业务成功。明确未提交不能说成已启动。删除没有工具或资料证据的设置项、按钮、恢复步骤与重试次数。只说明已核实的结果或阻碍，不把内部调用过程改成用户操作步骤，也不把要求改成让用户手动执行。";
+const RECEIPT_DELIVERY_REVIEW: &str = "根据原始要求和实际回执交付。分清已接纳、已启动和业务完成；核验仅覆盖提交或启动时，不推断进展、收益或业务成功。明确未提交不能说成已启动。回执缺少关联标识且没有新的核验依据时，报告结果待核对，保持占用，不用重复轮询无关信息。删除没有工具或资料证据的设置项、按钮、恢复步骤与重试次数。只说明已核实的结果或阻碍，不把内部调用过程改成用户操作步骤，也不把要求改成让用户手动执行。";
 
 pub(crate) fn executor() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -1854,6 +1854,7 @@ impl Supervisor {
             let reviewing = reviewed_goal.is_some() && reviewed_goal == run.goal_revision;
             let scoped_receipt = self.journal.attempts(&run.id)?.iter().any(|attempt| {
                 attempt.job_id.is_some()
+                    || attempt.outcome == "unknown"
                     || attempt.evidence["submissionStatus"] == "notSubmitted"
                     || matches!(
                         attempt

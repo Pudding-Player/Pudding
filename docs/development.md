@@ -183,3 +183,9 @@ cargo build --locked --release --no-default-features --features dev-ipc --exampl
 ### 基础工具的效率对比
 
 `tests/runtime/skill-efficiency.rs` 的显式真实模型检查走生产 Supervisor、实际 BGI 工具登记及文件读写；仅测试目录位置由本地夹具提供。设置模型配置、模型名、阶段、报告路径及测试根目录对应的 PUDDING 环境变量后，运行 `cargo test --no-default-features --lib live_bgi_skill_efficiency -- --ignored --nocapture`。每个阶段包含只读查询、修改真实配置开关和源码符号关系，各两次。运行时不加载真实游戏，不把测试期望传给模型。报告记录成功率、请求、工具、实际用量及网络耗时，不能用静态目录命中代替模型任务通过。无效或不符合场景约束的样本须单列排除，不纳入有效效率比较。
+
+### 同一目标内的执行凭据
+
+插件在写入回执顶层返回可选的 `executionGuard` 对象。Pudding 按会话运行、目标修订、提供者来源和版本隔离这些对象，后续写入通过 MCP 的 `_meta["io.pudding/execution"].previous` 传给同一提供者。每项含 `jobId`、`outcome`、`guard`，依次表示作业标识、回执核验结果、插件原样返回的对象。首次调用可缺省或为空数组。
+
+提供者在发起外部操作前核对凭据。对象身份、动作等价关系和收尾条件由插件定义。拒绝重复写入时返回 `submissionStatus: "notSubmitted"`，指明前次作业供只读核对。凭据只放必要摘要，不含身份令牌或用户文件正文。已发布的快捷任务与定时任务按各自的步骤号及迭代键执行，保留计划中明确安排的重复步骤。
