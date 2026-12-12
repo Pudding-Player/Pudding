@@ -20,7 +20,7 @@ import { isIP } from "node:net";
 import { relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseVersion } from "../cloudflare/version.mjs";
-import { pluginManifestFile } from "./plugin-manifest.mjs";
+import { pluginIconPath, pluginManifestFile } from "./plugin-manifest.mjs";
 
 const [action, ...args] = process.argv.slice(2);
 // Same rule as the runtime plugin ID; no software is named here.
@@ -438,6 +438,8 @@ async function packageArtifact([
     )
       throw new Error("Connection manifest does not match the release");
     const required = await packedEntries(directory, !!release.resources);
+    const icon = pluginIconPath(directory, manifest);
+    if (icon && !required.includes(icon.split("/")[0])) required.push(icon);
     command("tar", [
       "-czf",
       archive,

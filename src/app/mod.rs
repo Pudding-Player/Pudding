@@ -261,6 +261,8 @@ impl AppController {
             | "softwareSupport.refresh"
             | "softwareSupport.download"
             | "softwareSupport.cancel"
+            | "softwareSupport.setSourceEnabled"
+            | "softwareSupport.removeSource"
             | "softwareSupport.connect"
             | "softwareSupport.savePreferences"
             | "softwareSupport.installConnection" => self.software_support_request(method, &params),
@@ -1387,6 +1389,22 @@ impl AppController {
                 required(params, "id")?,
             )?,
             "softwareSupport.cancel" => self.software_support.cancel(required(params, "id")?),
+            "softwareSupport.setSourceEnabled" => {
+                let enabled = params["enabled"]
+                    .as_bool()
+                    .ok_or_else(|| Error::Config("enabled 必须是布尔值".into()))?;
+                self.software_support.set_source_enabled(app, enabled)?;
+                return Ok(json!({"sourceEnabled":enabled}));
+            }
+            "softwareSupport.removeSource" => {
+                self.software_support.remove_source(
+                    app,
+                    &plugin,
+                    source.as_ref(),
+                    required(params, "id")?,
+                )?;
+                return Ok(json!({"removed":true}));
+            }
             "softwareSupport.connect" => {
                 // 连接完全由该软件的提供方插件执行；只在用户已保存通用偏好时
                 // 转交其中的启动意愿，未保存时不传任何参数。
@@ -1711,7 +1729,7 @@ impl AppController {
                         Vec::new()
                     }
                 });
-                // 插件自带的 PNG 图标，缺失时没有这个字段。
+                // 插件自带的图片，缺失时没有这个字段。
                 if let Some(icon) = &plugin.icon {
                     view["icon"] = json!(icon);
                 }

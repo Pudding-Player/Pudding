@@ -298,7 +298,7 @@ mod platform {
                 Ok(Some(PathBuf::from(text?)))
             }
         })();
-        result.map_err(|e| Error::message(format!("无法选择安装文件夹：{e}")))
+        result.map_err(|e| Error::message(format!("无法选择文件夹：{e}")))
     }
     fn known_folder(id: &GUID) -> Option<PathBuf> {
         let _apartment = Apartment::join().ok()?;

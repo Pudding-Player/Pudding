@@ -285,8 +285,7 @@ impl Support {
         Ok(releases)
     }
 
-    fn releases(&self, app: &str, connection: &str) -> Result<Vec<SourceRelease>> {
-        let mut releases = self.compatible_releases(app, connection)?;
+    fn latest_releases(mut releases: Vec<SourceRelease>) -> Vec<SourceRelease> {
         let mut seen = HashSet::new();
         releases.retain(|release| seen.insert(release.build_identity.clone()));
         releases.sort_by(|a, b| {
@@ -294,7 +293,7 @@ impl Support {
                 .cmp(&a.published_at)
                 .then_with(|| b.build_identity.cmp(&a.build_identity))
         });
-        Ok(releases)
+        releases
     }
 
     fn tree(&self, digest: &str) -> PathBuf {
@@ -302,6 +301,9 @@ impl Support {
     }
 
     fn installed(&self, digest: &str) -> bool {
+        if !hex_digest(digest, 64) {
+            return false;
+        }
         let directory = self.tree(digest);
         [
             &self.root,
@@ -313,8 +315,69 @@ impl Support {
         .all(|dir| {
             fs::symlink_metadata(dir)
                 .is_ok_and(|meta| meta.is_dir() && !crate::data_directory::is_link(&meta))
+        }) && fs::symlink_metadata(directory.join(".pudding-source")).is_ok_and(|meta| {
+            meta.is_file() && !crate::data_directory::is_link(&meta) && meta.len() == 64
         }) && fs::read_to_string(directory.join(".pudding-source"))
             .is_ok_and(|marker| marker == digest)
+    }
+
+    // 查阅偏好属于软件，跨版本保留，不改变连接设置或插件的启停状态。
+    fn source_enabled(&self, app: &str) -> Result<bool> {
+        Self::validate_app(app)?;
+        match fs::read(self.root.join(format!("{app}-source-access.json"))) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(crate) fn set_source_enabled(&self, app: &str, enabled: bool) -> Result<()> {
+        Self::validate_app(app)?;
+        fs::create_dir_all(&self.root)?;
+        crate::config::atomic_write(
+            &self.root.join(format!("{app}-source-access.json")),
+            &json!(enabled),
+        )
+    }
+
+    pub(crate) fn remove_source(
+        &self,
+        app: &str,
+        connection: &str,
+        source: Option<&OfficialSource>,
+        digest: &str,
+    ) -> Result<()> {
+        Self::validate_app(app)?;
+        if !hex_digest(digest, 64)
+            || !(source.is_some_and(|s| s.sha256 == digest)
+                || self
+                    .compatible_releases(app, connection)?
+                    .iter()
+                    .any(|item| item.artifact.sha256 == digest))
+        {
+            return Err(Error::Tool("源码版本已变更，请重新打开插件详情。".into()));
+        }
+        // 与下载登记互斥。只接受清单里的摘要，不接收前端传入的文件路径。
+        let mut jobs = self.downloads.lock().unwrap();
+        if jobs
+            .get(digest)
+            .is_some_and(|job| job.state.state == "downloading")
+        {
+            return Err(Error::Conflict("这份源码正在下载，请先取消下载。".into()));
+        }
+        let directory = self.tree(digest);
+        if !self.installed(digest)
+            || fs::read_dir(&directory)?.any(|entry| {
+                entry.map_or(true, |item| {
+                    item.file_name() != "tree" && item.file_name() != ".pudding-source"
+                })
+            })
+        {
+            return Err(Error::Tool("无法确认本地源码目录，未删除任何文件。".into()));
+        }
+        fs::remove_dir_all(&directory)?;
+        jobs.remove(digest);
+        Ok(())
     }
 
     pub(crate) fn view(
@@ -324,25 +387,35 @@ impl Support {
         host: Option<&str>,
         source: Option<&OfficialSource>,
     ) -> Result<Value> {
-        let releases = self.releases(app, connection)?;
-        let previous = host
-            .map(|build| {
-                self.compatible_releases(app, connection).map(|items| {
-                    items.into_iter().find(|release| {
-                        release.build_identity == build && self.installed(&release.artifact.sha256)
-                    })
-                })
-            })
-            .transpose()?
-            .flatten();
+        let compatible = self.compatible_releases(app, connection)?;
+        let mut releases = Self::latest_releases(compatible.clone());
         let downloads = self.downloads.lock().unwrap();
-        let mut packages: Vec<_> = releases.iter().map(|release| json!({
-            "id":release.artifact.sha256,"version":release.display_version,
-            "publishedAt":release.published_at,"bytes":release.artifact.bytes,
-            "installed":self.installed(&release.artifact.sha256),"current":host==Some(release.build_identity.as_str()),
-            "updateAvailable":host==Some(release.build_identity.as_str()) && previous.as_ref().is_some_and(|item|item.artifact.sha256!=release.artifact.sha256),
-            "download":downloads.get(&release.artifact.sha256).map(|job| &job.state),
-        })).collect();
+        let previous = compatible.iter().find(|item| {
+            host == Some(item.build_identity.as_str()) && self.installed(&item.artifact.sha256)
+        });
+        // 同一构建的旧修订仍可单独删除，不能用新修订的下载 ID 代替。
+        let latest_count = releases.len();
+        let mut listed: HashSet<_> = releases.iter().map(|r| r.artifact.sha256.clone()).collect();
+        releases.extend(
+            compatible
+                .iter()
+                .filter(|item| {
+                    listed.insert(item.artifact.sha256.clone())
+                        && self.installed(&item.artifact.sha256)
+                })
+                .cloned(),
+        );
+        let mut packages: Vec<_> = releases.iter().enumerate().map(|(index, release)| {
+            let current = index < latest_count && host == Some(release.build_identity.as_str());
+            let digest = &release.artifact.sha256;
+            json!({
+                "id": digest, "version": release.display_version,
+                "publishedAt": release.published_at, "bytes": release.artifact.bytes,
+                "installed": self.installed(digest), "current": current,
+                "updateAvailable": current && previous.is_some_and(|item| item.artifact.sha256 != *digest),
+                "download": downloads.get(digest).map(|job| &job.state),
+            })
+        }).collect();
         if let Some(source) = source {
             source.validate()?;
             if !packages.iter().any(|item| item["id"] == source.sha256) {
@@ -368,7 +441,7 @@ impl Support {
                 .is_some_and(|order| order.is_gt())
         });
         Ok(
-            json!({"configured":trust_root().is_ok(),"packages":packages,
+            json!({"configured":trust_root().is_ok(),"packages":packages, "sourceEnabled":self.source_enabled(app)?,
             "connectionUpdate":update.map(|release|json!({"version":release.connection_version,"bytes":release.artifact.bytes})),
             "connectionPending":pending}),
         )
@@ -502,7 +575,12 @@ impl Support {
         build: impl FnOnce() -> Option<String>,
         source: Option<&OfficialSource>,
     ) -> Result<(PathBuf, Value)> {
-        Self::validate_app(app)?;
+        if !self.source_enabled(app)? {
+            return Err(Error::Tool(
+                "用户已关闭此软件的源码查阅。请仅使用现有接口和日志，不要通过其他途径读取源码。"
+                    .into(),
+            ));
+        }
         let compatible = self.compatible_releases(app, connection)?;
         if !compatible.is_empty()
             && let Some(build) = build()
@@ -545,7 +623,7 @@ impl Support {
         let artifacts = match official {
             Some(source) => source.artifacts()?,
             None => vec![
-                self.releases(app, connection)?
+                Self::latest_releases(self.compatible_releases(app, connection)?)
                     .into_iter()
                     .find(|release| release.artifact.sha256 == digest)
                     .ok_or_else(|| Error::Tool("源码版本已变更，请重新打开插件详情。".into()))?
@@ -553,11 +631,11 @@ impl Support {
             ],
         };
         let snapshot = official.is_some();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut downloads = self.downloads.lock().unwrap();
         if self.installed(digest) {
             return Ok(());
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        let mut downloads = self.downloads.lock().unwrap();
         if downloads
             .get(digest)
             .is_some_and(|job| job.state.state == "downloading")

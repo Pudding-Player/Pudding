@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $output = Join-Path $root 'dist\plugins'
 $pluginManifestPath = '.pudding-plugin/manifest.json'
-$pluginIconPath = '.pudding-plugin/icon.png'
+. (Join-Path $PSScriptRoot 'product-files.ps1')
 $utf8 = [Text.UTF8Encoding]::new($false)
 $lock = Get-Content -LiteralPath (Join-Path $root 'scripts/bridges.lock.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 # Standalone adapters are the lock entries delivered outside the installer (bundled = false).
@@ -46,18 +46,6 @@ function Get-PluginManifestFile([string]$Directory) {
     return $current
 }
 
-function Assert-PluginIcon([string]$Path) {
-    Assert-NoLink $Path
-    $item = Get-Item -LiteralPath $Path -Force
-    if ($item.PSIsContainer -or $item.Length -gt 128 * 1024) {
-        throw "Invalid plugin icon or icon exceeds the desktop limit: $Path"
-    }
-    $bytes = [IO.File]::ReadAllBytes($Path)
-    if ($bytes.Length -lt 8 -or [BitConverter]::ToString($bytes, 0, 8) -ne '89-50-4E-47-0D-0A-1A-0A') {
-        throw "Plugin icon is not a PNG: $Path"
-    }
-}
-
 function Assert-AdapterManifest($Manifest, [string]$Id, [string]$Path) {
     if ($Manifest.schemaVersion -ne 2 -or $Manifest.id -cne $Id -or
         $Manifest.version -isnot [string] -or [string]::IsNullOrWhiteSpace($Manifest.version) -or
@@ -94,8 +82,10 @@ function Assert-Package([string]$Directory, [string]$Id) {
         throw "Invalid adapter package metadata: $Directory"
     }
     $expected = @('bridge-package.json')
+    $manifestPath = Get-PluginManifestFile $Directory
+    $pluginIconPath = Get-PuddingPluginIcon $Directory
     foreach ($file in $metadata.files) {
-        if ($file.path -notmatch '^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$' -or ($file.path.Split('/') | Where-Object { $_ -in @('.', '..') }) -or $file.path -in $expected) {
+        if (($file.path -cne $pluginIconPath -and $file.path -notmatch '^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$') -or ($file.path.Split('/') | Where-Object { $_ -in @('.', '..') }) -or $file.path -in $expected) {
             throw "Unsafe or duplicate package entry: $($file.path)"
         }
         $path = Join-Path $Directory $file.path
@@ -112,12 +102,10 @@ function Assert-Package([string]$Directory, [string]$Id) {
             if (-not @($expected | Where-Object { $_.StartsWith($relative + '/') }).Count) { throw "Unknown package directory: $relative" }
         } elseif ($relative -notin $expected) { throw "Unknown package file: $relative" }
     }
-    $manifest = Get-Content -LiteralPath (Get-PluginManifestFile $Directory) -Raw -Encoding UTF8 | ConvertFrom-Json
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-AdapterManifest $manifest $Id $Directory
     if ($manifest.version -ne $metadata.version) { throw "Adapter version mismatch: $Directory" }
-    if ($pluginIconPath -in $expected) {
-        Assert-PluginIcon (Join-Path $Directory $pluginIconPath)
-    }
+    if ($pluginIconPath -and $pluginIconPath -cnotin $expected) { throw "Missing icon checksum: $pluginIconPath" }
     if ('version.json' -in $expected) {
         Assert-VersionMetadata (Join-Path $Directory 'version.json') $manifest
     }
@@ -150,11 +138,8 @@ foreach ($id in $Plugin) {
     if (Test-Path -LiteralPath $directory) { Assert-Package $directory $id }
     $files = @{}
     $files[$pluginManifestPath] = $manifestPath
-    $icon = Join-Path $source $pluginIconPath
-    if (Test-Path -LiteralPath $icon) {
-        Assert-PluginIcon $icon
-        $files[$pluginIconPath] = $icon
-    }
+    $pluginIconPath = Get-PuddingPluginIcon $source
+    if ($pluginIconPath) { $files[$pluginIconPath] = Join-Path $source $pluginIconPath }
     $deliveryPath = Join-Path $source 'bridge/delivery.json'
     Assert-NoLink $deliveryPath
     $delivery = Get-Content -LiteralPath $deliveryPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -166,6 +151,7 @@ foreach ($id in $Plugin) {
     }
     Assert-NoLink (Join-Path $source 'skills')
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $source 'skills') -Recurse -File) {
+        if ($pluginIconPath -and $file.FullName -eq $files[$pluginIconPath]) { continue }
         if ($file.Extension -ne '.md') { throw "Unsupported skill package file: $($file.FullName)" }
         $files[$file.FullName.Substring($source.Length + 1).Replace('\','/')] = $file.FullName
     }

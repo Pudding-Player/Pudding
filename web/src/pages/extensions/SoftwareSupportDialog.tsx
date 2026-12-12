@@ -1,6 +1,7 @@
 import { useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
 import { useEffect, useRef, useState } from "react";
-import { Button, Dialog, MotionSwitch } from "@pudding/ui";
+import { Button, Dialog, IconButton, MotionSwitch } from "@pudding/ui";
+import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
 import { Switch } from "@pudding/ui/controls/Switch";
 import { api } from "../../ipc/api";
 import { PluginActions } from "./PluginActions";
@@ -10,7 +11,7 @@ import type {
   SoftwareSupportStatus,
 } from "../../ipc/types";
 import { readError } from "../../session";
-import { PluginIcon } from "@pudding/ui/icons";
+import { PluginIcon, TrashIcon } from "@pudding/ui/icons";
 import "./SoftwareSupportDialog.css";
 
 /** 声明了软件支持的插件在列表中的条目。 */
@@ -18,7 +19,7 @@ export interface SoftwarePlugin {
   id: string;
   name: string;
   description?: string | undefined;
-  /** 插件目录提供的 PNG data URI，没有时用默认图标。 */
+  /** 插件目录提供的图片 data URI，没有时用默认图标。 */
   icon?: string;
 }
 
@@ -49,6 +50,7 @@ export function SoftwareSupportDialog({
   >("detail");
   const [fromHistory, setFromHistory] = useState(false);
   const [selected, setSelected] = useState<SoftwareSource>();
+  const [removeTarget, setRemoveTarget] = useState<SoftwareSource>();
   const [preferences, setPreferences] = useState<SoftwarePreferences>();
   const returnToHistoryLink = useRef(false);
   const historyLink = useRef<HTMLButtonElement>(null);
@@ -60,6 +62,8 @@ export function SoftwareSupportDialog({
     status?.packages.find((item) => item.current) ??
     status?.packages.find((item) => item.repository);
   const showHistory = (status?.packages.length ?? 0) > (current ? 1 : 0);
+  const hasSource = status?.packages.some((item) => item.installed);
+  const sourceEnabled = status?.sourceEnabled !== false;
   const downloading =
     status?.packages.some((item) => item.download?.state === "downloading") ??
     false;
@@ -81,6 +85,7 @@ export function SoftwareSupportDialog({
   useEffect(() => {
     if (!open) return;
     setView("detail");
+    setRemoveTarget(undefined);
     setStatus(undefined);
     setLoadError("");
     let active = true;
@@ -152,7 +157,21 @@ export function SoftwareSupportDialog({
 
   function sourceAction(item: SoftwareSource, history = false) {
     if (item.installed)
-      return history ? <span className="muted">已下载</span> : null;
+      return (
+        <span className="software-source-local">
+          {history && <span className="muted">已下载</span>}
+          <IconButton
+            type="button"
+            className="software-source-delete"
+            aria-label={`删除 ${item.version} 源码`}
+            title="删除本地源码"
+            disabled={busy}
+            onClick={() => setRemoveTarget(item)}
+          >
+            <TrashIcon className="button-icon" />
+          </IconButton>
+        </span>
+      );
     if (item.download?.state === "downloading") {
       return (
         <Button
@@ -306,18 +325,33 @@ export function SoftwareSupportDialog({
                   )}
                 </div>
                 <p className="muted">
-                  {!enabled
-                    ? "启用插件后，AI 可查阅已下载的源码。"
-                    : current?.installed || current?.updateAvailable
-                      ? "AI 可查阅源码，了解功能用法、核对接口或排查报错。"
-                      : "下载后，AI 可查阅源码，了解功能用法、核对接口或排查报错。"}
+                  {!sourceEnabled
+                    ? hasSource
+                      ? "已关闭源码查阅，文件保留在本机。"
+                      : "已关闭源码查阅。"
+                    : !enabled
+                      ? "启用插件后，AI 可查阅已下载的源码。"
+                      : current?.installed || current?.updateAvailable
+                        ? "源码已下载，可用于核对接口和排查报错。"
+                        : "下载后，AI 可查阅源码，了解功能用法、核对接口或排查报错。"}
                 </p>
               </div>
-              {current?.installed ? (
-                <span className="tag">已下载</span>
-              ) : (
-                current && sourceAction(current)
-              )}
+              <div className="software-actions">
+                {(hasSource || !sourceEnabled) && (
+                  <div className="software-source-access">
+                    <span>允许 AI 查阅</span>
+                    <Switch
+                      label="允许 AI 查阅源码"
+                      checked={sourceEnabled}
+                      disabled={busy}
+                      onChange={(checked) =>
+                        void act(() => api.setSourceEnabled(app, checked))
+                      }
+                    />
+                  </div>
+                )}
+                {current && sourceAction(current)}
+              </div>
             </div>
             {current && progress(current)}
             {current?.download?.state === "failed" && (
@@ -557,31 +591,54 @@ export function SoftwareSupportDialog({
     else back();
   };
   return (
-    <Dialog
-      open={open}
-      compact
-      className="extensions-dialog software-dialog"
-      title={title[view]}
-      titleIcon={
-        <>
-          {icon}
-          {view === "detail" && onRemove && !busy && (
-            <PluginActions
-              name={product.name}
-              enabled={enabled}
-              onRemove={onRemove}
-            />
-          )}
-        </>
-      }
-      description={view === "detail" ? product.description : undefined}
-      dismissible={!busy}
-      onClose={close}
-      footer={footer[view]}
-    >
-      <MotionSwitch viewKey={view} kind="panel" className="software-view">
-        {content[view]}
-      </MotionSwitch>
-    </Dialog>
+    <>
+      <Dialog
+        open={open}
+        compact
+        className="extensions-dialog software-dialog"
+        title={title[view]}
+        titleIcon={
+          <>
+            {icon}
+            {view === "detail" && onRemove && !busy && (
+              <PluginActions
+                name={product.name}
+                enabled={enabled}
+                onRemove={onRemove}
+              />
+            )}
+          </>
+        }
+        description={view === "detail" ? product.description : undefined}
+        dismissible={!busy}
+        onClose={close}
+        footer={footer[view]}
+      >
+        <MotionSwitch viewKey={view} kind="panel" className="software-view">
+          {content[view]}
+        </MotionSwitch>
+      </Dialog>
+      <ConfirmDialog
+        open={open && !!removeTarget}
+        title="删除本地源码"
+        confirmLabel="删除源码"
+        busy={busy}
+        busyLabel="正在删除…"
+        onClose={() => setRemoveTarget(undefined)}
+        onConfirm={() => {
+          if (!removeTarget) return;
+          const id = removeTarget.id;
+          void act(async () => {
+            await api.removeSoftwareSource(app, id);
+            setRemoveTarget(undefined);
+          });
+        }}
+      >
+        <p>
+          删除 {product.name} 的 {removeTarget?.version}{" "}
+          源码？软件、插件和设置都会保留，需要时可重新下载。
+        </p>
+      </ConfirmDialog>
+    </>
   );
 }

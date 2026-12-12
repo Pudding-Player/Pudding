@@ -166,6 +166,9 @@ pub struct PluginManifest {
     /// Optional version metadata maintained by the plugin publisher.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_url: Option<String>,
+    /// 相对插件根目录的图标路径。未声明时查找清单旁的 icon.*。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub official_source: Option<OfficialSource>,
     #[serde(default)]
@@ -282,29 +285,9 @@ pub struct PluginStatus {
     pub state: PluginState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// 插件目录自带的 PNG 图标（data URI）；停用的插件同样读取，缺失或无效时为空。
+    /// 插件自带的图片（data URI），停用的插件同样读取。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-}
-
-const ICON_PATH: &str = ".pudding-plugin/icon.png";
-const MAX_ICON_BYTES: u64 = 128 * 1024;
-const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-
-/// 只读插件清单旁的 icon.png。超限、非 PNG 或读取失败时使用默认图标。
-fn plugin_icon(directory: &Path) -> Option<String> {
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    use std::io::Read;
-
-    let path = super::plugin_entry::bundled_file(directory, Path::new(ICON_PATH)).ok()?;
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(MAX_ICON_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() as u64 <= MAX_ICON_BYTES && bytes.starts_with(&PNG_SIGNATURE))
-        .then(|| format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
 }
 
 #[derive(Default)]
@@ -402,7 +385,7 @@ impl PluginManager {
                             manifest: failed_manifest(&directory),
                             state: PluginState::Failed,
                             error: Some(error.to_string()),
-                            icon: plugin_icon(&directory),
+                            icon: super::plugin_icon::load(&directory, None),
                         });
                         continue;
                     }
@@ -417,12 +400,13 @@ impl PluginManager {
                     directory = replacement.clone();
                     manifest = next;
                 }
+                let icon = super::plugin_icon::load(&directory, manifest.icon.as_deref());
                 if !is_path_component(&manifest.id) || ids.contains(&manifest.id) {
                     self.plugins.push(PluginStatus {
                         manifest,
                         state: PluginState::Failed,
                         error: Some("插件 ID 无效或重复".into()),
-                        icon: plugin_icon(&directory),
+                        icon,
                     });
                     continue;
                 }
@@ -433,7 +417,7 @@ impl PluginManager {
                             manifest,
                             state: PluginState::Failed,
                             error: Some(error.to_string()),
-                            icon: plugin_icon(&directory),
+                            icon,
                         });
                         continue;
                     }
@@ -445,7 +429,7 @@ impl PluginManager {
                         manifest,
                         state: PluginState::Disabled,
                         error: None,
-                        icon: plugin_icon(&directory),
+                        icon,
                     });
                     continue;
                 }
@@ -500,7 +484,7 @@ impl PluginManager {
                         PluginState::Failed
                     },
                     error,
-                    icon: plugin_icon(&directory),
+                    icon,
                 });
             }
         }
@@ -905,6 +889,7 @@ fn failed_manifest(directory: &Path) -> PluginManifest {
         name: id,
         version: "未知".into(),
         version_url: None,
+        icon: None,
         official_source: None,
         description: String::new(),
         skills: vec![],

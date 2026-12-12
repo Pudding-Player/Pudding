@@ -58,7 +58,7 @@ export interface PluginInfo {
   softwareSupport?: boolean;
   /** 插件提供了自己维护的版本源。 */
   hasVersionSource?: boolean;
-  /** 由宿主校验后提供的 PNG 图标（data URI）。 */
+  /** 由宿主校验后提供的插件图片（data URI）。 */
   icon?: string;
 }
 export interface PluginVersionResult {
@@ -102,6 +102,7 @@ export interface SoftwareSource {
   } | null;
 }
 export interface SoftwareSupportStatus {
+  sourceEnabled?: boolean;
   managedConnection?: boolean;
   pluginLoaded?: boolean;
   configured: boolean;

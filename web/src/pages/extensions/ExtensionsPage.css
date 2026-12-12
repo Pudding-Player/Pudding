@@ -143,6 +143,31 @@ dialog::backdrop {
   padding-bottom: 12px;
 }
 
+.extension-entry-dialog .sd-dialog-head:has(.software-icon) {
+  justify-content: flex-start;
+}
+
+.extension-entry-dialog .sd-dialog-head > .icon-button {
+  margin-left: auto;
+}
+
+.extension-import-path {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  min-width: 0;
+}
+
+.extension-import-path > label {
+  flex: 1;
+  min-width: 0;
+}
+
+.extension-import-path input {
+  width: 100%;
+  min-width: 0;
+}
+
 .extension-entry-dialog .sd-dialog-foot {
   padding: 6px 24px 24px;
   overflow: hidden;

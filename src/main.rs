@@ -114,6 +114,7 @@ struct UiAssets;
 /// 界面靠这两个标记判断自己运行在桌面壳里、以及标题栏要不要自绘。
 #[cfg(target_os = "windows")]
 const INITIALIZATION_SCRIPT: &str = "window.__PUDDING_DESKTOP__ = true;\n\
+     window.__PUDDING_FOLDER_PICKER__ = true;\n\
      window.__PUDDING_FRAMELESS__ = true;";
 #[cfg(not(target_os = "windows"))]
 const INITIALIZATION_SCRIPT: &str = "window.__PUDDING_DESKTOP__ = true;";
@@ -1558,6 +1559,23 @@ fn dispatch_ipc(
                     ));
                 });
             let result = match request.method.as_str() {
+                #[cfg(target_os = "windows")]
+                "window.pickImportDirectory" => {
+                    let title = match request.params["kind"].as_str() {
+                        Some("skills") => "选择技能目录",
+                        _ => "选择插件目录",
+                    };
+                    let initial =
+                        Path::new(request.params["initial"].as_str().unwrap_or("").trim());
+                    let initial = if initial.is_absolute() {
+                        initial
+                    } else {
+                        Path::new("")
+                    };
+                    pudding::setup::browse_for_directory(hwnd, title, initial)
+                        .map(|path| json!(path))
+                        .map_err(|error| pudding::Error::Tool(error.to_string()))
+                }
                 "lan.status" => Ok(lan.status()),
                 "lan.setEnabled" => request.params["enabled"]
                     .as_bool()

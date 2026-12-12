@@ -39,6 +39,7 @@ declare global {
   interface Window {
     ipc?: { postMessage(message: string): void };
     __PUDDING_DESKTOP__?: boolean;
+    __PUDDING_FOLDER_PICKER__?: boolean;
     __PUDDING_FRAMELESS__?: boolean;
     __puddingReceive?: (message: NativeMessage) => void;
     __puddingWindow?: (state: WindowState) => void;
@@ -48,6 +49,13 @@ declare global {
 /** 窗口是否由界面自绘标题栏：读桌面壳注入的无边框标记。 */
 export function framelessWindow() {
   return typeof window !== "undefined" && Boolean(window.__PUDDING_FRAMELESS__);
+}
+
+export function canPickImportDirectory() {
+  return (
+    typeof window !== "undefined" &&
+    Boolean(window.ipc && window.__PUDDING_FOLDER_PICKER__)
+  );
 }
 
 export interface WindowState {
@@ -435,6 +443,8 @@ export const api = {
     }),
   installPlugin: (path: string) =>
     invoke<{ id: string }>("plugin.install", { path }),
+  pickImportDirectory: (kind: "plugins" | "skills", initial: string) =>
+    invoke<string | null>("window.pickImportDirectory", { kind, initial }),
   installSkill: (path: string) =>
     invoke<{ name: string }>("skill.install", { path }),
   removePlugin: (id: string) => invoke("plugin.remove", { id }),
@@ -453,6 +463,10 @@ export const api = {
     invoke("softwareSupport.download", { app, id }),
   cancelSoftwareSource: (app: string, id: string) =>
     invoke("softwareSupport.cancel", { app, id }),
+  setSourceEnabled: (app: string, enabled: boolean) =>
+    invoke("softwareSupport.setSourceEnabled", { app, enabled }),
+  removeSoftwareSource: (app: string, id: string) =>
+    invoke("softwareSupport.removeSource", { app, id }),
   updateSoftwareConnection: (app: string) =>
     invoke("softwareSupport.installConnection", { app }),
   extractStrategy: (runId: string, name: string) =>

@@ -3,7 +3,7 @@ import { SearchField, EmptyState, FormField } from "@pudding/ui";
 import { Button, Dialog } from "@pudding/ui";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import "./ExtensionsPage.css";
-import { api } from "../../ipc/api";
+import { api, canPickImportDirectory } from "../../ipc/api";
 import { useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
 import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
 import { PluginIcon, PlusIcon } from "@pudding/ui/icons";
@@ -61,7 +61,11 @@ export function ExtensionsPage({
   const [softwareId, setSoftwareId] = useState("");
   const [softwareOpen, setSoftwareOpen] = useState(false);
   const [install, setInstall] = useState(false);
-  const [path, setPath] = useState("");
+  const [importPaths, setImportPaths] = useState({ plugins: "", skills: "" });
+  const path = importPaths[currentTab];
+  const setPath = (value: string) =>
+    setImportPaths((paths) => ({ ...paths, [currentTab]: value }));
+  const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
   const message = useMessage();
   const [pendingRemove, setPendingRemove] = useState<string | null>(null);
@@ -72,6 +76,19 @@ export function ExtensionsPage({
     () => new Map(),
   );
   const pending = useRef(new Set<string>());
+  const browse = async () => {
+    if (picking || busy) return;
+    setPicking(true);
+    message.dismiss();
+    try {
+      const directory = await api.pickImportDirectory(currentTab, path);
+      if (directory) setPath(directory);
+    } catch (reason) {
+      message.error(readError(reason));
+    } finally {
+      setPicking(false);
+    }
+  };
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
     message.dismiss();
@@ -222,7 +239,7 @@ export function ExtensionsPage({
         type="submit"
         form={importFormId}
         variant="primary"
-        disabled={busy || !path.trim()}
+        disabled={busy || picking || !path.trim()}
       >
         {importLabel}
       </Button>
@@ -399,22 +416,26 @@ export function ExtensionsPage({
         open={open}
         compact
         className="extensions-dialog extension-entry-dialog"
+        dismissible={!picking}
         onClose={() => setOpen(false)}
         title={install ? importLabel : (current?.name ?? "")}
         titleIcon={
           !install &&
-          !busy &&
           currentTab === "plugins" &&
-          current &&
-          !current.bundled && (
-            <PluginActions
-              name={current.name}
-              enabled={current.enabled}
-              onRemove={() => {
-                setOpen(false);
-                setPendingRemove(current.id);
-              }}
-            />
+          current && (
+            <>
+              {current.icon && pluginGlyph(current.icon)}
+              {!busy && !current.bundled && (
+                <PluginActions
+                  name={current.name}
+                  enabled={current.enabled}
+                  onRemove={() => {
+                    setOpen(false);
+                    setPendingRemove(current.id);
+                  }}
+                />
+              )}
+            </>
           )
         }
         footer={footer}
@@ -425,10 +446,11 @@ export function ExtensionsPage({
             className="form-section"
             onSubmit={(event) => {
               event.preventDefault();
+              if (picking || busy || !path.trim()) return;
               void run(() =>
                 currentTab === "skills"
-                  ? api.installSkill(path)
-                  : api.installPlugin(path),
+                  ? api.installSkill(path.trim())
+                  : api.installPlugin(path.trim()),
               ).then((ok) => {
                 if (ok) {
                   setPath("");
@@ -437,21 +459,31 @@ export function ExtensionsPage({
               });
             }}
           >
-            <FormField
-              label={
-                <>
-                  {currentTab === "skills"
+            <div className="extension-import-path">
+              <FormField
+                label={
+                  currentTab === "skills"
                     ? t.extensions.skillsDir
-                    : t.extensions.pluginsDir}
-                </>
-              }
-            >
-              <input
-                placeholder={t.extensions.dirHint}
-                value={path}
-                onChange={(event) => setPath(event.target.value)}
-              />
-            </FormField>
+                    : t.extensions.pluginsDir
+                }
+              >
+                <input
+                  placeholder={t.extensions.dirHint}
+                  value={path}
+                  disabled={picking || busy}
+                  onChange={(event) => setPath(event.target.value)}
+                />
+              </FormField>
+              {canPickImportDirectory() && (
+                <Button
+                  type="button"
+                  disabled={picking || busy}
+                  onClick={() => void browse()}
+                >
+                  {t.extensions.browseFolder}
+                </Button>
+              )}
+            </div>
             {currentTab === "skills" && (
               <p className="field-help">
                 所选目录须包含

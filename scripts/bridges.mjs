@@ -14,6 +14,7 @@ import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   PLUGIN_MANIFEST_PATH,
+  pluginIconPath,
   pluginManifestFile,
 } from "./plugin-manifest.mjs";
 
@@ -291,7 +292,7 @@ function fingerprint(bridge) {
   }
   return hash.digest("hex");
 }
-function sourceFiles(directory, prefix) {
+function sourceFiles(directory, prefix, icon) {
   noLinks(directory);
   const files = [];
   for (const entry of readdirSync(directory, { withFileTypes: true }).sort(
@@ -300,7 +301,8 @@ function sourceFiles(directory, prefix) {
     const path = resolve(directory, entry.name);
     noLinks(path);
     const name = `${prefix}/${entry.name}`;
-    if (entry.isDirectory()) files.push(...sourceFiles(path, name));
+    if (path === icon) continue;
+    if (entry.isDirectory()) files.push(...sourceFiles(path, name, icon));
     else if (entry.isFile() && /\.(md|json)$/.test(entry.name))
       files.push({ Relative: name, Source: path });
     else throw Error(`Unexpected plugin resource: ${path}`);
@@ -313,16 +315,29 @@ function productFiles() {
     const source = plugin(bridge);
     const manifest = pluginManifestFile(source);
     noLinks(manifest);
-    if (JSON.parse(readFileSync(manifest, "utf8")).id !== bridge.id)
+    const metadata = JSON.parse(readFileSync(manifest, "utf8"));
+    if (metadata.id !== bridge.id)
       throw Error(`Plugin ID mismatch: ${bridge.id}`);
     files.push({
       Relative: `plugins/${bridge.id}/${PLUGIN_MANIFEST_PATH}`,
       Source: manifest,
     });
     const prefix = `plugins/${bridge.id}`;
+    const icon = pluginIconPath(source, metadata);
+    if (icon)
+      files.push({
+        Relative: prefix + "/" + icon,
+        Source: resolve(source, icon),
+      });
     for (const name of ["skills", "resources"])
       if (existsSync(resolve(source, name)))
-        files.push(...sourceFiles(resolve(source, name), `${prefix}/${name}`));
+        files.push(
+          ...sourceFiles(
+            resolve(source, name),
+            `${prefix}/${name}`,
+            icon && resolve(source, icon),
+          ),
+        );
     // Compiled files always sit in bridge\; only a declared provider executable stands at the plugin root.
     for (const name of bridge.binaries)
       files.push({
@@ -344,28 +359,6 @@ function productFiles() {
       noLinks(template);
       if (lstatSync(template, { throwIfNoEntry: false })?.isFile())
         files.push({ Relative: example, Source: template });
-    }
-    // The icon is optional, but when present it has to be a PNG inside this plugin.
-    const icon = resolve(source, ".pudding-plugin", "icon.png");
-    noLinks(icon);
-    const iconEntry = lstatSync(icon, { throwIfNoEntry: false });
-    if (iconEntry && !iconEntry.isFile())
-      throw Error(`Plugin icon is not a file: ${relative(root, icon)}`);
-    if (iconEntry) {
-      if (iconEntry.size > 128 * 1024)
-        throw Error(
-          `Plugin icon exceeds the desktop limit: ${relative(root, icon)}`,
-        );
-      if (
-        !readFileSync(icon)
-          .subarray(0, 8)
-          .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
-      )
-        throw Error(`Plugin icon is not a PNG: ${relative(root, icon)}`);
-      files.push({
-        Relative: `${prefix}/.pudding-plugin/icon.png`,
-        Source: icon,
-      });
     }
   }
   return files;
@@ -444,7 +437,11 @@ try {
           file.Relative.startsWith(`plugins/${b.id}/`),
         );
         const name = file.Relative.slice(`plugins/${owner.id}/`.length);
-        if (!name.startsWith("bridge/")) return true;
+        if (
+          !name.startsWith("bridge/") ||
+          /\.(png|jpe?g|ico|icon|webp|avif|gif)$/i.test(name)
+        )
+          return true;
         return (
           owner.provider &&
           (name.endsWith("/bridge.config.example.json") ||
@@ -454,12 +451,25 @@ try {
       .filter((file) => existsSync(file.Source));
     for (const id of ["windows-scheduler", "web-search"]) {
       const source = resolve(root, "plugins", id);
+      const icon = pluginIconPath(
+        source,
+        JSON.parse(readFileSync(pluginManifestFile(source), "utf8")),
+      );
+      if (icon)
+        files.push({
+          Relative: "plugins/" + id + "/" + icon,
+          Source: resolve(source, icon),
+        });
       files.push(
         {
           Relative: `plugins/${id}/${PLUGIN_MANIFEST_PATH}`,
           Source: resolve(source, PLUGIN_MANIFEST_PATH),
         },
-        ...sourceFiles(resolve(source, "skills"), `plugins/${id}/skills`),
+        ...sourceFiles(
+          resolve(source, "skills"),
+          `plugins/${id}/skills`,
+          icon && resolve(source, icon),
+        ),
       );
     }
     for (const file of files) {

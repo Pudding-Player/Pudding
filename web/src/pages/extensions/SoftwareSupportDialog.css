@@ -109,6 +109,23 @@
   margin-bottom: 4px;
 }
 
+.software-source-access,
+.software-source-local {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-body);
+  vertical-align: middle;
+}
+
+.software-source-delete {
+  color: var(--muted);
+}
+
+.software-source-delete:hover {
+  color: var(--danger, #c34242);
+}
+
 .software-history-link {
   padding: 5px 0;
   min-height: 32px;
