@@ -7,6 +7,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const allowedRoot = new Set([
   ".git",
   ".github",
+  ".agents",
   ".idea",
   ".vscode",
   ".cursor",
