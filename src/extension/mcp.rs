@@ -32,6 +32,11 @@ use tokio_util::sync::CancellationToken;
 const MAX_RESULT_BYTES: usize = 4 * 1024 * 1024;
 const EXECUTION_PROTOCOL: &str = "io.pudding/execution";
 
+tokio::task_local! {
+    // Scoped to this dispatch. Unrelated futures on the same worker see no history.
+    pub(crate) static PREVIOUS: Vec<Value>;
+}
+
 pub struct McpClient {
     session: RunningService<RoleClient, ClientConfig>,
     timeout: Duration,
@@ -470,13 +475,18 @@ impl McpTool {
                 "插件不支持核对准备范围，未执行动态写入。".into(),
             ));
         }
-        if restrict || self.client.execution_capability("cancelTool").is_some() {
+        let previous = PREVIOUS.try_with(Clone::clone).unwrap_or_default();
+        if !previous.is_empty()
+            || restrict
+            || self.client.execution_capability("cancelTool").is_some()
+        {
             let mut meta = RequestMetaObject::default();
             meta.insert(
                 EXECUTION_PROTOCOL.into(),
                 json!({
                     "callId":uuid::Uuid::new_v4().to_string(),
-                    "preparationOnly":preparation_only
+                    "preparationOnly":preparation_only,
+                    "previous":previous
                 }),
             );
             options = options.with_meta(meta);
