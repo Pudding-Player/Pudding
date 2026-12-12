@@ -7,8 +7,19 @@ import {
 } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { lstat, readFile, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import {
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  rename,
+  writeFile,
+} from "node:fs/promises";
+import { get } from "node:https";
+import { isIP } from "node:net";
+import { relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseVersion } from "../cloudflare/version.mjs";
 import { pluginManifestFile } from "./plugin-manifest.mjs";
 
 const [action, ...args] = process.argv.slice(2);
@@ -142,6 +153,241 @@ function https(raw) {
   if (url.protocol !== "https:" || url.username || url.password || url.hash)
     throw new Error("Expected a public HTTPS URL");
   return url.href;
+}
+
+// pnpm exec node scripts/software-support-release.mjs plugin-source <插件目录> target/.tmp/plugin-source/publish
+// 手动发布前仅准备原始源码、摘要与来源记录。调用方负责上传及镜像回读。
+const root = fileURLToPath(new URL("../", import.meta.url));
+const stageRoot = resolve(root, "target/.tmp/plugin-source");
+const ciRoot = resolve(root, "target/release/plugin-source");
+const ciWorkspace =
+  process.env.GITHUB_ACTIONS === "true" &&
+  process.env.GITHUB_WORKSPACE &&
+  resolve(process.env.GITHUB_WORKSPACE) === resolve(root);
+
+async function outputDirectory(path) {
+  const target = resolve(root, path);
+  if (
+    ![stageRoot, ...(ciWorkspace ? [ciRoot] : [])].some(
+      (base) => target === base || target.startsWith(base + sep),
+    )
+  )
+    throw Error("Use target/.tmp/plugin-source/ for plugin source artifacts");
+  let current = root;
+  for (const part of relative(root, target).split(sep)) {
+    current = resolve(current, part);
+    await mkdir(current).catch((error) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+    if (!(await lstat(current)).isDirectory())
+      throw Error("Plugin source output cannot cross a link or file");
+  }
+  return target;
+}
+
+function sourceUrl(value, previous, origin) {
+  if (
+    typeof value !== "string" ||
+    !value ||
+    value.includes("#") ||
+    (!previous && Buffer.byteLength(value) > 2048)
+  )
+    throw Error("Expected a public HTTPS source URL");
+  const url = new URL(value, previous);
+  const host = url.hostname.replace(/\.+$/, "");
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    !host.includes(".") ||
+    host.endsWith(".local") ||
+    host.endsWith(".localhost") ||
+    isIP(host) ||
+    host.startsWith("[")
+  )
+    throw Error("Expected a public HTTPS source hostname");
+  if (origin && url.hostname !== origin) {
+    const cdn =
+      (origin === "github.com" &&
+        url.hostname.endsWith(".githubusercontent.com")) ||
+      (origin === "cnb.cool" &&
+        (url.hostname.endsWith(".cnb.cool") ||
+          url.hostname.endsWith(".myqcloud.com")));
+    if (!cdn) throw Error("Unexpected source redirect");
+  }
+  return url;
+}
+
+// node:https preserves the exact response bytes, including gzip headers.
+async function sourceResponse(initial) {
+  const signal = AbortSignal.timeout(300_000);
+  let url = initial;
+  for (let hops = 0; ; hops++) {
+    const response = await new Promise((accept, reject) => {
+      get(
+        url,
+        {
+          signal,
+          headers: {
+            "Accept-Encoding": "identity",
+            "User-Agent": "Pudding-source-release",
+          },
+        },
+        accept,
+      ).on("error", reject);
+    });
+    if (response.statusCode === 200) return response;
+    response.destroy();
+    if (
+      hops === 5 ||
+      ![301, 302, 303, 307, 308].includes(response.statusCode) ||
+      !response.headers.location
+    )
+      throw Error("Source request returned HTTP " + response.statusCode);
+    url = sourceUrl(response.headers.location, url, initial.hostname);
+  }
+}
+
+async function downloadSource(out, source, urls) {
+  try {
+    for (const url of urls) {
+      await out.truncate(0);
+      try {
+        const response = await sourceResponse(url);
+        const size = response.headers["content-length"];
+        if (size !== undefined && Number(size) !== source.bytes) {
+          response.destroy();
+          throw Error("Unexpected archive size");
+        }
+        let bytes = 0;
+        const hash = createHash("sha256");
+        for await (const chunk of response) {
+          if (bytes + chunk.length > source.bytes)
+            throw Error("Archive too large");
+          hash.update(chunk);
+          for (let offset = 0; offset < chunk.length;) {
+            const { bytesWritten } = await out.write(
+              chunk,
+              offset,
+              chunk.length - offset,
+              bytes,
+            );
+            if (!bytesWritten) throw Error("Could not write archive");
+            bytes += bytesWritten;
+            offset += bytesWritten;
+          }
+        }
+        if (bytes !== source.bytes || hash.digest("hex") !== source.sha256)
+          throw Error("Source size or SHA-256 mismatch");
+        await out.sync();
+        console.log("Verified source from " + url.hostname);
+        return;
+      } catch (error) {
+        console.warn(url.hostname + " — " + (error.code || error.message));
+      }
+    }
+    throw Error("No source matched the plugin manifest");
+  } finally {
+    await out.close();
+  }
+}
+
+async function pluginSource([directory, dest, ...extra]) {
+  if (!directory || !dest || extra.length)
+    throw Error("plugin-source <plugin-directory> <output-directory>");
+  const {
+    id: pluginId,
+    version: pluginVersion,
+    officialSource: source,
+  } = await read(pluginManifestFile(resolve(root, directory)));
+  parseVersion(pluginVersion);
+  if (
+    !validAppId(pluginId) ||
+    !source ||
+    typeof source.version !== "string" ||
+    !source.version.trim() ||
+    Buffer.byteLength(source.version) > 128 ||
+    /\p{Cc}/u.test(source.version) ||
+    typeof source.revision !== "string" ||
+    typeof source.sha256 !== "string" ||
+    !/^[0-9a-f]{40}$/.test(source.revision) ||
+    !/^[0-9a-f]{64}$/.test(source.sha256) ||
+    !Number.isSafeInteger(source.bytes) ||
+    source.bytes < 1 ||
+    source.bytes > 1024 ** 3 ||
+    typeof source.publishedAt !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(source.publishedAt) ||
+    Number.isNaN(Date.parse(source.publishedAt)) ||
+    new Date(source.publishedAt).toISOString().slice(0, 10) !==
+      source.publishedAt ||
+    !Array.isArray(source.urls) ||
+    !source.urls.length ||
+    source.urls.length > 6 ||
+    new Set(source.urls).size !== source.urls.length
+  )
+    throw Error("Invalid plugin source metadata");
+  const urls = source.urls.map((url) => sourceUrl(url));
+  const folder = await outputDirectory(dest);
+  const name = pluginId + "-" + pluginVersion + "-source";
+  const asset = name + ".tar.gz";
+  const archive = resolve(folder, asset);
+  const record = {
+    pluginId,
+    pluginVersion,
+    version: source.version,
+    revision: source.revision,
+    publishedAt: source.publishedAt,
+    sha256: source.sha256,
+    bytes: source.bytes,
+    asset,
+  };
+  const sidecars = [
+    [archive + ".sha256", source.sha256 + "  " + asset + "\n"],
+    [resolve(folder, name + ".json"), JSON.stringify(record, null, 2) + "\n"],
+  ];
+  const existing = async (path) => {
+    const stat = await lstat(path).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (stat && !stat.isFile()) throw Error("Expected a regular file: " + path);
+    return !!stat;
+  };
+  for (const [file, content] of sidecars)
+    if ((await existing(file)) && (await readFile(file, "utf8")) !== content)
+      throw Error("Source metadata conflict: " + file);
+  if (await existing(archive)) {
+    const local = await sha(archive);
+    if (local.bytes !== source.bytes || local.sha256 !== source.sha256)
+      throw Error("Source archive conflict: " + archive);
+  } else {
+    const staging =
+      folder === ciRoot || folder.startsWith(ciRoot + sep)
+        ? await outputDirectory(stageRoot)
+        : folder;
+    const partial = resolve(staging, "." + asset + ".part");
+    // Only a successful exclusive open gives this run ownership of the staging file.
+    const handle = await open(partial, "wx");
+    try {
+      await downloadSource(handle, source, urls);
+      await rename(partial, archive);
+    } catch (error) {
+      if (await existing(partial)) {
+        command(process.platform === "win32" ? "powershell.exe" : "pwsh", [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          resolve(root, "scripts/remove-build-output.ps1"),
+          "-Path",
+          partial,
+        ]);
+      }
+      throw error;
+    }
+  }
+  for (const [file, content] of sidecars)
+    if (!(await existing(file))) await writeFile(file, content, { flag: "wx" });
+  console.log(JSON.stringify(record));
 }
 
 async function packageArtifact([
@@ -362,6 +608,7 @@ async function catalog([previousFile, sequenceText, output, ...entryPaths]) {
 }
 
 if (action === "pack") await packageArtifact(args);
+else if (action === "plugin-source") await pluginSource(args);
 else if (action === "catalog") await catalog(args);
 else if (action === "sync") await sync(args);
-else throw new Error("Expected sync, pack or catalog");
+else throw new Error("Expected sync, pack, plugin-source or catalog");
