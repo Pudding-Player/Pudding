@@ -1144,7 +1144,7 @@ fn create_tray(
     };
 
     let menu = Menu::new();
-    let status = MenuItem::new("Pudding · 就绪", false, None);
+    let status = MenuItem::new("Pudding 已就绪", false, None);
     let show = IconMenuItem::new(
         "打开主窗口",
         true,
@@ -1247,7 +1247,7 @@ fn create_tray(
         }
     }));
     let mut builder = TrayIconBuilder::new()
-        .with_tooltip("Pudding · 关闭窗口后继续运行")
+        .with_tooltip("关闭窗口后，Pudding 会继续运行")
         .with_menu_on_left_click(false);
     let icon_size = tray_icon_size();
     match Icon::from_resource(TRAY_ICON, Some(icon_size)) {
@@ -1391,9 +1391,9 @@ impl TrayHandles {
 
     fn set_active(&self, active: bool) {
         self.status.set_text(if active {
-            "Pudding · 任务进行中"
+            "Pudding 正在执行任务"
         } else {
-            "Pudding · 就绪"
+            "Pudding 已就绪"
         });
         self.stop.set_enabled(active);
         self.quit.set_text(if active {
@@ -1402,9 +1402,9 @@ impl TrayHandles {
             "退出 Pudding"
         });
         let _ = self.icon.set_tooltip(Some(if active {
-            "Pudding · 任务进行中\nCtrl+Alt+Q 停止所有任务"
+            "Pudding 正在执行任务，按 Ctrl+Alt+Q 停止所有任务"
         } else {
-            "Pudding · 就绪\n单击打开主窗口，右键查看更多"
+            "Pudding 已就绪，单击打开主窗口，右键查看更多"
         }));
     }
 }

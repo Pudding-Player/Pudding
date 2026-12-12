@@ -57,7 +57,10 @@ export function SoftwareSupportDialog({
   const [loadError, setLoadError] = useState("");
   const message = useMessage();
   useErrorMessage(open ? loadError : undefined);
-  const current = status?.packages.find((item) => item.current);
+  const current =
+    status?.packages.find((item) => item.current) ??
+    status?.packages.find((item) => item.repository);
+  const showHistory = (status?.packages.length ?? 0) > (current ? 1 : 0);
   const downloading =
     status?.packages.some((item) => item.download?.state === "downloading") ??
     false;
@@ -79,6 +82,8 @@ export function SoftwareSupportDialog({
   useEffect(() => {
     if (!open) return;
     setView("detail");
+    setStatus(undefined);
+    setLoadError("");
     let active = true;
     api
       .softwareSupport(app)
@@ -176,8 +181,8 @@ export function SoftwareSupportDialog({
           : history
             ? "下载"
             : item.updateAvailable
-              ? "更新当前版本"
-              : "下载当前版本"}
+              ? "更新源码"
+              : "下载源码"}
       </Button>
     );
   }
@@ -210,73 +215,119 @@ export function SoftwareSupportDialog({
     message.dismiss();
     setView("settings");
   };
-  const identification = current
-    ? `当前版本 ${current.version}`
-    : status?.hostVersion
-      ? `当前版本 ${status.hostVersion} 暂无匹配的分析资料。`
-      : "尚未识别本机软件版本。";
-
   const content = {
     detail: (
       <>
-        <section className="software-row" aria-labelledby={`${app}-connection`}>
-          <div>
-            <h3 id={`${app}-connection`}>软件连接</h3>
-            <p className="muted">{status ? connection : "正在检查连接…"}</p>
-          </div>
-          <div className="software-actions">
-            <Button disabled={busy || !enabled} onClick={() => void connect()}>
-              {status?.connected ? "重新连接" : "连接"}
-            </Button>
-            <Button
-              variant="primary"
-              disabled={!status || busy}
-              onClick={openSettings}
-            >
-              连接设置
-            </Button>
-          </div>
-        </section>
-        <section
-          className="software-materials"
-          aria-labelledby={`${app}-materials`}
-        >
-          <div className="software-title">
-            <h3 id={`${app}-materials`}>分析资料</h3>
-            {(current?.installed || current?.updateAvailable) && (
-              <span className="tag">已下载</span>
-            )}
-          </div>
-          <div className="software-row">
-            <div className="software-version">
-              <p>
-                {status
-                  ? status.configured
-                    ? identification
-                    : "分析资料分发尚未配置。"
-                  : loadError
-                    ? "暂时无法读取分析资料。"
-                    : "正在读取分析资料…"}
+        {status?.managedConnection === false ? (
+          <section className="software-row" aria-labelledby={`${app}-bridge`}>
+            <div>
+              <h3 id={`${app}-bridge`}>插件连接</h3>
+              <p className="muted">
+                {!enabled
+                  ? "插件已停用"
+                  : status.pluginLoaded
+                    ? "已连接到插件桥"
+                    : "请先启动插件桥，再重新连接。"}
               </p>
-              {!!status?.packages.length && (
-                <button
-                  ref={historyLink}
-                  className="software-history-link"
-                  type="button"
-                  aria-haspopup="dialog"
-                  onClick={() => {
-                    message.dismiss();
-                    setView("history");
-                  }}
-                >
-                  历史版本
-                </button>
+            </div>
+            {enabled && (
+              <Button
+                disabled={busy}
+                onClick={() =>
+                  void act(async () => {
+                    await api.reloadExtensions();
+                    await onRefresh();
+                  })
+                }
+              >
+                重新连接
+              </Button>
+            )}
+          </section>
+        ) : (
+          <section
+            className="software-row"
+            aria-labelledby={`${app}-connection`}
+          >
+            <div>
+              <div className="software-title">
+                <h3 id={`${app}-connection`}>软件连接</h3>
+                {status?.hostVersion && (
+                  <span className="tag">{status.hostVersion}</span>
+                )}
+              </div>
+              <p className="muted">
+                {status
+                  ? connection
+                  : loadError
+                    ? "连接状态读取失败"
+                    : "正在检查连接…"}
+              </p>
+            </div>
+            <div className="software-actions">
+              <Button
+                disabled={busy || !enabled}
+                onClick={() => void connect()}
+              >
+                {status?.connected ? "重新连接" : "连接"}
+              </Button>
+              <Button
+                variant="primary"
+                disabled={!status || busy}
+                onClick={openSettings}
+              >
+                连接设置
+              </Button>
+            </div>
+          </section>
+        )}
+        {(current || showHistory) && (
+          <section
+            className="software-materials"
+            aria-labelledby={`${app}-materials`}
+          >
+            <div className="software-row">
+              <div className="software-source-copy">
+                <div className="software-title">
+                  <h3 id={`${app}-materials`}>软件源码</h3>
+                  {current && <span className="tag">{current.version}</span>}
+                  {showHistory && (
+                    <button
+                      ref={historyLink}
+                      className="software-history-link"
+                      type="button"
+                      aria-haspopup="dialog"
+                      onClick={() => {
+                        message.dismiss();
+                        setView("history");
+                      }}
+                    >
+                      其他版本
+                    </button>
+                  )}
+                </div>
+                <p className="muted">
+                  {!enabled
+                    ? "启用插件后，AI 可按需查阅已下载的源码。"
+                    : current?.installed || current?.updateAvailable
+                      ? "AI 可查阅源码，了解功能用法、核对接口或排查报错。"
+                      : "下载后，AI 可查阅源码，了解功能用法、核对接口或排查报错。"}
+                </p>
+              </div>
+              {current?.installed ? (
+                <span className="tag">已下载</span>
+              ) : (
+                current && sourceAction(current)
               )}
             </div>
-            {current && sourceAction(current)}
-          </div>
-          {current && progress(current)}
-        </section>
+            {current && progress(current)}
+            {current?.download?.state === "failed" && (
+              <p role="status" className="muted">
+                {current.download.message ?? "下载失败，请稍后重试。"}
+              </p>
+            )}
+          </section>
+        )}
       </>
     ),
     settings: (
@@ -378,12 +429,12 @@ export function SoftwareSupportDialog({
     ),
     history: (
       <>
-        <table className="software-releases" aria-label="历史版本">
+        <table className="software-releases" aria-label="源码版本">
           <thead>
             <tr>
               <th scope="col">版本</th>
               <th scope="col">发布日期</th>
-              <th scope="col">资料大小</th>
+              <th scope="col">下载大小</th>
               <th scope="col">操作</th>
             </tr>
           </thead>
@@ -392,8 +443,8 @@ export function SoftwareSupportDialog({
               <tr key={`${item.id}-${index}`}>
                 <th scope="row">
                   {item.version}
-                  {index === 0 && (
-                    <span className="muted software-latest">最新版</span>
+                  {item.current && (
+                    <span className="muted software-latest">当前版本</span>
                   )}
                   {progress(item)}
                 </th>
@@ -410,17 +461,25 @@ export function SoftwareSupportDialog({
     ),
     confirm: (
       <>
-        <p>AI 可以结合源码和日志排查报错，读取源码可能增加模型费用。</p>
         {selected && (
-          <dl className="software-download-summary">
-            <dt>软件</dt>
-            <dd>{product.name}</dd>
-            <dt>版本</dt>
-            <dd>{selected.version}</dd>
-            <dt>下载大小</dt>
-            <dd>{megabytes(selected.bytes)}</dd>
-          </dl>
+          <div className="software-row software-source-summary">
+            <div className="software-source-copy">
+              <div className="software-title">
+                <h3>{product.name}</h3>
+                <span className="tag">{selected.version}</span>
+              </div>
+              {selected.repository && (
+                <p className="muted">github.com/{selected.repository}</p>
+              )}
+            </div>
+            {selected.revision && (
+              <span className="tag">提交 {selected.revision.slice(0, 8)}</span>
+            )}
+          </div>
         )}
+        <p>
+          源码保存在本机。AI 按需读取的片段会发给当前模型，可能增加使用费用。
+        </p>
       </>
     ),
   };
@@ -488,7 +547,7 @@ export function SoftwareSupportDialog({
             )
           }
         >
-          下载
+          下载 {selected && megabytes(selected.bytes)}
         </Button>
       </>
     ),
@@ -497,8 +556,8 @@ export function SoftwareSupportDialog({
     detail: product.name,
     settings: product.name + " 连接设置",
     update: product.name + " 连接更新",
-    history: product.name + " 历史版本",
-    confirm: "下载分析资料",
+    history: product.name + " 源码版本",
+    confirm: "下载软件源码",
   };
   const close = () => {
     if (busy) return;

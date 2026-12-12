@@ -459,7 +459,7 @@ export function ModelsPage({
                 <strong>{model.name}</strong>
                 <small>
                   {presetLabel(model, locale)}
-                  {model.model ? ` · ${model.model}` : ""}
+                  {model.model ? ` ${model.model}` : ""}
                 </small>
               </span>
               {model.active && <Badge active>{t.models.default}</Badge>}

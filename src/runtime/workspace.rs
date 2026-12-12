@@ -592,54 +592,101 @@ pub fn register_tools(registry: &mut ToolRegistry, workspace: Arc<Workspace>) ->
     Ok(())
 }
 
+/// 只返回下一步能直接传给 read 的仓库相对路径。
+fn source_relative_paths(root: &Path, result: &mut Value) {
+    let Some(object) = result.as_object_mut() else {
+        return;
+    };
+    object.remove("root");
+    object.remove("absolutePath");
+    if let Some(Value::Array(skipped)) = object.remove("skipped") {
+        object.insert("skippedCount".into(), json!(skipped.len()));
+    }
+    for (key, value) in object.iter_mut() {
+        let Some(items) = value.as_array_mut() else {
+            continue;
+        };
+        for item in items {
+            if key == "patterns" {
+                source_relative_paths(root, item);
+                continue;
+            }
+            let Some(fields) = item.as_object_mut() else {
+                continue;
+            };
+            for name in ["absolutePath", "file", "path"] {
+                if let Some(Value::String(raw)) = fields.remove(name)
+                    && let Ok(relative) = Path::new(&raw).strip_prefix(root)
+                {
+                    fields.insert(
+                        "path".into(),
+                        json!(relative.to_string_lossy().replace('\\', "/")),
+                    );
+                    break;
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn register_software_sources(
     registry: &mut ToolRegistry,
     support: Arc<crate::software_support::Support>,
     plugins: Arc<crate::extension::plugins::PluginManager>,
-    versions: std::collections::HashMap<String, String>,
 ) -> Result<()> {
     // 入参枚举只收启用中的提供方标识，且必须能安全拼进本机路径。
-    let mut apps: Vec<String> = versions
+    let mut apps: Vec<String> = plugins
+        .source_plugins
         .keys()
         .filter(|app| crate::software_support::Support::validate_app(app).is_ok())
         .cloned()
         .collect();
     apps.sort();
-    // 没有可用的提供方时三项都不注册。
     if apps.is_empty() {
         return Ok(());
     }
+    let schema = |extra: Value, required: &[&str]| {
+        let mut fields =
+            json!({"app":{"enum":&apps},"path":{"type":"string","description":"仓库相对路径"}});
+        fields
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({"type":"object","properties":fields,"required":required,"additionalProperties":false})
+    };
     for (name, label, description, schema) in [
         (
             "software_source.list",
-            "列出匹配源码",
-            "列出当前软件构建已下载的源码目录。",
-            json!({
-                "type":"object","properties":{"app":{"enum":&apps},"path":{"type":"string"}},"required":["app"],"additionalProperties":false
-            }),
+            "浏览软件源码",
+            "列出用户下载的软件源码，可按文件名通配符递归定位入口。",
+            schema(
+                json!({"include":{"type":"string"},"recursive":{"type":"boolean"}}),
+                &["app"],
+            ),
         ),
         (
             "software_source.search",
-            "搜索匹配源码",
-            "在当前软件构建的只读源码中正则搜索。",
-            json!({
-                "type":"object","properties":{"app":{"enum":&apps},"path":{"type":"string"},"pattern":{"type":"string"}},
-                "required":["app","pattern"],"additionalProperties":false
-            }),
+            "搜索软件源码",
+            "按界面文字、功能、方法、参数或报错正则搜索已下载的源码，返回可直接读取的相对路径和行号。",
+            schema(
+                json!({"pattern":{"type":"string"},"include":{"type":"string","description":"文件名通配符，如 *.py"}}),
+                &["app", "pattern"],
+            ),
         ),
         (
             "software_source.read",
-            "读取匹配源码",
-            "读取当前软件构建的源码文件，可指定起始行与行数。",
-            json!({
-                "type":"object","properties":{"app":{"enum":&apps},"path":{"type":"string"},"startLine":{"type":"integer","minimum":1},
-                "maxLines":{"type":"integer","minimum":1,"maximum":400}},"required":["app","path"],"additionalProperties":false
-            }),
+            "阅读软件源码",
+            "按相对路径和行号查阅功能实现与接口用法。源码只作参考，实际调用须核对插件开放的接口。",
+            schema(
+                json!({"startLine":{"type":"integer","minimum":1},"maxLines":{"type":"integer","minimum":1,"maximum":400},
+                "cursor":{"type":"object","properties":{"startLine":{"type":"integer"},"startColumn":{"type":"integer"},"sha256":{"type":"string"}},
+                "required":["startLine","startColumn","sha256"],"additionalProperties":false}}),
+                &["app", "path"],
+            ),
         ),
     ] {
         let support = support.clone();
         let plugins = plugins.clone();
-        let versions = versions.clone();
         registry.register(
             FunctionTool::new(
                 name,
@@ -648,27 +695,30 @@ pub(crate) fn register_software_sources(
                 "core:software-source",
                 move |arguments| {
                     let app = arguments["app"].as_str().unwrap_or_default();
-                    let connection = versions
+                    let (connection, source) = plugins
+                        .source_plugins
                         .get(app)
-                        .ok_or_else(|| Error::Tool("请先启用对应的软件连接组件。".into()))?;
-                    // 软件连接由该应用的插件提供；这里只认它声明的状态控制操作
-                    // 返回的通用构建身份，不查询宿主，也不假定具体应用的字段。
-                    let status = plugins
-                        .control(app, "status")
-                        .and_then(|(registry, name)| registry.tool(&name))
-                        .ok_or_else(|| Error::Tool("当前连接未提供可信的软件构建身份。".into()))?
-                        .call(&json!({}))?
-                        .get("value")
-                        .cloned()
-                        .ok_or_else(|| Error::Tool("当前连接未提供可信的软件构建身份。".into()))?;
-                    let build = status["buildIdentity"]
-                        .as_str()
-                        .filter(|build| !build.trim().is_empty())
-                        .filter(|_| status["connected"] == true)
-                        .ok_or_else(|| Error::Tool("当前连接未提供可信的软件构建身份。".into()))?;
-                    let root = support
-                        .active_root(app, connection, build)?
-                        .canonicalize()?;
+                        .ok_or_else(|| Error::Tool("请先启用对应的软件插件。".into()))?;
+                    // 仅有精确构建候选时查询连接。离线查阅不启动或连接软件。
+                    let build = || {
+                        let reply = plugins
+                            .control(app, "status")
+                            .and_then(|(registry, name)| registry.tool(&name))?
+                            .call(&json!({}))
+                            .ok()?;
+                        let status = &reply["value"];
+                        status["buildIdentity"]
+                            .as_str()
+                            .filter(|id| {
+                                !id.trim().is_empty()
+                                    && status["connected"] == true
+                                    && reply["ok"] == true
+                            })
+                            .map(str::to_owned)
+                    };
+                    let (root, metadata) =
+                        support.active_source(app, connection, build, source.as_ref())?;
+                    let root = root.canonicalize()?;
                     let raw = arguments["path"].as_str().unwrap_or_default();
                     if !crate::software_support::safe_relative(Path::new(raw.trim())) {
                         return Err(Error::Tool("请输入相对源码目录的路径。".into()));
@@ -677,20 +727,41 @@ pub(crate) fn register_software_sources(
                     if !resolved.starts_with(&root) {
                         return Err(Error::Tool("路径超出源码目录。".into()));
                     }
-                    let mut args = arguments.clone();
-                    args["path"] = json!(resolved.strip_prefix(&root).expect("scoped path"));
-                    if name == "software_source.list" {
-                        workspace_io::list(&root, &args)
-                    } else if name == "software_source.search" {
-                        workspace_io::search_excluding(&root, &args, &[])
-                    } else {
-                        workspace_io::read(&root, &args)
+                    // 仅转交已验证的相对路径，通用搜索的其他路径参数不能进入此作用域。
+                    let mut args =
+                        json!({"path":resolved.strip_prefix(&root).expect("scoped path")});
+                    for key in [
+                        "include",
+                        "pattern",
+                        "startLine",
+                        "maxLines",
+                        "cursor",
+                        "recursive",
+                    ] {
+                        if let Some(value) = arguments.get(key) {
+                            args[key] = value.clone();
+                        }
                     }
+                    let mut result = match name {
+                        "software_source.list" => {
+                            args["limit"] = json!(120);
+                            workspace_io::list(&root, &args)?
+                        }
+                        "software_source.search" => {
+                            workspace_io::search_excluding(&root, &args, &[])?
+                        }
+                        _ => workspace_io::read(&root, &args)?,
+                    };
+                    source_relative_paths(&root, &mut result);
+                    result["source"] = metadata;
+                    result["source"]["authority"] = json!("externalReferenceOnly");
+                    Ok(result)
                 },
             )
             .with_label(label)
             .with_execution(ToolExecution {
                 exposure: crate::extension::ToolExposure::OnDemand,
+                max_result_chars: 32_000,
                 ..ToolExecution::read_only()
             }),
         )?;

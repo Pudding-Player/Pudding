@@ -177,7 +177,7 @@ export function TasksPage({
             )}
             {legacy.length > 0 && !needle && (
               <details className="tasks-legacy">
-                <summary>旧版流程 · {legacy.length} 项</summary>
+                <summary>旧版流程（{legacy.length} 项）</summary>
                 <p>
                   原有内容已保留。在对话里说要转换哪一项，让 AI
                   把它改成可直接运行的入口。

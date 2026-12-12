@@ -3047,7 +3047,7 @@ impl Journal {
         let stamp = now();
         let target_title = title
             .map(str::to_owned)
-            .unwrap_or_else(|| format!("{} · 副本", source_title));
+            .unwrap_or_else(|| format!("{}（副本）", source_title));
         tx.execute(
             "INSERT INTO conversations(id,title,created_at,updated_at) VALUES(?1,?2,?3,?3)",
             params![id, target_title, stamp],

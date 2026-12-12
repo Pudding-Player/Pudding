@@ -107,7 +107,6 @@ export function RunPlanCard({ plan }: { plan: Plan }) {
                   {step.outcome && (
                     <span className="muted">
                       {" "}
-                      ·{" "}
                       {step.outcome === "active"
                         ? t.chat.statusRunning
                         : step.outcome === "verifiedSucceeded"
@@ -648,7 +647,7 @@ export function ChatPage({
               returnToLatest();
             }}
           >
-            有新内容 · 回到最新
+            有新内容，回到最新
           </button>
         </div>
       )}

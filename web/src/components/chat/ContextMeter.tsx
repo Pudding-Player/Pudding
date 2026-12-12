@@ -28,7 +28,7 @@ export function ContextMeter({
       className={`sd-context${ratio >= 0.85 ? " is-high" : ""}`}
       tabIndex={0}
       role="group"
-      aria-label={`Tokens · ${usage}`}
+      aria-label={`Tokens ${usage}`}
       aria-describedby={hintId}
       data-hint-dismissed={hintDismissed}
       onFocus={() => setHintDismissed(false)}

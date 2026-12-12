@@ -561,7 +561,12 @@ fn walk(
                 continue;
             }
         };
-        if ft.is_symlink() {
+        if ft.is_symlink()
+            || (ft.is_dir()
+                && entry
+                    .metadata()
+                    .is_ok_and(|meta| crate::data_directory::is_link(&meta)))
+        {
             skipped.push(p.display().to_string());
             continue;
         }

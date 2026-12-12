@@ -154,8 +154,7 @@ export function BridgeApiExplorer({
                   { value: "", label: t.bridge.allCategories },
                   ...(catalog?.groups ?? []).map((entry) => ({
                     value: entry.id,
-                    label:
-                      (groups(t)[entry.id] ?? entry.id) + " · " + entry.count,
+                    label: `${groups(t)[entry.id] ?? entry.id} (${entry.count})`,
                   })),
                 ]}
               />
@@ -176,7 +175,7 @@ export function BridgeApiExplorer({
               <p className="muted">{selected.unavailableReason}</p>
             )}
           </header>
-          {guide ? (
+          {guide && (
             <>
               <section>
                 <h3>{t.apiExplorer.purpose}</h3>
@@ -195,8 +194,6 @@ export function BridgeApiExplorer({
                 </ul>
               </section>
             </>
-          ) : (
-            <p className="notice">{t.apiExplorer.noDocs}</p>
           )}
           <section>
             <h3>{t.apiExplorer.params}</h3>
@@ -273,14 +270,23 @@ export function BridgeApiExplorer({
               </section>
               <footer className="muted">
                 {t.apiExplorer.source(guide.documentationSource)}
-                {guide.sourceReference ? " · " + guide.sourceReference : ""}
+                {guide.sourceReference ? ` (${guide.sourceReference})` : ""}
               </footer>
             </>
           )}
           {selected.errors?.length ? (
             <details>
               <summary>{t.apiExplorer.errorCodes}</summary>
-              <p>{selected.errors.join(" · ")}</p>
+              <p style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {selected.errors.map((error, index) => (
+                  <Badge
+                    key={index}
+                    style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}
+                  >
+                    {error}
+                  </Badge>
+                ))}
+              </p>
             </details>
           ) : null}
         </article>

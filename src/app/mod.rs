@@ -186,7 +186,6 @@ impl AppController {
         register_builtin_tools(
             &mut tools,
             plugins.clone(),
-            plugins.clone(),
             Arc::new(crate::runtime::workspace::Workspace::from_config(
                 &config_path,
             )),
@@ -1327,24 +1326,32 @@ impl AppController {
     fn software_support_request(&self, method: &str, params: &Value) -> Result<Value> {
         let app = required(params, "app")?;
         crate::software_support::Support::validate_app(app)?;
-        // 只有清单声明了 status 与 connect 的插件才进入软件支持；这里不看启用状态，
-        // 停用的插件仍可查看资料、保存偏好，执行类操作在下面另行要求控制操作可用。
-        let plugin = {
+        // 下载与连接分开授权。未启用或暂时离线时，用户仍可管理源码。
+        let (plugin, source, managed, loaded) = {
             let extensions = self.extensions.read().unwrap();
             extensions
                 .plugins
                 .list()
                 .iter()
-                .find(|item| item.manifest.id == app && item.manifest.supports_connection())
-                .map(|item| item.manifest.version.clone())
+                .find(|item| item.manifest.id == app && item.manifest.supports_software())
+                .map(|item| {
+                    (
+                        item.manifest.version.clone(),
+                        item.manifest.official_source.clone(),
+                        item.manifest.supports_connection(),
+                        item.state == PluginState::Enabled,
+                    )
+                })
         }
         .ok_or_else(|| Error::Tool("该软件的连接组件尚未安装。".into()))?;
         match method {
             "softwareSupport.refresh" => self.software_support.refresh()?,
-            "softwareSupport.download" => {
-                self.software_support
-                    .download(app, &plugin, required(params, "id")?)?
-            }
+            "softwareSupport.download" => self.software_support.download(
+                app,
+                &plugin,
+                source.as_ref(),
+                required(params, "id")?,
+            )?,
             "softwareSupport.cancel" => self.software_support.cancel(required(params, "id")?),
             "softwareSupport.connect" => {
                 // 连接完全由该软件的提供方插件执行；只在用户已保存通用偏好时
@@ -1366,6 +1373,16 @@ impl AppController {
                 crate::config::atomic_write(&prefs_path, &serde_json::to_value(&prefs)?)?;
                 return Ok(json!({"saved":true}));
             }
+        if !managed
+            && matches!(
+                method,
+                "softwareSupport.connect"
+                    | "softwareSupport.savePreferences"
+                    | "softwareSupport.installConnection"
+            )
+        {
+            return Err(Error::Tool("此插件由独立桥管理连接。".into()));
+        }
             _ => {}
         }
         if matches!(
@@ -1375,9 +1392,9 @@ impl AppController {
             return Ok(json!({"accepted":true}));
         }
         // 连接状态只来自提供方插件的 status；失败或未启用都按未连接处理，不推断产品可用。
-        let status = self
-            .plugin_control_value(app, "status", None)
-            .ok()
+        let status = managed
+            .then(|| self.plugin_control_value(app, "status", None).ok())
+            .flatten()
             .filter(|value| value.get("connected").and_then(Value::as_bool) == Some(true));
         let text = |key: &str| {
             status
@@ -1391,7 +1408,9 @@ impl AppController {
             self.software_support
                 .install_connection(app, &plugin, host)?;
         }
-        let mut state = self.software_support.view(app, &plugin, host)?;
+        let mut state = self
+            .software_support
+            .view(app, &plugin, host, source.as_ref())?;
         state["connected"] = json!(status.is_some());
         state["hostVersion"] = text("version").map_or(Value::Null, |version| json!(version));
         state["preferences"] = serde_json::to_value(self.software_preferences(app)?)?;
@@ -1420,6 +1439,8 @@ impl AppController {
         }
     }
 
+        state["managedConnection"] = json!(managed);
+        state["pluginLoaded"] = json!(loaded);
     /// 已启用且同时声明了 status 与 connect 控制的提供方；由运行时插件表决定。
     fn connection_providers(&self) -> Vec<String> {
         self.extensions
@@ -1656,7 +1677,7 @@ impl AppController {
                     "host":bundled && plugin.manifest.supports_connection(),
                     "bundled":bundled,
                     // 是否进入软件支持由清单声明决定，与启用状态无关。
-                    "softwareSupport":plugin.manifest.supports_connection(),
+                    "softwareSupport":plugin.manifest.supports_software(),
                     // 已启用插件可由界面调用的控制操作名，稳定排序。
                     "controls":if plugin.state == PluginState::Enabled {
                         let mut keys = plugin.manifest.controls.keys().collect::<Vec<_>>();
@@ -1712,7 +1733,6 @@ impl AppController {
         let plugins = Arc::new(plugins);
         register_builtin_tools(
             &mut tools,
-            plugins.clone(),
             plugins.clone(),
             Arc::new(crate::runtime::workspace::Workspace::from_config(
                 &self.config_path,
@@ -1871,7 +1891,6 @@ fn required<'a>(params: &'a Value, field: &str) -> Result<&'a str> {
 fn register_builtin_tools(
     registry: &mut ToolRegistry,
     plugins: Arc<PluginManager>,
-    source_plugins: Arc<PluginManager>,
     workspace: Arc<crate::runtime::workspace::Workspace>,
     software_support: Arc<crate::software_support::Support>,
 ) -> Result<()> {
@@ -1880,15 +1899,6 @@ fn register_builtin_tools(
         always_load: true,
         ..ToolExecution::read_only()
     };
-    let versions = plugins
-        .list()
-        .iter()
-        .filter(|plugin| {
-            plugin.manifest.supports_connection()
-                && plugin.state == crate::extension::plugins::PluginState::Enabled
-        })
-        .map(|plugin| (plugin.manifest.id.clone(), plugin.manifest.version.clone()))
-        .collect();
     let plugin_list = plugins.public_list(registry);
     registry.register(
         FunctionTool::new(
@@ -1902,12 +1912,7 @@ fn register_builtin_tools(
         .with_execution(core_read()),
     )?;
     crate::runtime::workspace::register_tools(registry, workspace)?;
-    crate::runtime::workspace::register_software_sources(
-        registry,
-        software_support,
-        source_plugins,
-        versions,
-    )?;
+    crate::runtime::workspace::register_software_sources(registry, software_support, plugins)?;
     Ok(())
 }
 

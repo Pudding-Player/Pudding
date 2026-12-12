@@ -205,7 +205,7 @@ fn field_label(path: &str) -> String {
         i += 1;
     }
     parts.push(zh.to_string());
-    parts.join(" · ")
+    parts.join("的")
 }
 
 /// 单个叶项值：敏感 path 遮值，保留由外层拼接的新增/删除/修改语义。
@@ -795,7 +795,7 @@ mod tests {
 
     #[test]
     fn projects_index_and_prefix_labels() {
-        // 已知字段不保留 config.pathingConfig 前缀；projects[i] 用「任务 i+1 · 中文」
+        // 已知字段省略技术前缀，保留任务序号和中文字段名。
         let old = json!({"config": {"pathingConfig": {"partyName": "一队"}}});
         let new = json!({"config": {"pathingConfig": {"partyName": "二队"}}});
         let out = presentation(
@@ -820,7 +820,7 @@ mod tests {
         let ch2 = changes_of(&out2);
         assert!(
             ch2.iter()
-                .any(|(l, v)| l == "任务1 · 队伍" && v == "一队 → 二队")
+                .any(|(l, v)| l == "任务1的队伍" && v == "一队 → 二队")
         );
 
         // 未知路径完整保留

@@ -85,6 +85,8 @@ export interface SoftwarePreferences {
 }
 export interface SoftwareSource {
   id: string;
+  repository?: string;
+  revision?: string;
   version: string;
   publishedAt: string;
   bytes: number;
@@ -94,9 +96,12 @@ export interface SoftwareSource {
   download?: {
     state: "downloading" | "completed" | "cancelled" | "failed";
     received: number;
+    message?: string;
   } | null;
 }
 export interface SoftwareSupportStatus {
+  managedConnection?: boolean;
+  pluginLoaded?: boolean;
   configured: boolean;
   packages: SoftwareSource[];
   connected: boolean;

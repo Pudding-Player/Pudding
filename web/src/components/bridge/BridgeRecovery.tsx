@@ -312,7 +312,7 @@ export function BridgeRecovery({
               <div>
                 <strong>{title(record, t, locale)}</strong>
                 <small>
-                  {when(record.createdAt)} ·{" "}
+                  {when(record.createdAt)}{" "}
                   {record.operation === "setting-restore"
                     ? t.bridgeRecovery.preRestoreSetting
                     : isChange(record)
@@ -360,7 +360,7 @@ export function BridgeRecovery({
         }
         subtitle={
           selected
-            ? `${when(selected.createdAt)} · ${title(selected, t, locale)}`
+            ? `${title(selected, t, locale)} (${when(selected.createdAt)})`
             : ""
         }
         className="recovery-preview-dialog"

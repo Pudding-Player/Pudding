@@ -143,6 +143,18 @@ const fn default_adapter_response() -> usize {
     4 * 1024 * 1024
 }
 
+/// 插件固定的上游源码快照。下载地址由宿主从仓库名和提交生成。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfficialSource {
+    pub repository: String,
+    pub revision: String,
+    pub version: String,
+    pub published_at: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginManifest {
@@ -153,6 +165,8 @@ pub struct PluginManifest {
     /// Optional version metadata maintained by the plugin publisher.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub official_source: Option<OfficialSource>,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
@@ -196,15 +210,25 @@ pub fn read_manifest<T: DeserializeOwned>(directory: &Path) -> Result<Option<T>>
 }
 
 impl PluginManifest {
-    /// 声明了 status 与 connect 两个控制操作的合法插件才进入软件支持；与是否启用无关，
-    /// 启用与否只决定这些控制操作当前能不能调用。
+    /// 只有同时提供 status 和 connect 的插件能管理软件连接。
     pub(crate) fn supports_connection(&self) -> bool {
         is_path_component(&self.id)
             && self.controls.contains_key("status")
             && self.controls.contains_key("connect")
     }
 
+    /// 外置桥可以单独提供源码，不因此获得宿主的启动、重连或更新权限。
+    pub(crate) fn supports_software(&self) -> bool {
+        self.supports_connection()
+            || (self.official_source.is_some()
+                && self.unified_entry().is_ok()
+                && crate::software_support::Support::validate_app(&self.id).is_ok())
+    }
+
     pub(crate) fn unified_entry(&self) -> Result<Option<PluginEntry>> {
+        if let Some(source) = &self.official_source {
+            source.validate()?;
+        }
         match self.schema_version {
             1 if self.entry.is_none() => Ok(None),
             2 if self.native_library.is_none()
@@ -288,6 +312,8 @@ pub struct PluginManager {
     plugins: Vec<PluginStatus>,
     product_root: Option<PathBuf>,
     connection_overrides: HashMap<String, PathBuf>,
+    /// 通过清单校验且用户已启用的软件。外部桥暂时离线时仍可查阅本地源码。
+    pub(crate) source_plugins: HashMap<String, (String, Option<OfficialSource>)>,
     mcp_clients: Vec<std::sync::Arc<McpClient>>,
     mcp_servers: HashMap<String, crate::extension::mcp_server::RegistryServer>,
     adapters: Vec<std::sync::Arc<AdapterClient>>,
@@ -448,6 +474,14 @@ impl PluginManager {
                     self.broker_specs.truncate(broker_count);
                 }
                 let error = result.err().map(|error| error.to_string());
+                if (manifest.supports_connection() && error.is_none())
+                    || manifest.official_source.is_some()
+                {
+                    self.source_plugins.insert(
+                        manifest.id.clone(),
+                        (manifest.version.clone(), manifest.official_source.clone()),
+                    );
+                }
                 match &error {
                     None => log::info!(
                         "插件 {} {} 已加载：{} 个技能，{} 个工具",
@@ -871,6 +905,7 @@ fn failed_manifest(directory: &Path) -> PluginManifest {
         name: id,
         version: "未知".into(),
         version_url: None,
+        official_source: None,
         description: String::new(),
         skills: vec![],
         entry: None,

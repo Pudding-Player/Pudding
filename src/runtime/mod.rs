@@ -4950,7 +4950,10 @@ impl Supervisor {
                 }
                 Ok(json!({"plan":plan,"attempts":self.journal.attempts(&run.id)?}))
             }
-            "workspace.list"
+            "software_source.list"
+            | "software_source.search"
+            | "software_source.read"
+            | "workspace.list"
             | "workspace.read"
             | "workspace.search"
             | "workspace.read_many"

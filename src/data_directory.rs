@@ -169,7 +169,7 @@ fn legacy_has_only_auxiliary_state(directory: &Path) -> Result<bool> {
     Ok(true)
 }
 
-fn is_link(metadata: &fs::Metadata) -> bool {
+pub(crate) fn is_link(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

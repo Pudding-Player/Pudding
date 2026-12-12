@@ -571,7 +571,7 @@ impl DefinitionState {
         match self {
             Self::Draft => "正在制作",
             Self::Invalid => "暂时无法生成可运行任务",
-            Self::ReadyUnverified => "可运行 · 尚未实机验证",
+            Self::ReadyUnverified => "可运行（尚未实机验证）",
             Self::ReadyVerified => "可运行",
             Self::Unavailable => "需要连接工具",
         }

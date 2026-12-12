@@ -1,5 +1,6 @@
 # Build, delivery and validation output
 /bridges/
+/.code/
 node_modules/
 /target/
 /dist/

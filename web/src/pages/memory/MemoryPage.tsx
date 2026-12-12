@@ -64,11 +64,11 @@ function memoryTitle(
       word !== software,
   );
   if (words.length) {
-    if (!software) return words.slice(0, 2).join(" · ");
+    if (!software) return words.slice(0, 2).join(" ");
     const word = words.find(
-      (word) => Array.from(`${software} · ${word}`).length <= 24,
+      (word) => Array.from(`${software} ${word}`).length <= 24,
     );
-    return word ? `${software} · ${word}` : `${software}操作`;
+    return word ? `${software} ${word}` : `${software}操作`;
   }
   if (shortIntent) return intent;
   return software ? `${software}操作` : "软件操作经验";
@@ -291,14 +291,10 @@ export function MemoryPage({
         {current && (
           <SettingsScope className="memory-detail-content">
             <p className="memory-detail-status">
-              {[
-                current.entry.validationState === "verified"
-                  ? t.settings.memoryVerified
-                  : t.settings.memoryCandidate,
-                !current.compatible ? t.settings.memoryChanged : "",
-              ]
-                .filter(Boolean)
-                .join(" · ")}
+              {current.entry.validationState === "verified"
+                ? t.settings.memoryVerified
+                : t.settings.memoryCandidate}
+              {!current.compatible && ` (${t.settings.memoryChanged})`}
             </p>
             {overview.length > 0 && (
               <section className="memory-detail-section">
@@ -517,7 +513,7 @@ export function MemoryPage({
 
                   {Object.entries(step.inputRoles).map(([name, role]) => (
                     <label key={name}>
-                      {`${t.settings.memoryRoles} · ${name}`}
+                      {`${t.settings.memoryRoles} (${name})`}
                       <input
                         value={role}
                         onChange={(event) =>

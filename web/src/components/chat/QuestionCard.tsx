@@ -371,7 +371,7 @@ function QuestionRequestCard({
         )}
         {submitted
           ? t.chat.replySent
-          : `${t.chat.answerToContinue} · ${t.chat.questionProgress(questions.length)}`}
+          : `${t.chat.answerToContinue} (${t.chat.questionProgress(questions.length)})`}
       </button>
     </div>
   );

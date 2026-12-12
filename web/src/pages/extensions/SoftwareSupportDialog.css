@@ -42,8 +42,7 @@
 
 .software-row,
 .software-actions,
-.software-title,
-.software-version {
+.software-title {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -55,7 +54,7 @@
 }
 
 .software-actions,
-.software-version {
+.software-title {
   flex-wrap: wrap;
 }
 
@@ -70,15 +69,35 @@
   min-height: 30px;
 }
 
-.software-title h3 {
-  font-size: var(--font-section);
-}
-
 .software-materials {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding-top: 16px;
   border-top: 1px solid var(--border);
+}
+
+.software-materials p,
+.software-source-summary p {
+  margin: 0;
+  font-size: var(--font-body);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.software-source-copy {
+  flex: 1 1 250px;
+  min-width: 0;
+}
+
+.software-title .tag {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.software-source-copy .software-title {
+  margin-bottom: 4px;
 }
 
 .software-history-link {
@@ -91,6 +110,7 @@
   font-size: var(--font-label);
   text-decoration: underline;
   text-underline-offset: 3px;
+  transition: color 160ms ease;
 }
 
 .software-history-link:hover {
@@ -109,7 +129,7 @@
 
 .software-progress {
   height: 5px;
-  width: min(130px, 100%);
+  width: 100%;
   accent-color: var(--solid);
 }
 
@@ -154,7 +174,7 @@
 
 .software-download-summary {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: 6px 16px;
   margin: 0;
 }
@@ -166,6 +186,7 @@
 
 .software-download-summary dd {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 700px), (pointer: coarse) and (max-height: 540px) {

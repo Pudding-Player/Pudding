@@ -13,7 +13,7 @@
 | 保存和执行快捷任务 | [快捷任务](quick-tasks.md) |
 | 受控接入 Windows 定时执行（待评审设计） | [Windows 定时任务设计](windows-scheduler.md) |
 | 构建安装包、签名和正式发布 | [发布与更新](distribution.md) |
-| 软件连接、分析资料与 CNB 分发 | [软件支持](software-support.md) |
+| 软件连接、源码查阅与可选的签名分发 | [软件支持](software-support.md) |
 | 理解 Agent 与 Harness 的设计取舍 | [Agent 开发教程](guides/agent-development.md) |
 | BGI 当前工具与技能的披露过程 | [渐进式披露](bgi/progressive-disclosure.md) |
 | BGI 插件、提供者与桥接入 | [桥仓说明](https://github.com/Pudding-Player/Pudding-BGI-Bridge/blob/main/bgi-bridge/README.md)、[插件目录](https://github.com/Pudding-Player/Pudding-BGI-Bridge/tree/main/plugins/bgi) |

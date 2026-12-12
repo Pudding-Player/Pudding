@@ -200,7 +200,7 @@ impl TrayPopup {
             return Err("托盘界面资源缺失".into());
         }
         let window = WindowBuilder::new()
-            .with_title("Pudding · 托盘")
+            .with_title("Pudding 托盘")
             .with_inner_size(LogicalSize::new(WIDTH, HEIGHT))
             .with_visible(false)
             .with_decorations(false)

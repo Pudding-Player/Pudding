@@ -1,6 +1,6 @@
 use crate::{
     Error, Result,
-    extension::plugins::{MANIFEST_PATH, PluginManifest, read_manifest},
+    extension::plugins::{MANIFEST_PATH, OfficialSource, PluginManifest, read_manifest},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,46 @@ struct Artifact {
     url: String,
     bytes: u64,
     sha256: String,
+}
+
+impl OfficialSource {
+    pub(crate) fn validate(&self) -> Result<()> {
+        let parts: Vec<_> = self.repository.split('/').collect();
+        if parts.len() != 2
+            || parts.iter().any(|part| {
+                part.is_empty()
+                    || part.len() > 100
+                    || matches!(*part, "." | "..")
+                    || !part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            })
+            || !hex_digest(&self.revision, 40)
+            || !hex_digest(&self.sha256, 64)
+            || !(1..=MAX_ARCHIVE).contains(&self.bytes)
+            || !valid_date(&self.published_at)
+            || self.version.trim().is_empty()
+            || self.version.len() > 128
+            || self.version.chars().any(char::is_control)
+        {
+            return Err(Error::Config(
+                "插件声明的官方源码版本或校验信息无效。".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn artifact(&self) -> Result<Artifact> {
+        self.validate()?;
+        Ok(Artifact {
+            url: format!(
+                "https://codeload.github.com/{}/tar.gz/{}",
+                self.repository, self.revision
+            ),
+            bytes: self.bytes,
+            sha256: self.sha256.clone(),
+        })
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -90,6 +130,8 @@ struct Envelope {
 struct DownloadState {
     state: &'static str,
     received: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'static str>,
 }
 
 struct Download {
@@ -135,8 +177,13 @@ impl Support {
 
     /// 已验签目录里该软件的全部条目；目录只解析一次。
     fn app_releases(&self, app: &str) -> Result<AppReleases> {
+        // 拒绝使用损坏或无法验签的旧目录。独立插件的源码由自己的固定摘要验证。
         Ok(self
-            .read_catalog()?
+            .read_catalog()
+            .unwrap_or_else(|error| {
+                log::warn!("忽略不可用的本地版本目录：{error}");
+                None
+            })
             .and_then(|mut catalog| catalog.apps.remove(app))
             .unwrap_or_default())
     }
@@ -215,37 +262,64 @@ impl Support {
         Ok(releases)
     }
 
-    fn tree(&self, release: &SourceRelease) -> PathBuf {
-        self.root.join("sources").join(&release.artifact.sha256)
+    fn tree(&self, digest: &str) -> PathBuf {
+        self.root.join("sources").join(digest)
     }
 
-    fn installed(&self, release: &SourceRelease) -> bool {
-        let directory = self.tree(release);
-        directory.join("tree").is_dir()
-            && fs::read_to_string(directory.join(".pudding-source"))
-                .is_ok_and(|digest| digest == release.artifact.sha256)
+    fn installed(&self, digest: &str) -> bool {
+        let directory = self.tree(digest);
+        [
+            &self.root,
+            &self.root.join("sources"),
+            &directory,
+            &directory.join("tree"),
+        ]
+        .iter()
+        .all(|dir| {
+            fs::symlink_metadata(dir)
+                .is_ok_and(|meta| meta.is_dir() && !crate::data_directory::is_link(&meta))
+        }) && fs::read_to_string(directory.join(".pudding-source"))
+            .is_ok_and(|marker| marker == digest)
     }
 
-    pub(crate) fn view(&self, app: &str, connection: &str, host: Option<&str>) -> Result<Value> {
+    pub(crate) fn view(
+        &self,
+        app: &str,
+        connection: &str,
+        host: Option<&str>,
+        source: Option<&OfficialSource>,
+    ) -> Result<Value> {
         let releases = self.releases(app, connection)?;
         let previous = host
             .map(|build| {
                 self.compatible_releases(app, connection).map(|items| {
-                    items
-                        .into_iter()
-                        .find(|release| release.build_identity == build && self.installed(release))
+                    items.into_iter().find(|release| {
+                        release.build_identity == build && self.installed(&release.artifact.sha256)
+                    })
                 })
             })
             .transpose()?
             .flatten();
         let downloads = self.downloads.lock().unwrap();
-        let packages: Vec<_> = releases.iter().map(|release| json!({
+        let mut packages: Vec<_> = releases.iter().map(|release| json!({
             "id":release.artifact.sha256,"version":release.display_version,
             "publishedAt":release.published_at,"bytes":release.artifact.bytes,
-            "installed":self.installed(release),"current":host==Some(release.build_identity.as_str()),
+            "installed":self.installed(&release.artifact.sha256),"current":host==Some(release.build_identity.as_str()),
             "updateAvailable":host==Some(release.build_identity.as_str()) && previous.as_ref().is_some_and(|item|item.artifact.sha256!=release.artifact.sha256),
             "download":downloads.get(&release.artifact.sha256).map(|job| &job.state),
         })).collect();
+        if let Some(source) = source {
+            source.validate()?;
+            if !packages.iter().any(|item| item["id"] == source.sha256) {
+                packages.push(json!({
+                    "id": source.sha256, "version": source.version, "repository": source.repository,
+                    "revision": source.revision, "publishedAt": source.published_at, "bytes": source.bytes,
+                    "installed": self.installed(&source.sha256), "current": false,
+                    "download": downloads.get(&source.sha256).map(|job| &job.state),
+                }));
+            }
+        }
+        drop(downloads);
         let update = self.connection_update(app, connection, host)?;
         let pending = self.connection_path(app).is_some_and(|path| {
             read_manifest::<Value>(&path)
@@ -366,6 +440,7 @@ impl Support {
             &release.artifact,
             &destination,
             &AtomicBool::new(false),
+            false,
             validate,
         )?;
         let _catalog = self.catalog_lock.lock().unwrap();
@@ -383,27 +458,66 @@ impl Support {
         )
     }
 
-    pub(crate) fn active_root(&self, app: &str, connection: &str, build: &str) -> Result<PathBuf> {
-        let release = self
-            .compatible_releases(app, connection)?
-            .into_iter()
-            .find(|release| release.build_identity == build && self.installed(release))
-            .ok_or_else(|| Error::Tool("当前构建没有已下载的匹配源码。".into()))?;
-        Ok(self.tree(&release).join("tree"))
+    /// 精确匹配构建的已验签源码优先。插件固定的快照只作为阅读参考，离线也能使用。
+    pub(crate) fn active_source(
+        &self,
+        app: &str,
+        connection: &str,
+        build: impl FnOnce() -> Option<String>,
+        source: Option<&OfficialSource>,
+    ) -> Result<(PathBuf, Value)> {
+        Self::validate_app(app)?;
+        let compatible = self.compatible_releases(app, connection)?;
+        if !compatible.is_empty()
+            && let Some(build) = build()
+            && let Some(release) = compatible
+                .into_iter()
+                .find(|item| item.build_identity == build && self.installed(&item.artifact.sha256))
+        {
+            return Ok((
+                self.tree(&release.artifact.sha256).join("tree"),
+                json!({"app":app,"version":release.display_version,"revision":release.source_revision,"buildMatched":true}),
+            ));
+        }
+        if let Some(source) = source {
+            source.validate()?;
+            if self.installed(&source.sha256) {
+                return Ok((
+                    self.tree(&source.sha256).join("tree"),
+                    json!({"app":app,"repository":source.repository,"version":source.version,"revision":source.revision,"buildMatched":false}),
+                ));
+            }
+            return Err(Error::Tool(
+                "可从「工具与扩展 → 插件」打开对应软件并下载源码。也可以直接使用插件已提供的接口。"
+                    .into(),
+            ));
+        }
+        Err(Error::Tool(
+            "请根据软件当前提供的接口和运行状态核对。".into(),
+        ))
     }
 
     pub(crate) fn download(
         self: &Arc<Self>,
         app: &str,
         connection: &str,
+        source: Option<&OfficialSource>,
         digest: &str,
     ) -> Result<()> {
-        let release = self
-            .releases(app, connection)?
-            .into_iter()
-            .find(|release| release.artifact.sha256 == digest)
-            .ok_or_else(|| Error::Tool("这份资料已不在兼容目录中。".into()))?;
-        if self.installed(&release) {
+        Self::validate_app(app)?;
+        let official = source.filter(|source| source.sha256 == digest);
+        let artifact = match official {
+            Some(source) => source.artifact()?,
+            None => {
+                self.releases(app, connection)?
+                    .into_iter()
+                    .find(|release| release.artifact.sha256 == digest)
+                    .ok_or_else(|| Error::Tool("源码版本已变更，请重新打开插件详情。".into()))?
+                    .artifact
+            }
+        };
+        let github = official.is_some();
+        if self.installed(digest) {
             return Ok(());
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -420,6 +534,7 @@ impl Support {
                 state: DownloadState {
                     state: "downloading",
                     received: 0,
+                    message: None,
                 },
                 cancel: cancel.clone(),
             },
@@ -427,14 +542,23 @@ impl Support {
         drop(downloads);
         let service = self.clone();
         std::thread::spawn(move || {
-            let result = service.fetch(&release, &cancel);
+            let destination = service.tree(&artifact.sha256);
+            let result =
+                service.fetch_archive(&artifact, &destination, &cancel, github, |_| Ok(()));
             let mut jobs = service.downloads.lock().unwrap();
-            if let Some(job) = jobs.get_mut(&release.artifact.sha256) {
+            if let Some(job) = jobs.get_mut(&artifact.sha256) {
                 job.state.state = match result {
                     Ok(()) => "completed",
                     Err(Error::Cancelled) => "cancelled",
                     Err(error) => {
-                        log::warn!("分析资料下载失败：{error}");
+                        log::warn!("源码下载失败：{error}");
+                        job.state.message = Some(match error {
+                            Error::Http(_) | Error::Timeout(_) => {
+                                "无法下载源码，请检查网络后重试。"
+                            }
+                            Error::Tool(_) => "源码包与插件声明不符，请检查插件更新。",
+                            _ => "无法保存源码，请检查磁盘空间和目录权限。",
+                        });
                         "failed"
                     }
                 };
@@ -449,25 +573,38 @@ impl Support {
         }
     }
 
-    fn fetch(&self, release: &SourceRelease, cancel: &AtomicBool) -> Result<()> {
-        let destination = self.tree(release);
-        self.fetch_archive(&release.artifact, &destination, cancel, |_| Ok(()))
-    }
-
     fn fetch_archive(
         &self,
         artifact: &Artifact,
         destination: &Path,
         cancel: &AtomicBool,
+        github: bool,
         validate: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<()> {
-        if fs::read_to_string(destination.join(".pudding-source"))
-            .is_ok_and(|digest| digest == artifact.sha256)
-        {
-            return validate(&destination.join("tree"));
-        }
         let parent = destination.parent().expect("source store parent");
         fs::create_dir_all(parent)?;
+        let tree = destination.join("tree");
+        for path in [
+            &self.root,
+            parent,
+            destination,
+            &tree,
+            &destination.join(".pudding-source"),
+        ] {
+            if fs::symlink_metadata(path).is_ok_and(|meta| crate::data_directory::is_link(&meta)) {
+                return Err(Error::Config("下载目录不能是链接。".into()));
+            }
+        }
+        let marked = fs::read_to_string(destination.join(".pudding-source"))
+            .is_ok_and(|digest| digest == artifact.sha256);
+        if marked && tree.is_dir() {
+            return validate(&tree);
+        }
+        // 仅修复签名标记仍在而 tree 缺失的情况。保留无法确认归属的目录。
+        let repair = marked && !tree.try_exists()?;
+        if !repair && destination.try_exists()? {
+            return Err(Error::Conflict("下载目录已有未识别的内容。".into()));
+        }
         let staging = parent.join(format!(".{}", artifact.sha256));
         if staging.exists() {
             fs::remove_dir_all(&staging)?;
@@ -497,18 +634,23 @@ impl Support {
                 }
             }
             if total != artifact.bytes || format!("{:x}", hash.finalize()) != artifact.sha256 {
-                return Err(Error::Tool("分析资料校验失败。".into()));
+                return Err(Error::Tool("下载文件校验失败。".into()));
             }
             file.sync_all()?;
             drop(file);
             let tree = staging.join("tree");
             fs::create_dir(&tree)?;
-            unpack(File::open(&archive)?, &tree, cancel)?;
+            unpack(File::open(&archive)?, &tree, cancel, github)?;
             validate(&tree)?;
             fs::remove_file(&archive)?;
             fs::write(staging.join(".pudding-source"), &artifact.sha256)?;
             check_cancel(cancel)?;
-            fs::rename(&staging, destination)?;
+            if repair {
+                fs::rename(staging.join("tree"), destination.join("tree"))?;
+                fs::remove_dir_all(&staging)?;
+            } else {
+                fs::rename(&staging, destination)?;
+            }
             Ok(())
         })();
         if result.is_err() && staging.exists() {
@@ -568,7 +710,7 @@ fn trust_root() -> Result<(&'static str, Vec<u8>)> {
         .and_then(|value| STANDARD.decode(value).ok())
         .filter(|key| key.len() == 32);
     url.zip(key)
-        .ok_or_else(|| Error::Tool("分析资料分发尚未配置。".into()))
+        .ok_or_else(|| Error::Tool("请从插件详情选择源码版本。".into()))
 }
 
 fn https_host(raw: &str) -> Result<String> {
@@ -596,7 +738,7 @@ fn client() -> Result<reqwest::blocking::Client> {
 fn decode_catalog(bytes: &[u8]) -> Result<(Catalog, Envelope)> {
     let (_, key) = trust_root()?;
     let envelope: Envelope = serde_json::from_slice(bytes)?;
-    let invalid = || Error::Tool("分析资料分发目录未通过签名校验。".into());
+    let invalid = || Error::Tool("版本目录未通过签名校验。".into());
     let payload = STANDARD.decode(&envelope.payload).map_err(|_| invalid())?;
     let signature = STANDARD
         .decode(&envelope.signature)
@@ -626,7 +768,7 @@ fn decode_catalog(bytes: &[u8]) -> Result<(Catalog, Envelope)> {
                 || artifact.bytes > MAX_ARCHIVE
                 || !hex_digest(&artifact.sha256, 64)
             {
-                return Err(Error::Tool("分析资料分发目录包含无效版本。".into()));
+                return Err(Error::Tool("版本目录中的源码信息无效。".into()));
             }
         }
         for release in &releases.connections {
@@ -682,7 +824,7 @@ fn valid_date(value: &str) -> bool {
         .is_ok()
 }
 
-fn unpack(file: File, root: &Path, cancel: &AtomicBool) -> Result<()> {
+fn unpack(file: File, root: &Path, cancel: &AtomicBool, github: bool) -> Result<()> {
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
     let mut bytes = 0;
     let mut files = 0;
@@ -694,6 +836,29 @@ fn unpack(file: File, root: &Path, cancel: &AtomicBool) -> Result<()> {
             return Err(Error::Tool("源码压缩包超过解包限制。".into()));
         }
         let path = entry.path()?;
+        if github {
+            // GitHub 归档统一带一层仓库目录。仅落盘普通文本，不恢复权限或链接。
+            if !entry.header().entry_type().is_file() || entry.size() > 8 * 1024 * 1024 {
+                continue;
+            }
+            let mut parts = path.components();
+            if !matches!(parts.next(), Some(Component::Normal(_)))
+                || parts.as_path().as_os_str().is_empty()
+                || !safe_relative(parts.as_path())
+            {
+                return Err(Error::Tool("源码压缩包包含无效路径。".into()));
+            }
+            let output = root.join(parts.as_path());
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data)?;
+            if data.contains(&0) || std::str::from_utf8(&data).is_err() {
+                continue;
+            }
+            fs::create_dir_all(output.parent().expect("scoped source file"))?;
+            File::create_new(output)?.write_all(&data)?;
+            files += 1;
+            continue;
+        }
         if !safe_relative(&path)
             || !(entry.header().entry_type().is_file() || entry.header().entry_type().is_dir())
         {
