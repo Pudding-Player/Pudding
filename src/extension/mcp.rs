@@ -728,7 +728,15 @@ fn normalize_output(value: Value, schema: Option<&Value>, trusted_local: bool) -
                 .and_then(Value::as_str)
                 .filter(|message| !message.trim().is_empty())
                 .unwrap_or(&detail);
-            return Err(Error::NotSubmitted(reason.chars().take(2000).collect()));
+            let message = reason.chars().take(2000).collect();
+            if receipt["executed"] == false && receipt["validation"]["stage"] == "toolInput" {
+                let read_key = receipt["validation"]["readKey"]
+                    .as_str()
+                    .filter(|key| !key.is_empty() && key.len() <= 128 && key.is_ascii())
+                    .map(str::to_owned);
+                return Err(Error::InvalidToolCall { message, read_key });
+            }
+            return Err(Error::NotSubmitted(message));
         }
         return Err(Error::Tool(format!("MCP 工具返回失败：{detail}")));
     }

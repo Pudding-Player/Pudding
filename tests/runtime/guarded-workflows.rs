@@ -51,7 +51,20 @@ fn publish(supervisor: &Supervisor, with_wait: bool) -> String {
     let saved = supervisor.save_shortcut(&json!({
         "name":"顺序任务","binding":{"targetName":"已保存动作","applicationName":"测试程序","steps":steps}
     }),None).unwrap();
-    saved["taskId"].as_str().unwrap().to_owned()
+    assert_eq!(saved["verification"]["scope"], "publication");
+    assert_eq!(saved["verified"], true);
+    assert_eq!(
+        contracts::receipt_state(&json!({"ok":true,"value":saved}), ToolEffect::LocalWrite),
+        contracts::ReceiptState::Verified
+    );
+    let id = saved["taskId"].as_str().unwrap();
+    let stored = supervisor.tasks.published_revision(id).unwrap().unwrap();
+    assert_eq!(
+        stored.revision,
+        saved["publishedRevision"].as_u64().unwrap()
+    );
+    assert!(stored.shortcut.is_some());
+    id.to_owned()
 }
 
 fn submit(supervisor: &Supervisor, id: &str, scheduled: bool) -> Run {
@@ -333,4 +346,37 @@ async fn saved_strategy_stops_on_unverified_or_failed_job() {
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert!(run.result.as_deref().unwrap().contains("已完成 0 个"));
     }
+}
+
+#[test]
+fn temporary_exposure_does_not_expand_the_saved_binding_schema() {
+    let s = record_result_tests::interrupt_supervisor("temporary-exposure");
+    let mut tools = ToolRegistry::default();
+    let mut execution = crate::extension::ToolExecution::read_only();
+    execution.deferred = true;
+    execution.always_load = false;
+    tools
+        .register(
+            FunctionTool::new(
+                "fixture.ephemeral",
+                "temporary discovery",
+                json!({"type":"object"}),
+                "plugin:fixture",
+                |_| Ok(json!({})),
+            )
+            .with_execution(execution),
+        )
+        .unwrap();
+    s.extensions.write().unwrap().tools = Arc::new(tools);
+    let exposed = s.definitions(&HashSet::from(["fixture.ephemeral".to_owned()]));
+    assert!(exposed.iter().any(|d| d.name == "fixture.ephemeral"));
+    assert!(s.tool_catalog().get("fixture.ephemeral").is_none());
+    let save = exposed.iter().find(|d| d.name == "shortcut.save").unwrap();
+    let names = save
+        .input_schema
+        .pointer("/properties/binding/properties/action/properties/tool/enum")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert!(!names.iter().any(|name| name == "fixture.ephemeral"));
 }

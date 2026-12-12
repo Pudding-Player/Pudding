@@ -30,6 +30,12 @@ pub enum Error {
     /// 外部工具明确回执拒绝提交；已确认本次动作没有进入执行阶段。
     #[error("未提交：{0}")]
     NotSubmitted(String),
+    /// 提供者在派发前拒绝了调用格式。只读指纹仅供事后核对，不能触发调用。
+    #[error("未提交：{message}")]
+    InvalidToolCall {
+        message: String,
+        read_key: Option<String>,
+    },
     /// 写入前置的乐观版本校验失败（expectedSha256 与当前文件不一致等）。
     /// 与 `Conflict` 不同：它在工具结果边界作为 ok:false 反馈给模型，
     /// 重新读取后可继续，不终止运行。
@@ -91,6 +97,7 @@ impl Error {
             Self::Config(s)
             | Self::Tool(s)
             | Self::NotSubmitted(s)
+            | Self::InvalidToolCall { message: s, .. }
             | Self::Stale(s)
             | Self::Conflict(s) => {
                 if s.is_ascii() {

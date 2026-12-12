@@ -155,7 +155,10 @@ impl Supervisor {
                 attempt.apply_reply(&terminal);
                 return Ok(terminal);
             }
-            if matches!(response, Err(Error::NotSubmitted(_))) {
+            if matches!(
+                response,
+                Err(Error::NotSubmitted(_) | Error::InvalidToolCall { .. })
+            ) {
                 return Err(Error::ExecutionUnconfirmed(
                     "已有受理凭据，插件未确认终态。".into(),
                 ));

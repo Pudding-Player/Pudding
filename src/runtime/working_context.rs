@@ -115,26 +115,15 @@ impl Supervisor {
         content: &str,
     ) -> Result<()> {
         let version = super::types::hash(&serde_json::json!(content));
-        let prefix = format!("{header}\nversion={version}\n");
+        let entry = material(header, content);
         if history
             .iter()
             .rev()
             .find(|m| m.role == Role::Context && m.content.starts_with(header))
-            .is_some_and(|m| m.content.starts_with(&prefix))
+            .is_some_and(|m| m.content == entry.content)
         {
             return Ok(());
         }
-        let entry = context::message(
-            Role::Context,
-            format!(
-                "{prefix}{}",
-                if content.is_empty() {
-                    "当前没有匹配的运行资料。"
-                } else {
-                    content
-                }
-            ),
-        );
         self.journal.append_message(run, &entry)?;
         history.push(entry);
         self.journal.emit(
@@ -143,5 +132,66 @@ impl Supervisor {
             serde_json::json!({"version":version,"kind":header}),
         )?;
         Ok(())
+    }
+}
+
+fn material(header: &str, content: &str) -> Message {
+    let body = if content.is_empty() {
+        "当前没有匹配的运行资料。"
+    } else {
+        content
+    };
+    context::message(Role::Context, format!("{header}\n{body}"))
+}
+
+/// A material digest is journal metadata. Do not let it look like a product version
+/// when resuming a conversation produced by a previous build.
+pub(super) fn remove_material_digest(message: &mut Message) {
+    if message.role != Role::Context {
+        return;
+    }
+    let Some((header, rest)) = message.content.split_once("\nversion=") else {
+        return;
+    };
+    let Some((digest, body)) = rest.split_once('\n') else {
+        return;
+    };
+    if !header.starts_with('[')
+        || !header.ends_with(']')
+        || header.contains('\n')
+        || digest.len() != 64
+        || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return;
+    }
+    if super::types::hash(&serde_json::json!(body)) == digest
+        || (body == "当前没有匹配的运行资料。"
+            && super::types::hash(&serde_json::json!("")) == digest)
+    {
+        message.content = format!("{header}\n{body}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn material_digest_stays_internal_and_user_versions_survive() {
+        let body = "version=17\n用户自己的版本信息";
+        let digest = super::super::types::hash(&serde_json::json!(body));
+        let current = material(HEADER, body);
+        assert!(current.content.ends_with(body));
+        assert!(!current.content.contains(&digest));
+        let legacy = format!("{HEADER}\nversion={digest}\n{body}");
+        let mut context = context::message(Role::Context, legacy.clone());
+        remove_material_digest(&mut context);
+        assert_eq!(context.content, current.content);
+        let mut user = context::message(Role::User, legacy.clone());
+        remove_material_digest(&mut user);
+        assert_eq!(user.content, legacy);
+        let mut external = context::message(Role::Context, format!("{legacy}!"));
+        remove_material_digest(&mut external);
+        assert_eq!(external.content, format!("{legacy}!"));
     }
 }

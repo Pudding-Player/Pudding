@@ -201,6 +201,26 @@ impl TaskStore {
         )?;
         tx.execute("INSERT INTO task_definitions VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
             ON CONFLICT(id) DO UPDATE SET name=excluded.name,description=excluded.description,source_conversation_id=excluded.source_conversation_id,published_revision=excluded.published_revision,draft_revision=excluded.draft_revision,archived=0,deleted=0,payload=excluded.payload,updated_at=excluded.updated_at",params![definition.id,definition.name,definition.description,definition.source_conversation_id,definition.published_revision,definition.draft_revision,0,0,serde_json::to_string(definition)?,definition.updated_at])?;
+        // Verify the published binding before committing. A concurrent save cannot
+        // replace it between the read-back and the insert of this revision.
+        let published: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_definitions d
+             JOIN task_revisions r ON r.task_id=d.id AND r.revision=d.published_revision
+             WHERE d.id=?1 AND d.name=?2 AND d.published_revision=?3
+               AND d.deleted=0 AND d.archived=0 AND r.payload=?4)",
+            params![
+                definition.id,
+                definition.name,
+                revision.revision,
+                serde_json::to_string(revision)?
+            ],
+            |row| row.get(0),
+        )?;
+        if !published || revision.shortcut.is_none() || revision.task_id != definition.id {
+            return Err(Error::Conflict(
+                "保存的修订与快捷任务绑定不一致，已撤销本次保存。".into(),
+            ));
+        }
         tx.commit()?;
         Ok(())
     }

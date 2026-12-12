@@ -73,7 +73,7 @@ pub fn schema_for_tools(names: impl IntoIterator<Item = String>) -> Value {
 
 fn missing_tool(tool: &str) -> Error {
     Error::Config(format!(
-        "入口绑定工具未登记：{tool}。请从当前工具目录选择 canonical 工具名，应用接口标识放在该工具的参数中。尚未保存，也未执行目标。"
+        "快捷任务目录未登记 {tool}。请从保存参数中可绑定的工具列表选择实际动作，临时发现的工具可能只在当前对话可用。尚未保存或执行。"
     ))
 }
 

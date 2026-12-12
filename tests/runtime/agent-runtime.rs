@@ -2699,3 +2699,98 @@ mod local_adapters_live;
 #[cfg(feature = "dev-ipc")]
 #[path = "bgi-agent-debug.rs"]
 mod bgi_agent_debug;
+
+#[tokio::test]
+async fn ordinary_shortcut_publication_is_verified_without_running_the_target() {
+    let mut turn = 0;
+    let fixture = ModelFixture::with_completion_review(
+        move |request| {
+            turn += 1;
+            let last = || {
+                let message = request["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .find(|m| m["role"] == "tool")
+                    .unwrap();
+                serde_json::from_str::<Value>(message["content"].as_str().unwrap()).unwrap()
+            };
+            let save = |tool: &str| {
+                tool_calls(vec![(
+                    "shortcut.save",
+                    json!({
+                        "name":"保存的入口",
+                        "binding":{"applicationName":"Fixture","targetName":"已有动作",
+                        "action":{"tool":tool,"arguments":{}}}
+                    }),
+                )])
+            };
+            (
+                200,
+                match turn {
+                    1 => tool_calls(vec![("tools.search", json!({"query":"shortcut.get"}))]),
+                    2 => save("fixture.missing"),
+                    3 => {
+                        assert_eq!(last()["ok"], false);
+                        save("fixture.change")
+                    }
+                    4 => {
+                        let reply = last();
+                        assert_eq!(reply["value"]["verified"], true);
+                        assert_eq!(reply["value"]["verification"]["scope"], "publication");
+                        let id = reply["value"]["taskId"].as_str().unwrap();
+                        tool_calls(vec![("shortcut.get", json!({"id":id}))])
+                    }
+                    5 => {
+                        let result = last();
+                        assert_eq!(result["value"]["name"], "保存的入口");
+                        assert_eq!(result["value"]["binding"]["targetName"], "已有动作");
+                        answer("已保存入口，没有执行。")
+                    }
+                    _ => panic!("unexpected step"),
+                },
+            )
+        },
+        |input| {
+            let observations = input["observations"].as_array().unwrap();
+            let saved = observations
+                .iter()
+                .find(|r| r["tool"] == "shortcut.save" && r["state"] == "verified")
+                .unwrap();
+            assert_eq!(saved["effect"], "localWrite");
+            json!({"objectives":[
+                {"inputRevision":1,"quote":"保存快捷任务","status":"verified","evidence":[saved["index"]],"gap":""},
+                {"inputRevision":1,"quote":"不要运行","status":"answered","evidence":[],"gap":""}
+            ]})
+        },
+    );
+    let s = supervisor(&fixture);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    install_status_slice(&s, calls.clone());
+    let mut run = s
+        .journal
+        .create(
+            "保存快捷任务，不要运行",
+            "save-review",
+            "save-review",
+            600,
+            None,
+        )
+        .unwrap();
+    s.session(&mut run, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(run.state, RunState::Succeeded);
+    assert_eq!(fixture.completion_requests().len(), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        s.journal
+            .events(&run.conversation_id, 0)
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == "shortcut.saved")
+            .count(),
+        1
+    );
+}
