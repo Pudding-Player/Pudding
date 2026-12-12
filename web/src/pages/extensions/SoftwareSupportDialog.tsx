@@ -6,6 +6,7 @@ import { Switch } from "@pudding/ui/controls/Switch";
 import { api } from "../../ipc/api";
 import { PluginActions } from "./PluginActions";
 import type {
+  PluginInfo,
   SoftwarePreferences,
   SoftwareSource,
   SoftwareSupportStatus,
@@ -14,15 +15,6 @@ import { readError } from "../../session";
 import { PluginIcon, TrashIcon } from "@pudding/ui/icons";
 import "./SoftwareSupportDialog.css";
 
-/** 声明了软件支持的插件在列表中的条目。 */
-export interface SoftwarePlugin {
-  id: string;
-  name: string;
-  description?: string | undefined;
-  /** 插件目录提供的图片 data URI，没有时用默认图标。 */
-  icon?: string;
-}
-
 function megabytes(bytes: number) {
   return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(bytes / 1_000_000)} MB`;
 }
@@ -30,20 +22,19 @@ function megabytes(bytes: number) {
 export function SoftwareSupportDialog({
   plugin,
   open = true,
-  enabled,
   onClose,
   onRefresh,
   onRemove,
 }: {
-  plugin: SoftwarePlugin;
+  plugin: PluginInfo;
   open?: boolean;
-  enabled: boolean;
   onClose(): void;
   onRefresh(): Promise<void>;
-  onRemove?(): void;
+  onRemove(): void;
 }) {
-  const app = plugin.id;
-  const product = { name: plugin.name, description: plugin.description ?? "" };
+  const product = plugin.manifest;
+  const app = product.id;
+  const enabled = plugin.configuredEnabled ?? plugin.status === "enabled";
   const [status, setStatus] = useState<SoftwareSupportStatus>();
   const [view, setView] = useState<
     "detail" | "settings" | "history" | "confirm" | "update"
@@ -600,12 +591,8 @@ export function SoftwareSupportDialog({
         titleIcon={
           <>
             {icon}
-            {view === "detail" && onRemove && !busy && (
-              <PluginActions
-                name={product.name}
-                enabled={enabled}
-                onRemove={onRemove}
-              />
+            {view === "detail" && !busy && (
+              <PluginActions plugin={plugin} onRemove={onRemove} />
             )}
           </>
         }

@@ -61,13 +61,10 @@ export interface PluginInfo {
   /** 由宿主校验后提供的插件图片（data URI）。 */
   icon?: string;
 }
-export interface PluginVersionResult {
+export interface PluginRelease {
   id: string;
-  name: string;
-  installedVersion: string;
-  availableVersion?: string;
-  releaseUrl?: string;
-  error?: string;
+  version: string;
+  releaseUrl: string;
 }
 
 /** 插件按标准提供方字段报告的连接状态，由它自己的 status 操作给出。 */

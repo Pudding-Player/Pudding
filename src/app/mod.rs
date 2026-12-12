@@ -402,13 +402,20 @@ impl AppController {
                 self.reload_extensions()?;
                 Ok(json!({"removed":true,"recoverable":true}))
             }
-            "plugin.checkVersions" => {
-                let sources = crate::extension::plugin_updates::sources(
+            "plugin.checkVersion" => {
+                let id = required(&params, "id")?;
+                let source = crate::extension::plugin_updates::source_for(
                     self.extensions.read().unwrap().plugins.list(),
-                );
-                let versions = crate::runtime::executor()
-                    .block_on(crate::extension::plugin_updates::check_versions(sources))?;
-                Ok(json!({ "plugins": versions }))
+                    id,
+                )
+                .ok_or_else(|| Error::Tool("此插件不支持检查更新。".into()))?;
+                let release = crate::runtime::executor()
+                    .block_on(crate::extension::plugin_updates::check_version(source))
+                    .map_err(|error| {
+                        log::warn!("检查插件 {id} 更新失败：{error}");
+                        Error::Tool("暂时无法检查更新".into())
+                    })?;
+                Ok(json!(release))
             }
             "extensions.reload" => {
                 self.reload_extensions()?;
@@ -1703,7 +1710,7 @@ impl AppController {
                     "status":plugin.state,
                     "error":plugin.error.as_ref().map(|_|"插件加载失败，请检查配置"),
                     "configuredEnabled":config.plugin_enabled(&plugin.manifest.id),
-                    "hasVersionSource":plugin.manifest.version_url.is_some(),
+                    "hasVersionSource":crate::extension::plugin_updates::has_source(plugin.manifest.version_url.as_deref()),
                     // 随产品提供的插件不能移除。
                     "host":bundled && plugin.manifest.supports_connection(),
                     "bundled":bundled,

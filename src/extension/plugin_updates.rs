@@ -1,9 +1,7 @@
-use std::{collections::HashSet, time::Duration};
+use std::time::Duration;
 
-use futures_util::{StreamExt, stream};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
-use tokio::time::{Instant, timeout_at};
 
 use super::plugins::PluginStatus;
 use crate::{
@@ -15,98 +13,36 @@ const MAX_METADATA_BYTES: usize = 64 * 1024;
 
 pub(crate) struct PluginVersionSource {
     id: String,
-    name: String,
     installed_version: String,
-    url: String,
+    url: Url,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PluginRelease {
+pub(crate) struct PluginRelease {
     id: String,
     version: String,
     release_url: String,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PluginVersionResult {
-    id: String,
-    name: String,
-    installed_version: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    available_version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    release_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+/// 只在本机清单中查指定插件，网络请求期间不占用扩展读锁。
+pub(crate) fn source_for(plugins: &[PluginStatus], id: &str) -> Option<PluginVersionSource> {
+    let manifest = &plugins.iter().find(|p| p.manifest.id == id)?.manifest;
+    Some(PluginVersionSource {
+        id: manifest.id.clone(),
+        installed_version: manifest.version.clone(),
+        url: public_url(manifest.version_url.as_deref()?)?,
+    })
 }
 
-pub(crate) fn sources(plugins: &[PluginStatus]) -> Vec<PluginVersionSource> {
-    let mut seen = HashSet::new();
-    plugins
-        .iter()
-        .filter_map(|plugin| {
-            let manifest = &plugin.manifest;
-            if !seen.insert(&manifest.id) {
-                return None;
-            }
-            Some(PluginVersionSource {
-                id: manifest.id.clone(),
-                name: manifest.name.clone(),
-                installed_version: manifest.version.clone(),
-                url: manifest.version_url.clone()?,
-            })
-        })
-        .collect()
+pub(crate) fn has_source(url: Option<&str>) -> bool {
+    url.and_then(public_url).is_some()
 }
 
-pub(crate) async fn check_versions(
-    sources: Vec<PluginVersionSource>,
-) -> Result<Vec<PluginVersionResult>> {
-    if sources.is_empty() {
-        return Ok(Vec::new());
-    }
+pub(crate) async fn check_version(source: PluginVersionSource) -> Result<Option<PluginRelease>> {
     let client = Client::builder().timeout(Duration::from_secs(8)).build()?;
-    let deadline = Instant::now() + Duration::from_secs(100);
-    Ok(stream::iter(sources)
-        .map(|source| {
-            let client = &client;
-            async move {
-                let outcome = timeout_at(deadline, check_release(client, &source))
-                    .await
-                    .unwrap_or_else(|_| Err(Error::Timeout("插件版本检查超时。".into())));
-                let mut result = PluginVersionResult {
-                    id: source.id,
-                    name: source.name,
-                    installed_version: source.installed_version,
-                    available_version: None,
-                    release_url: None,
-                    error: None,
-                };
-                match outcome {
-                    Ok(Some(release)) => {
-                        result.available_version = Some(release.version);
-                        result.release_url = Some(release.release_url);
-                    }
-                    Ok(None) => {}
-                    Err(error) => result.error = Some(error.user_message()),
-                }
-                result
-            }
-        })
-        .buffered(4)
-        .collect()
-        .await)
-}
-
-async fn check_release(
-    client: &Client,
-    source: &PluginVersionSource,
-) -> Result<Option<PluginRelease>> {
-    let url = public_url(&source.url, "插件版本源地址无效。")?;
     let mut response = client
-        .get(url)
+        .get(source.url)
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
         .await?;
@@ -132,19 +68,18 @@ async fn check_release(
     }
     let newer = compare_versions(&release.version, &source.installed_version)?.is_gt();
     if newer {
-        release.release_url = public_url(&release.release_url, "插件发布页地址无效。")?.to_string();
+        release.release_url = public_url(&release.release_url)
+            .ok_or_else(|| Error::Tool("插件发布页地址无效。".into()))?
+            .to_string();
     }
     Ok(newer.then_some(release))
 }
 
-fn public_url(value: &str, error: &str) -> Result<Url> {
-    Url::parse(value)
-        .ok()
-        .filter(|url| {
-            matches!(url.scheme(), "http" | "https")
-                && url.host_str().is_some()
-                && url.username().is_empty()
-                && url.password().is_none()
-        })
-        .ok_or_else(|| Error::Config(error.into()))
+fn public_url(value: &str) -> Option<Url> {
+    Url::parse(value).ok().filter(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
 }

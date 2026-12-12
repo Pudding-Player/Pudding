@@ -15,6 +15,15 @@
   text-align: left;
 }
 
+.extensions-page .extension-meta {
+  display: inline-block;
+  max-width: calc(100% - 8px);
+  vertical-align: text-bottom;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 dialog {
   border: 1px solid var(--border);
   border-radius: 14px;
@@ -106,6 +115,52 @@ dialog::backdrop {
   right: 56px;
 }
 
+.task-menu.schedule-action-menu:has(.plugin-update) {
+  width: min(238px, calc(100dvw - 24px));
+}
+
+.task-menu .plugin-update {
+  display: grid;
+  min-width: 0;
+}
+
+.task-menu .plugin-update button {
+  min-width: 0;
+  gap: 8px;
+}
+
+.plugin-release-chevron {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  transform: rotate(180deg);
+}
+
+.plugin-update .muted {
+  margin-left: auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-label);
+}
+
+.plugin-update button[aria-busy="true"] {
+  opacity: 1;
+  color: var(--muted);
+}
+
+.plugin-update button[aria-busy="true"] .button-icon {
+  animation: plugin-update-spin 900ms linear infinite;
+}
+
+@keyframes plugin-update-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .task-menu button.plugin-remove {
   gap: 8px;
   color: var(--danger, #c34242);
@@ -195,55 +250,4 @@ dialog::backdrop {
 .sd-dialog-layer:has(.extensions-dialog) .sd-dialog-scrim {
   background: #0005;
   backdrop-filter: blur(3px);
-}
-
-.extension-page-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.extension-version-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.extension-version-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px 12px;
-  padding: 10px 0;
-}
-
-.extension-version-row + .extension-version-row {
-  border-top: 1px solid var(--border);
-}
-
-.extension-version-description {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.extension-version-description > strong {
-  font-size: 16px;
-}
-
-.extension-version-row > a {
-  color: var(--accent);
-  font-size: 15px;
-  text-underline-offset: 3px;
-}
-
-@media (max-width: 520px) {
-  .extension-version-row {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .extension-version-row > a {
-    grid-column: 2;
-    justify-self: start;
-  }
 }

@@ -8,7 +8,7 @@ import { useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
 import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
 import { PluginIcon, PlusIcon } from "@pudding/ui/icons";
 import { readError } from "../../session";
-import type { Bootstrap, PluginVersionResult } from "../../ipc/types";
+import type { Bootstrap } from "../../ipc/types";
 import { MotionSwitch } from "@pudding/ui/controls/MotionSwitch";
 import { SlidingTabs } from "@pudding/ui/controls/SlidingTabs";
 import { providerOfTool } from "../../ipc/providers";
@@ -25,11 +25,6 @@ function pluginGlyph(icon?: string) {
     <PluginIcon />
   );
 }
-
-type VersionCheck =
-  | { state: "checking" }
-  | { state: "complete"; plugins: PluginVersionResult[] }
-  | { state: "failed"; message: string };
 
 export function ExtensionsPage({
   bootstrap,
@@ -70,8 +65,6 @@ export function ExtensionsPage({
   const message = useMessage();
   const [pendingRemove, setPendingRemove] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
-  const [showVersions, setShowVersions] = useState(false);
-  const [versionCheck, setVersionCheck] = useState<VersionCheck | null>(null);
   const [toggling, setToggling] = useState<Map<string, boolean>>(
     () => new Map(),
   );
@@ -103,20 +96,6 @@ export function ExtensionsPage({
       setBusy(false);
     }
   };
-  const checkVersions = async () => {
-    setShowVersions(true);
-    setVersionCheck({ state: "checking" });
-    try {
-      const { plugins } = await api.checkPluginVersions();
-      setVersionCheck({ state: "complete", plugins });
-    } catch (reason) {
-      setVersionCheck({ state: "failed", message: readError(reason) });
-    }
-  };
-  const canCheckVersions =
-    currentTab === "plugins" &&
-    bootstrap.plugins.some((plugin) => plugin.hasVersionSource);
-
   const items =
     currentTab === "skills"
       ? bootstrap.skills.map((skill) => ({
@@ -135,7 +114,6 @@ export function ExtensionsPage({
           detail: skill.instructions ?? "",
           error: "",
           host: false,
-          bundled: false,
           icon: "",
           softwareSupport: false,
         }))
@@ -159,7 +137,6 @@ export function ExtensionsPage({
                 .join("\n\n"),
           error: plugin.error ?? "",
           host: plugin.host === true,
-          bundled: plugin.bundled === true || plugin.host === true,
           icon: plugin.icon,
           softwareSupport: plugin.softwareSupport === true,
         }));
@@ -214,23 +191,9 @@ export function ExtensionsPage({
   // 与宿主的加载顺序一致，同 ID 只使用先登记的插件。
   const pluginById = (id: string) =>
     bootstrap.plugins.find((plugin) => plugin.manifest.id === id);
-  const softwarePlugin = pluginById(softwareId);
-  const software =
-    softwarePlugin?.softwareSupport === true
-      ? {
-          plugin: {
-            id: softwarePlugin.manifest.id,
-            name: softwarePlugin.manifest.name,
-            description: softwarePlugin.manifest.description,
-            ...(softwarePlugin.icon ? { icon: softwarePlugin.icon } : {}),
-          },
-          bundled:
-            softwarePlugin.bundled === true || softwarePlugin.host === true,
-          enabled:
-            softwarePlugin.configuredEnabled ??
-            softwarePlugin.status === "enabled",
-        }
-      : undefined;
+  const software = pluginById(softwareId);
+  const entryPlugin =
+    !install && currentTab === "plugins" ? pluginById(selected) : undefined;
 
   let footer: ReactNode = null;
   if (install) {
@@ -282,28 +245,17 @@ export function ExtensionsPage({
     <div className="list-page extensions-page">
       <div className="page-title">
         <h2>{t.extensions.installed}</h2>
-        <div className="extension-page-actions">
-          {canCheckVersions && (
-            <Button
-              variant="secondary"
-              disabled={versionCheck?.state === "checking"}
-              onClick={() => void checkVersions()}
-            >
-              {t.extensions.checkVersions}
-            </Button>
-          )}
-          <Button
-            variant="secondary"
-            onClick={() => {
-              setInstall(true);
-              message.dismiss();
-              setOpen(true);
-            }}
-          >
-            <PlusIcon className="button-icon" />
-            {importLabel}
-          </Button>
-        </div>
+        <Button
+          variant="secondary"
+          onClick={() => {
+            setInstall(true);
+            message.dismiss();
+            setOpen(true);
+          }}
+        >
+          <PlusIcon className="button-icon" />
+          {importLabel}
+        </Button>
       </div>
       <div className="list-toolbar page-list-toolbar">
         <SlidingTabs
@@ -396,20 +348,17 @@ export function ExtensionsPage({
           )}
         </MotionSwitch>
       </PageListBody>
-      {software && (
+      {software?.softwareSupport && (
         <SoftwareSupportDialog
-          key={software.plugin.id}
-          plugin={software.plugin}
+          key={software.manifest.id}
+          plugin={software}
           open={softwareOpen}
-          enabled={software.enabled}
           onClose={() => setSoftwareOpen(false)}
           onRefresh={reload}
-          {...(!software.bundled && {
-            onRemove: () => {
-              setSoftwareOpen(false);
-              setPendingRemove(software.plugin.id);
-            },
-          })}
+          onRemove={() => {
+            setSoftwareOpen(false);
+            setPendingRemove(software.manifest.id);
+          }}
         />
       )}
       <Dialog
@@ -420,18 +369,16 @@ export function ExtensionsPage({
         onClose={() => setOpen(false)}
         title={install ? importLabel : (current?.name ?? "")}
         titleIcon={
-          !install &&
-          currentTab === "plugins" &&
-          current && (
+          entryPlugin && (
             <>
-              {current.icon && pluginGlyph(current.icon)}
-              {!busy && !current.bundled && (
+              {entryPlugin.icon && pluginGlyph(entryPlugin.icon)}
+              {!busy && (
                 <PluginActions
-                  name={current.name}
-                  enabled={current.enabled}
+                  key={entryPlugin.manifest.id}
+                  plugin={entryPlugin}
                   onRemove={() => {
                     setOpen(false);
-                    setPendingRemove(current.id);
+                    setPendingRemove(entryPlugin.manifest.id);
                   }}
                 />
               )}
@@ -511,57 +458,6 @@ export function ExtensionsPage({
             </>
           )
         )}
-      </Dialog>
-      <Dialog
-        open={showVersions}
-        compact
-        className="extensions-dialog"
-        title={t.extensions.pluginVersions}
-        onClose={() => setShowVersions(false)}
-      >
-        <MotionSwitch viewKey={versionCheck?.state ?? "checking"} kind="panel">
-          {versionCheck?.state === "checking" ? (
-            <p role="status">{t.extensions.checkingVersions}</p>
-          ) : versionCheck?.state === "failed" ? (
-            <p role="alert">{versionCheck.message}</p>
-          ) : versionCheck?.state === "complete" &&
-            versionCheck.plugins.length ? (
-            <ul className="extension-version-list">
-              {versionCheck.plugins.map((plugin) => (
-                <li key={plugin.id} className="extension-version-row">
-                  <div className="extension-glyph">
-                    {pluginGlyph(pluginById(plugin.id)?.icon)}
-                  </div>
-                  <div className="extension-version-description">
-                    <strong>{plugin.name}</strong>
-                    <p className="muted">
-                      {t.extensions.installedVersion(plugin.installedVersion)}
-                    </p>
-                    <p className="muted">
-                      {plugin.error ??
-                        (plugin.availableVersion
-                          ? t.extensions.availableVersion(
-                              plugin.availableVersion,
-                            )
-                          : t.extensions.noUpdate)}
-                    </p>
-                  </div>
-                  {plugin.releaseUrl && (
-                    <a
-                      href={plugin.releaseUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {t.extensions.viewRelease}
-                    </a>
-                  )}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p>{t.extensions.noVersionSource}</p>
-          )}
-        </MotionSwitch>
       </Dialog>
       <ConfirmDialog
         open={pendingRemove != null}

@@ -64,7 +64,7 @@
   "window.pickImportDirectory": { "timeoutMs": 300000 },
   "plugin.remove": { "lan": true, "serialConfig": true },
   "plugin.setEnabled": { "lan": true, "serialConfig": true },
-  "plugin.checkVersions": { "lan": true, "timeoutMs": 120000 },
+  "plugin.checkVersion": { "lan": true },
   "skill.install": { "lan": true, "serialConfig": true },
   "skill.setEnabled": { "lan": true, "serialConfig": true },
   "extensions.reload": { "lan": true, "serialConfig": true },

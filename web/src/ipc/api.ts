@@ -21,7 +21,7 @@ import type {
   MemoryExperience,
   SoftwarePreferences,
   SoftwareSupportStatus,
-  PluginVersionResult,
+  PluginRelease,
 } from "./types";
 import type { GroupLayout } from "../session/conversation-groups";
 import { withPermission } from "./types";
@@ -446,8 +446,8 @@ export const api = {
   installSkill: (path: string) =>
     invoke<{ name: string }>("skill.install", { path }),
   removePlugin: (id: string) => invoke("plugin.remove", { id }),
-  checkPluginVersions: () =>
-    invoke<{ plugins: PluginVersionResult[] }>("plugin.checkVersions"),
+  checkPluginVersion: (id: string) =>
+    invoke<PluginRelease | null>("plugin.checkVersion", { id }),
   reloadExtensions: () => invoke("extensions.reload"),
   softwareSupport: (app: string, refresh = false) =>
     invoke<SoftwareSupportStatus>(
