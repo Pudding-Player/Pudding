@@ -86,6 +86,39 @@ dialog::backdrop {
   font-size: 17px;
 }
 
+.sd-dialog.extensions-dialog .sd-dialog-head:has(.plugin-actions) {
+  padding-right: 24px;
+  overflow-wrap: anywhere;
+}
+
+.extensions-dialog .sd-dialog-head:has(.plugin-actions) h2 {
+  padding-right: 80px;
+}
+
+.extensions-dialog .sd-dialog-head:has(.plugin-actions) > .icon-button,
+.extensions-dialog .plugin-actions {
+  position: absolute;
+  top: 14px;
+  right: 16px;
+}
+
+.extensions-dialog .plugin-actions {
+  right: 56px;
+}
+
+.task-menu button.plugin-remove {
+  gap: 8px;
+  color: var(--danger, #c34242);
+}
+
+.task-menu button.plugin-remove:disabled {
+  color: var(--muted);
+}
+
+.plugin-remove .muted {
+  font-size: var(--font-label);
+}
+
 .extensions-dialog .sd-dialog-body {
   display: grid;
   gap: 20px;

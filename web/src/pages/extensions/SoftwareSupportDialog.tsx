@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Dialog, MotionSwitch } from "@pudding/ui";
 import { Switch } from "@pudding/ui/controls/Switch";
 import { api } from "../../ipc/api";
-import { useT } from "../../i18n";
+import { PluginActions } from "./PluginActions";
 import type {
   SoftwarePreferences,
   SoftwareSource,
@@ -41,7 +41,6 @@ export function SoftwareSupportDialog({
   onRefresh(): Promise<void>;
   onRemove?(): void;
 }) {
-  const t = useT();
   const app = plugin.id;
   const product = { name: plugin.name, description: plugin.description ?? "" };
   const [status, setStatus] = useState<SoftwareSupportStatus>();
@@ -308,7 +307,7 @@ export function SoftwareSupportDialog({
                 </div>
                 <p className="muted">
                   {!enabled
-                    ? "启用插件后，AI 可按需查阅已下载的源码。"
+                    ? "启用插件后，AI 可查阅已下载的源码。"
                     : current?.installed || current?.updateAvailable
                       ? "AI 可查阅源码，了解功能用法、核对接口或排查报错。"
                       : "下载后，AI 可查阅源码，了解功能用法、核对接口或排查报错。"}
@@ -486,17 +485,7 @@ export function SoftwareSupportDialog({
     ),
   };
   const footer = {
-    detail: onRemove ? (
-      <Button
-        type="button"
-        variant="secondary"
-        disabled={busy || enabled}
-        title={enabled ? t.extensions.disableFirst : undefined}
-        onClick={onRemove}
-      >
-        {t.extensions.remove}
-      </Button>
-    ) : null,
+    detail: null,
     settings: (
       <>
         <Button type="button" onClick={back}>
@@ -574,7 +563,21 @@ export function SoftwareSupportDialog({
       className="extensions-dialog software-dialog"
       title={title[view]}
       {...(view === "detail"
-        ? { titleIcon: icon, description: product.description }
+        ? {
+            titleIcon: (
+              <>
+                {icon}
+                {onRemove && !busy && (
+                  <PluginActions
+                    name={product.name}
+                    enabled={enabled}
+                    onRemove={onRemove}
+                  />
+                )}
+              </>
+            ),
+            description: product.description,
+          }
         : {})}
       dismissible={!busy}
       onClose={close}

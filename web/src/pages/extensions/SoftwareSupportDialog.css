@@ -25,9 +25,10 @@
 .software-dialog .sd-dialog-head .software-icon {
   width: 42px;
   height: 42px;
+  align-self: flex-start;
 }
 
-.software-dialog .sd-dialog-head .icon-button {
+.software-dialog .sd-dialog-head > .icon-button {
   position: absolute;
   right: 16px;
   top: 14px;
@@ -190,6 +191,35 @@
 }
 
 @media (max-width: 700px), (pointer: coarse) and (max-height: 540px) {
+  .sd-dialog.software-dialog .sd-dialog-head:has(.software-icon) {
+    display: grid;
+    grid-template-columns: 32px minmax(0, 1fr);
+    gap: 6px 10px;
+    padding-right: 16px;
+  }
+
+  .software-dialog .sd-dialog-head .software-icon {
+    width: 32px;
+    height: 32px;
+  }
+
+  .software-dialog
+    .sd-dialog-head:has(.software-icon)
+    > div:not(.plugin-actions) {
+    display: contents;
+  }
+
+  .software-dialog
+    .sd-dialog-head:has(.software-icon):not(:has(.plugin-actions))
+    h2 {
+    padding-right: 46px;
+  }
+
+  .software-dialog .sd-dialog-head .sd-dialog-description {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+
   .sd-dialog.software-dialog {
     width: 100%;
     max-height: 100%;

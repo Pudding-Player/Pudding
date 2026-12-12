@@ -20,6 +20,7 @@ import { useT } from "../../i18n";
 import { skillLabel } from "../../components/chat/SkillMenu";
 import { PageListBody } from "../../components/shell/PageListBody";
 import { SoftwareSupportDialog } from "./SoftwareSupportDialog";
+import { PluginActions } from "./PluginActions";
 
 /** 后台随 PluginInfo 下发、尚未写进公共类型的两项。 */
 type SoftwareInfo = PluginInfo & { softwareSupport?: boolean; icon?: string };
@@ -204,7 +205,8 @@ export function ExtensionsPage({
             description: softwarePlugin.manifest.description,
             ...(softwarePlugin.icon ? { icon: softwarePlugin.icon } : {}),
           },
-          bundled: softwarePlugin.bundled === true || softwarePlugin.host === true,
+          bundled:
+            softwarePlugin.bundled === true || softwarePlugin.host === true,
           enabled:
             softwarePlugin.configuredEnabled ??
             softwarePlugin.status === "enabled",
@@ -252,21 +254,6 @@ export function ExtensionsPage({
           }}
         >
           打开设置
-        </Button>
-      );
-    } else if (!current.bundled) {
-      footer = (
-        <Button
-          type="button"
-          variant="secondary"
-          disabled={busy || current.enabled}
-          title={current.enabled ? t.extensions.disableFirst : undefined}
-          onClick={() => {
-            setOpen(false);
-            setPendingRemove(current.id);
-          }}
-        >
-          {t.extensions.remove}
         </Button>
       );
     }
@@ -418,6 +405,22 @@ export function ExtensionsPage({
         className="extensions-dialog extension-entry-dialog"
         onClose={() => setOpen(false)}
         title={install ? importLabel : (current?.name ?? "")}
+        titleIcon={
+          !install &&
+          !busy &&
+          currentTab === "plugins" &&
+          current &&
+          !current.bundled && (
+            <PluginActions
+              name={current.name}
+              enabled={current.enabled}
+              onRemove={() => {
+                setOpen(false);
+                setPendingRemove(current.id);
+              }}
+            />
+          )
+        }
         footer={footer}
       >
         {install ? (
