@@ -6,7 +6,7 @@
       "repository": "https://github.com/Pudding-Player/Pudding-BGI-Bridge.git",
       "path": "bridges/bgi",
       "build": "bgi-bridge/build.cmd",
-      "revision": "417d5c9b788fc30fd3b91d0e1515487918e2027b",
+      "revision": "22305665bb583b1989d9a179d660bccc6e0a7c3c",
       "bundled": true,
       "binaries": [
         "BgiBridge.Injector.exe",
