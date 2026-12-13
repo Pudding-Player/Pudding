@@ -32,7 +32,7 @@ fn may_need_evidence(goal: &Goal, draft: &str) -> bool {
     static REQUEST: OnceLock<regex::Regex> = OnceLock::new();
     static CLAIM: OnceLock<regex::Regex> = OnceLock::new();
     let request = REQUEST.get_or_init(|| regex::Regex::new(
-        r"(?im)(?:^\s*(?:[-*•]|\d+[、.)]|请|帮我|为我|替我|给我|麻烦|把|将|继续|打开|启动|运行|执行|安装|修改|配置|设置|创建|保存|删除|检查|修复|更新|优化|完成|实现|添加|关闭|停止)|(?:然后|并且|同时|以及|再把|都要|完成后|等到|依次|分别|还要|另外)|[；;、\n]|\b(?:please|and then|after|also|create|run|update|fix|install|change|remove|save|check|verify|implement|continue)\b)"
+        r"(?im)(?:^\s*(?:[-*•]|\d+[、.)]|请|帮我|为我|替我|给我|麻烦|把|将|继续|打开|启动|运行|执行|安装|修改|配置|设置|创建|保存|删除|检查|修复|更新|优化|完成|实现|添加|关闭|停止)|(?:然后|并且|并\s*(?:核对|核实|验证|检查)|同时|以及|再把|都要|完成后|等到|依次|分别|还要|另外)|[；;、\n]|\b(?:please|and then|after|also|create|run|update|fix|install|change|remove|save|check|verify|implement|continue)\b)"
     ).unwrap());
     let claim = CLAIM.get_or_init(|| regex::Regex::new(
         r"(?im)(?:我(?:会|将|先|来|正|准备|已经)|接下来|正在(?:处理|执行)|已(?:经|完成|成功|修改|创建|保存|提交|启动|安排|运行|更新|核实|执行)|\b(?:I will|I'll|I have|I've|completed|done)\b)"
