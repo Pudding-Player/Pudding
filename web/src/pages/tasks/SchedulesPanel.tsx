@@ -154,7 +154,9 @@ export function SchedulesPanel({
     if (!initialTask) return;
     const revision = initialTask.publishedRevision;
     if (!revision) {
-      message.error(`「${initialTask.name}」暂不支持定时执行`);
+      message.error(
+        `「${initialTask.name}」还没有已发布的版本，不能安排定时执行`,
+      );
       onConsumed();
       return;
     }
@@ -176,8 +178,10 @@ export function SchedulesPanel({
       .then(() => {
         if (alive) openEditor(null, initialTask);
       })
-      .catch(() => {
-        if (alive) message.error(`「${initialTask.name}」暂不支持定时执行`);
+      .catch((reason) => {
+        // 配置只看已发布修订的结构；被拒时显示后端给出的真实原因，不笼统说成不支持。
+        if (alive)
+          message.error(`「${initialTask.name}」：${readError(reason)}`);
       })
       .finally(() => {
         if (alive) onConsumed();

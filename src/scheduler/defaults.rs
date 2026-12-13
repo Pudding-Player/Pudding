@@ -58,6 +58,8 @@ impl Scheduler {
         *self.default_actions.lock().unwrap() = next;
     }
 
+    /// 执行前把收尾动作解析成具体命令：按当前登记的操作识别前一个任务所属的软件，
+    /// 再用该软件插件启用的声明。识别不出软件、没有声明或不符合无人值守准入都不执行。
     pub(super) fn default_workflow(
         &self,
         source: &WorkflowRevision,
@@ -66,8 +68,9 @@ impl Scheduler {
     ) -> Result<WorkflowRevision> {
         let mut providers = std::collections::HashSet::new();
         for node in &source.nodes {
+            // 固定时长等待不调用操作，软件只按实际动作识别。
             let TaskNode::Tool(node) = node else {
-                return Err(Error::Config("无法识别前一个任务所属的软件".into()));
+                continue;
             };
             let tool = definitions
                 .iter()
@@ -111,7 +114,7 @@ impl Scheduler {
         let mut workflow = source.clone();
         workflow.name = action.title().into();
         workflow.shortcut = None;
-        workflow.limits.max_seconds = 60;
+        workflow.limits.max_seconds = DEFAULT_ACTION_SECONDS;
         let mut execution = tool.execution.clone();
         execution.model_usage = crate::extension::ModelUsage::None;
         workflow.nodes = vec![TaskNode::Tool(ToolNode {

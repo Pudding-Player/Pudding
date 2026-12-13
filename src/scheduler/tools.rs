@@ -43,7 +43,7 @@ pub fn server(service: Arc<Scheduler>) -> Result<RegistryServer> {
     Ok(RegistryServer::new(
         registry,
         "pudding-scheduler",
-        "处理定时任务前读取 schedule-task 技能，按其中的对话流程和接口引用操作。生成定时配置文案时遵循：不允许任何形式的点，横线用来连接。年月日之间用横线，有开始日期的按天摘要写成 YYYY-MM-DD起每N天 - HH:mm。用 scheduler.clock 读取本机时间，先查真实任务再预览；只追问缺少的用户意图。有序执行项保留重复，单项出错后继续。默认类别的关闭游戏和关闭工具软件自动关联前面最近一个快捷任务的软件。保存不立即运行，返回注册核验成功才能说已设置。只接受时间、已发布任务引用和固定内置动作，禁止任意命令、程序路径、PID、XML、账号和提权参数。",
+        "处理定时任务前读取 schedule-task 技能，按其中的对话流程和接口引用操作。生成定时配置文案时遵循：不允许任何形式的点，横线用来连接。年月日之间用横线，有开始日期的按天摘要写成 YYYY-MM-DD起每N天 - HH:mm。用 scheduler.clock 读取本机时间，先查真实任务再预览；只追问缺少的用户意图。有序执行项保留重复，单项出错后继续。默认类别的关闭游戏和关闭工具软件自动关联前面最近一个快捷任务的软件。保存只看已发布任务的结构，不要求软件已连接或动作当前可执行；操作能否无人值守在执行前核对，不满足时该项记录失败，不放宽权限。保存不立即运行，返回注册核验成功才能说已设置。只接受时间、已发布任务引用和固定内置动作，禁止任意命令、程序路径、PID、XML、账号和提权参数。",
     ))
 }
 
@@ -188,7 +188,7 @@ fn definitions() -> Vec<Definition> {
         (
             "scheduler.actions.list",
             "查找可绑定任务",
-            "只搜索通过当前定时准入的快捷任务标题和已保存内容，取得真实 ID 与发布修订；允许同一目标绑定多次。未找到不代表原快捷任务不存在，可用 shortcut.list / shortcut.get 核对原绑定。",
+            "只搜索已发布且可保存的快捷任务标题和已保存内容，取得真实 ID 与发布修订；允许同一目标绑定多次。操作当前能否执行不影响绑定，执行前才核对。未找到不代表原快捷任务不存在，可用 shortcut.list / shortcut.get 核对原绑定。",
             object(
                 json!({"query":{"type":"string","maxLength":200},"category":{"type":"string","enum":["shortcuts","defaults"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}}),
                 &[],
@@ -219,7 +219,7 @@ fn definitions() -> Vec<Definition> {
         (
             "scheduler.create",
             "创建定时任务",
-            "按明确时间注册管理员运行的定时任务；执行项数组保留重复目标和顺序，保存不立即运行。",
+            "按明确时间注册管理员运行的定时任务；执行项数组保留重复目标和顺序。保存不运行任务，也不要求操作当前可执行；每次执行前按当时的插件能力核对，不满足的项记录失败。",
             schedule_schema(),
             false,
         ),

@@ -279,14 +279,6 @@ fn default_closers_require_a_supported_anchor_and_reject_target_parameters() {
             .contains("前请先")
     );
     value.entries.insert(0, input(&fixture).entries[0].clone());
-    assert!(
-        fixture
-            .service
-            .preview(&value)
-            .unwrap_err()
-            .user_message()
-            .contains("尚未支持")
-    );
     let mut payload = serde_json::to_value(&value).unwrap();
     payload["entries"][1]["binding"]["processId"] = json!(123);
     assert!(
@@ -301,6 +293,35 @@ fn default_closers_require_a_supported_anchor_and_reject_target_parameters() {
     assert_eq!(defaults["items"].as_array().unwrap().len(), 2);
     assert!(fixture.backend.values.lock().unwrap().is_empty());
     assert!(fixture.calls.lock().unwrap().is_empty());
+    // 软件尚未声明收尾动作时仍可先配置；执行前按当时的声明解析，解析不了就明确失败。
+    let schedule = fixture.service.create(value).unwrap();
+    assert_eq!(schedule.entries[1].workflow_id, fixture.a);
+    assert_eq!(
+        schedule.entries[1].default_action,
+        Some(DefaultAction::CloseGame)
+    );
+    let occurrence = fixture
+        .service
+        .run_now(&schedule.id, 1, &uuid::Uuid::new_v4().to_string())
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let finished = loop {
+        let state = fixture.service.store.occurrence(&occurrence.id).unwrap();
+        if !matches!(state.state.as_str(), "queued" | "running") {
+            break state;
+        }
+        assert!(std::time::Instant::now() < deadline, "{state:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(finished.results.len(), 2);
+    assert_eq!(finished.results[1].state, "failed");
+    assert!(
+        finished.results[1]
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("尚未支持"))
+    );
+    assert_eq!(*fixture.calls.lock().unwrap(), vec!["A"]);
 }
 
 fn save_shortcut(supervisor: &Supervisor, name: &str, description: &str) -> String {
@@ -446,10 +467,15 @@ fn deleted_shortcut_cannot_create_a_queued_run_from_a_stale_snapshot() {
             .submit_workflow(&fixture.a, Some(1), "late-manual", None)
             .is_err()
     );
+    let scope = bound_fingerprint(
+        &bound.workflow,
+        &fixture.supervisor.execution_tool_definitions(),
+    )
+    .unwrap();
     assert!(
         fixture
             .supervisor
-            .submit_bound_workflow(bound.workflow.clone(), "late-bound", &bound.contract_hash)
+            .submit_bound_workflow(bound.workflow.clone(), "late-bound", &scope)
             .is_err()
     );
     assert_eq!(
@@ -517,11 +543,11 @@ fn repeated_tasks_really_execute_in_order_after_error() {
 }
 
 #[test]
-fn task_library_excludes_ineligible_bindings_before_search_and_pagination() {
+fn task_library_keeps_fixed_bindings_and_admits_them_before_dispatch() {
     let fixture = fixture();
     let unavailable = save_binding(
         &fixture.supervisor,
-        "不可定时入口",
+        "暂不能无人值守的入口",
         "只匹配不可用项",
         ShortcutBinding {
             action: Some(ShortcutCall {
@@ -534,31 +560,67 @@ fn task_library_excludes_ineligible_bindings_before_search_and_pagination() {
             application_name: "Fixture".into(),
         },
     );
-    let first = fixture.service.actions("", 0, 1).unwrap();
-    let second = fixture.service.actions("", 1, 1).unwrap();
-    assert_eq!(first["total"], 2);
-    assert_eq!(first["nextOffset"], 1);
-    assert_eq!(second["nextOffset"], Value::Null);
-    for page in [first, second] {
+    // 配置只看已发布修订的结构：不允许无人值守的操作照样能被选中、预览、保存和修改。
+    let mut ids = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = fixture.service.actions("", offset, 1).unwrap();
         assert_eq!(page["items"].as_array().unwrap().len(), 1);
         assert_eq!(page["items"][0]["available"], true);
-        assert_ne!(page["items"][0]["id"], unavailable);
+        ids.push(page["items"][0]["id"].as_str().unwrap().to_owned());
+        match page["nextOffset"].as_u64() {
+            Some(next) => offset = next as usize,
+            None => break,
+        }
     }
+    assert_eq!(ids.len(), 3);
+    assert!(ids.contains(&unavailable));
     assert_eq!(
         fixture.service.actions("只匹配不可用项", 0, 10).unwrap()["total"],
-        0
+        1
     );
     let mut direct = input(&fixture);
     direct.entries = vec![EntryInput {
         entry_id: None,
         binding: Binding::Shortcut {
-            shortcut_id: unavailable,
+            shortcut_id: unavailable.clone(),
             expected_published_revision: 1,
         },
     }];
-    assert!(fixture.service.preview(&direct).is_err());
-    assert!(fixture.service.create(direct).is_err());
-    assert!(fixture.backend.values.lock().unwrap().is_empty());
+    let preview = fixture.service.preview(&direct).unwrap();
+    assert_eq!(preview["entries"][0]["workflowId"], unavailable);
+    let schedule = fixture.service.create(direct.clone()).unwrap();
+    assert_eq!(schedule.entries[0].workflow_id, unavailable);
+    direct.name = "只改名称".into();
+    direct.entries[0].entry_id = Some(schedule.entries[0].entry_id.clone());
+    let schedule = fixture.service.update(&schedule.id, 1, direct).unwrap();
+    assert_eq!(schedule.name, "只改名称");
+    fixture.service.set_enabled(&schedule.id, 2, false).unwrap();
+    let schedule = fixture.service.set_enabled(&schedule.id, 3, true).unwrap();
+    assert!(fixture.calls.lock().unwrap().is_empty());
+    // 执行前按当时的登记准入：不允许无人值守的动作在派发前失败，不产生任何调用。
+    let occurrence = fixture
+        .service
+        .run_now(&schedule.id, 4, &uuid::Uuid::new_v4().to_string())
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let finished = loop {
+        let state = fixture.service.store.occurrence(&occurrence.id).unwrap();
+        if !matches!(state.state.as_str(), "queued" | "running") {
+            break state;
+        }
+        assert!(std::time::Instant::now() < deadline, "{state:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(finished.results.len(), 1);
+    assert_eq!(finished.results[0].state, "failed");
+    assert!(
+        finished.results[0]
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("不支持无人值守"))
+    );
+    assert!(fixture.calls.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -952,17 +1014,16 @@ fn changing_tool_contract_invalidates_bound_scope() {
     let fixture = fixture();
     let schedule = fixture.service.create(input(&fixture)).unwrap();
     let entry = &schedule.entries[0];
-    let mut definitions = fixture.supervisor.execution_tool_definitions();
-    definitions
+    let definitions = fixture.supervisor.execution_tool_definitions();
+    let scope = bound_fingerprint(&entry.workflow, &definitions).unwrap();
+    let mut changed = definitions.clone();
+    changed
         .iter_mut()
         .find(|tool| tool.name == "fixture.run")
         .unwrap()
         .execution
         .risk = crate::extension::RiskLevel::High;
-    assert_ne!(
-        bound_fingerprint(&entry.workflow, &definitions).unwrap(),
-        entry.contract_hash
-    );
+    assert_ne!(bound_fingerprint(&entry.workflow, &changed).unwrap(), scope);
     let mut workflow = entry.workflow.clone();
     if let TaskNode::Tool(node) = &mut workflow.nodes[0] {
         node.arguments["name"] = json!("outside-scope");
@@ -970,7 +1031,7 @@ fn changing_tool_contract_invalidates_bound_scope() {
     assert!(
         fixture
             .supervisor
-            .submit_bound_workflow(workflow, "tampered", &entry.contract_hash)
+            .submit_bound_workflow(workflow, "tampered", &scope)
             .is_err()
     );
     assert!(fixture.calls.lock().unwrap().is_empty());
@@ -1045,12 +1106,7 @@ fn every_provider_shares_the_unattended_contract_without_registration() {
         node.arguments = json!({});
     }
     assert!(
-        fixture
-            .service
-            .prepare_workflow(
-                &mut workflow,
-                &fixture.supervisor.execution_tool_definitions()
-            )
+        admit_workflow(&workflow, &fixture.supervisor.execution_tool_definitions())
             .unwrap_err()
             .user_message()
             .contains("不支持无人值守")
@@ -1082,10 +1138,15 @@ fn scheduled_runs_are_private_without_hiding_normal_chat_titles() {
     fixture.service.shutdown();
     fixture.supervisor.shutdown_bound_only();
     let entry = fixture.service.create(input(&fixture)).unwrap().entries[0].clone();
+    let scope = bound_fingerprint(
+        &entry.workflow,
+        &fixture.supervisor.execution_tool_definitions(),
+    )
+    .unwrap();
     let run = fixture
         .supervisor
         .journal
-        .create_bound_workflow_run(entry.workflow, "fixture-origin", &entry.contract_hash, 60)
+        .create_bound_workflow_run(entry.workflow, "fixture-origin", &scope, 60)
         .unwrap();
     let normal = fixture
         .supervisor
@@ -1128,13 +1189,18 @@ fn stop_history_requires_confirmation_and_repairs_legacy_results_without_writes(
         .unwrap();
     let mut occurrence = fixture.service.store.claim().unwrap().unwrap();
     let entry = &schedule.entries[0];
+    let scope = bound_fingerprint(
+        &entry.workflow,
+        &fixture.supervisor.execution_tool_definitions(),
+    )
+    .unwrap();
     let mut run = fixture
         .supervisor
         .journal
         .create_bound_workflow_run(
             entry.workflow.clone(),
             &format!("{}:{}", occurrence.id, entry.entry_id),
-            &entry.contract_hash,
+            &scope,
             60,
         )
         .unwrap();

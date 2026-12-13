@@ -8,7 +8,7 @@ use crate::{
     Error, Result,
     runtime::{
         Supervisor,
-        operation::task::{ModelUsage, TaskNode, bound_fingerprint, matches_bound_fingerprint},
+        operation::task::{ModelUsage, TaskNode, WorkflowRevision, bound_fingerprint},
         types::RunState,
     },
 };
@@ -62,6 +62,60 @@ pub(super) fn admits_unattended(name: &str, tool: &crate::extension::ToolDefinit
     Ok(())
 }
 
+/// 配置条件只认本地保存的发布修订：把修订整理成可保存的固定动作序列。
+/// 结构之外什么都不核对，也不调用任何软件。
+fn prepare_workflow(workflow: &mut WorkflowRevision) -> Result<()> {
+    for node in &workflow.nodes {
+        if let TaskNode::Wait(wait) = node {
+            if wait.seconds.is_none() || wait.until.is_some() || wait.probe.is_some() {
+                return Err(Error::Config("定时任务的等待步骤只接受固定时长".into()));
+            }
+            continue;
+        }
+        let TaskNode::Tool(node) = node else {
+            return Err(Error::Config(
+                "定时任务只接纳固定动作，不接纳循环或动态分支".into(),
+            ));
+        };
+        if serde_json::to_string(&node.arguments)?.contains("{{") {
+            return Err(Error::Config(
+                "定时执行只接纳固定参数，不能绑定运行时参数模板".into(),
+            ));
+        }
+        if node.tool.is_none() {
+            return Err(Error::Config("任务没有绑定工具".into()));
+        }
+    }
+    workflow.model_usage = ModelUsage::None;
+    workflow.validation.model_usage = ModelUsage::None;
+    Ok(())
+}
+
+/// 执行条件：真正派发前按当前登记的操作核对命令、参数、权限和无人值守策略。
+/// 任何一项不满足都不提交运行，也不改用其他动作。
+pub(super) fn admit_workflow(
+    workflow: &WorkflowRevision,
+    definitions: &[crate::extension::ToolDefinition],
+) -> Result<()> {
+    if let Some((_, issue)) = workflow.binding_issue(definitions) {
+        return Err(Error::Config(issue.message));
+    }
+    for node in &workflow.nodes {
+        let TaskNode::Tool(node) = node else {
+            continue;
+        };
+        let Some(name) = node.tool.as_deref() else {
+            continue;
+        };
+        let tool = definitions
+            .iter()
+            .find(|tool| tool.name == name)
+            .ok_or_else(|| Error::Config("目标工具尚未启用".into()))?;
+        admits_unattended(name, tool)?;
+    }
+    Ok(())
+}
+
 impl Scheduler {
     pub fn open(config_path: &Path, config: &crate::AppConfig) -> Result<Arc<Self>> {
         Self::open_with_backend(
@@ -91,46 +145,6 @@ impl Scheduler {
 
     pub fn server(self: &Arc<Self>) -> Result<crate::extension::mcp_server::RegistryServer> {
         super::tools::server(self.clone())
-    }
-
-    fn prepare_workflow(
-        &self,
-        workflow: &mut crate::runtime::operation::task::WorkflowRevision,
-        definitions: &[crate::extension::ToolDefinition],
-    ) -> Result<()> {
-        if let Some((_, issue)) = workflow.binding_issue(definitions) {
-            return Err(Error::Config(issue.message));
-        }
-        for node in &mut workflow.nodes {
-            if let TaskNode::Wait(wait) = node {
-                if wait.seconds.is_none() || wait.until.is_some() || wait.probe.is_some() {
-                    return Err(Error::Config("定时任务的等待步骤只接受固定时长".into()));
-                }
-                continue;
-            }
-            let TaskNode::Tool(node) = node else {
-                return Err(Error::Config(
-                    "定时任务只接纳固定动作，不接纳循环或动态分支".into(),
-                ));
-            };
-            if serde_json::to_string(&node.arguments)?.contains("{{") {
-                return Err(Error::Config(
-                    "定时执行只接纳固定参数，不能绑定运行时参数模板".into(),
-                ));
-            }
-            let name = node
-                .tool
-                .as_deref()
-                .ok_or_else(|| Error::Config("任务没有绑定工具".into()))?;
-            let tool = definitions
-                .iter()
-                .find(|tool| tool.name == name)
-                .ok_or_else(|| Error::Config("目标工具尚未启用".into()))?;
-            admits_unattended(name, tool)?;
-        }
-        workflow.model_usage = ModelUsage::None;
-        workflow.validation.model_usage = ModelUsage::None;
-        Ok(())
     }
 
     pub fn attach(self: &Arc<Self>, supervisor: &Arc<Supervisor>) -> Result<()> {
@@ -240,10 +254,11 @@ impl Scheduler {
         Ok(())
     }
 
+    /// 配置条件：只看本地保存的发布修订、参数和顺序。操作当前是否登记、
+    /// 软件是否连接、能否无人值守都属于执行条件，由 `admit_workflow` 在派发前核对。
     fn bind(&self, input: &ScheduleInput, previous: Option<&Schedule>) -> Result<Vec<BoundEntry>> {
         input.validate(OffsetDateTime::now_utc())?;
         let supervisor = self.supervisor()?;
-        let definitions = supervisor.execution_tool_definitions();
         let mut ids = HashSet::new();
         let mut entries: Vec<BoundEntry> = Vec::new();
         for entry in &input.entries {
@@ -278,8 +293,7 @@ impl Scheduler {
                 bound.entry_id = entry_id;
                 bound.default_action = Some(action);
                 bound.title = action.title().into();
-                bound.workflow = self.default_workflow(&anchor.workflow, action, &definitions)?;
-                bound.contract_hash = bound_fingerprint(&bound.workflow, &definitions)?;
+                // 收尾动作只记它跟随的任务，具体命令执行前按当时启用的插件声明解析。
                 entries.push(bound);
                 continue;
             }
@@ -299,10 +313,9 @@ impl Scheduler {
                 .revision(shortcut_id, *expected_published_revision)?;
             let source_hash = digest(&workflow)?;
             if workflow.shortcut.is_none() || !workflow.validation.publishable() {
-                return Err(Error::Config("只支持已发布且无需模型的快捷任务".into()));
+                return Err(Error::Config("只支持已发布且有效的快捷任务".into()));
             }
-            self.prepare_workflow(&mut workflow, &definitions)?;
-            let contract_hash = bound_fingerprint(&workflow, &definitions)?;
+            prepare_workflow(&mut workflow)?;
             entries.push(BoundEntry {
                 default_action: None,
                 entry_id,
@@ -310,13 +323,13 @@ impl Scheduler {
                 published_revision: *expected_published_revision,
                 title: workflow.name.clone(),
                 source_hash,
-                contract_hash,
                 workflow,
             });
         }
         Ok(entries)
     }
 
+    /// 任务库只按配置条件筛选；操作当前能否执行不影响它能否被先安排。
     pub fn actions(&self, query: &str, offset: usize, limit: usize) -> Result<Value> {
         let supervisor = self.supervisor()?;
         let query = query.trim().to_lowercase();
@@ -338,7 +351,7 @@ impl Scheduler {
                 continue;
             }
             let input = ScheduleInput {
-                name: definition.name.clone(),
+                name: "定时任务".into(),
                 trigger: Trigger::Daily {
                     local_times: vec!["00:00".into()],
                     interval_days: 1,
@@ -566,10 +579,6 @@ impl Scheduler {
         occurrence: &mut Occurrence,
         entry: &BoundEntry,
     ) -> Result<EntryResult> {
-        let requires_desktop=entry.workflow.nodes.iter().any(|node|matches!(node,TaskNode::Tool(tool) if tool.execution.as_ref().is_some_and(|policy|policy.effect==crate::extension::ToolEffect::GameWrite || policy.concurrency==crate::extension::ConcurrencyMode::GameExclusive)));
-        if requires_desktop && !self.backend.desktop_available() {
-            return Err(Error::Conflict("当前桌面不可交互".into()));
-        }
         let definition = supervisor.tasks.definition(&entry.workflow_id)?;
         if definition.published_revision != Some(entry.published_revision)
             || digest(
@@ -587,15 +596,24 @@ impl Scheduler {
             .tasks
             .revision(&entry.workflow_id, entry.published_revision)?;
         let definitions = supervisor.execution_tool_definitions();
-        self.prepare_workflow(&mut current, &definitions)?;
+        prepare_workflow(&mut current)?;
+        // 保存的快照必须仍是这一版修订的内容，不执行保存后被改写的绑定。
+        if bound_fingerprint(&current, &definitions)?
+            != bound_fingerprint(&entry.workflow, &definitions)?
+        {
+            return Err(Error::Conflict(
+                "定时动作的绑定已经变化，请重新保存此定时任务".into(),
+            ));
+        }
         if let Some(action) = entry.default_action {
             current = self.default_workflow(&current, action, &definitions)?;
         }
+        // 执行条件在派发前按当时的登记严格核对；不满足就不提交，也不换用其他动作。
         let scope = bound_fingerprint(&current, &definitions)?;
-        if scope != bound_fingerprint(&entry.workflow, &definitions)?
-            || !matches_bound_fingerprint(&entry.workflow, &definitions, &entry.contract_hash)?
-        {
-            return Err(Error::Conflict("定时动作的准入或契约已经变化".into()));
+        admit_workflow(&current, &definitions)?;
+        let requires_desktop=current.nodes.iter().any(|node|matches!(node,TaskNode::Tool(tool) if tool.execution.as_ref().is_some_and(|policy|policy.effect==crate::extension::ToolEffect::GameWrite || policy.concurrency==crate::extension::ConcurrencyMode::GameExclusive)));
+        if requires_desktop && !self.backend.desktop_available() {
+            return Err(Error::Conflict("当前桌面不可交互".into()));
         }
         let submit = if entry.default_action.is_some() {
             Supervisor::submit_bound_followup
@@ -603,7 +621,7 @@ impl Scheduler {
             Supervisor::submit_bound_workflow
         };
         let submitted_at = crate::runtime::types::now();
-        let run = submit(supervisor, entry.workflow.clone(), &origin, &scope)?;
+        let run = submit(supervisor, current.clone(), &origin, &scope)?;
         let mut submission = crate::runtime::trace::Trace::new(&supervisor.journal, &run)
             .activity_at("scheduler-worker", "提交绑定工作流", Some(&submitted_at));
         submission.finish("ok", Value::Null);
@@ -620,7 +638,7 @@ impl Scheduler {
         });
         self.store.update_occurrence(occurrence)?;
         let deadline = std::time::Instant::now()
-            + Duration::from_secs(entry.workflow.limits.max_seconds.clamp(1, 86400) as u64 + 10);
+            + Duration::from_secs(current.limits.max_seconds.clamp(1, 86400) as u64 + 10);
         loop {
             self.store.heartbeat()?;
             let current = supervisor.journal.get(&run.id)?;
@@ -718,7 +736,7 @@ pub fn run_cli_if_requested() -> Result<bool> {
                 .schedule
                 .entries
                 .iter()
-                .map(|entry| entry.workflow.limits.max_seconds.clamp(1, 86400) as u64 + 30)
+                .map(|entry| entry.max_seconds() as u64 + 30)
                 .sum::<u64>()
                 + 60,
         );

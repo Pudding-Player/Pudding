@@ -258,6 +258,9 @@ pub enum DefaultAction {
     CloseToolSoftware,
 }
 
+/// 收尾动作在执行前才解析成具体命令，登记和等待都按这个固定上限计。
+pub const DEFAULT_ACTION_SECONDS: i64 = 60;
+
 impl DefaultAction {
     pub fn title(self) -> &'static str {
         match self {
@@ -269,6 +272,40 @@ impl DefaultAction {
         match self {
             Self::CloseGame => Binding::CloseGame,
             Self::CloseToolSoftware => Binding::CloseToolSoftware,
+        }
+    }
+}
+
+/// 配置时记下的执行项。`workflow` 是所绑定发布修订的快照；收尾动作跟随前一项，
+/// 具体命令到执行前才按当时启用的插件声明解析。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoundEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_action: Option<DefaultAction>,
+    pub entry_id: String,
+    pub workflow_id: String,
+    pub published_revision: u64,
+    pub title: String,
+    pub source_hash: String,
+    pub workflow: WorkflowRevision,
+}
+
+impl BoundEntry {
+    pub fn binding(&self) -> Binding {
+        self.default_action
+            .map(DefaultAction::binding)
+            .unwrap_or_else(|| Binding::Shortcut {
+                shortcut_id: self.workflow_id.clone(),
+                expected_published_revision: self.published_revision,
+            })
+    }
+
+    /// 本项允许的最长执行秒数。
+    pub(super) fn max_seconds(&self) -> i64 {
+        match self.default_action {
+            Some(_) => DEFAULT_ACTION_SECONDS,
+            None => self.workflow.limits.max_seconds.clamp(1, 86400),
         }
     }
 }
@@ -303,31 +340,6 @@ impl ScheduleInput {
             return Err(Error::Config("执行列表须包含 1–32 项任务".into()));
         }
         self.trigger.validate(now)
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BoundEntry {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_action: Option<DefaultAction>,
-    pub entry_id: String,
-    pub workflow_id: String,
-    pub published_revision: u64,
-    pub title: String,
-    pub source_hash: String,
-    pub contract_hash: String,
-    pub workflow: WorkflowRevision,
-}
-
-impl BoundEntry {
-    pub fn binding(&self) -> Binding {
-        self.default_action
-            .map(DefaultAction::binding)
-            .unwrap_or_else(|| Binding::Shortcut {
-                shortcut_id: self.workflow_id.clone(),
-                expected_published_revision: self.published_revision,
-            })
     }
 }
 

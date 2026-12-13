@@ -50,7 +50,7 @@ impl WindowsTasks {
         let maximum = schedule
             .entries
             .iter()
-            .map(|entry| entry.workflow.limits.max_seconds.clamp(1, 86400) + 30)
+            .map(|entry| entry.max_seconds() + 30)
             .sum::<i64>()
             + 60;
         Ok(format!(

@@ -7,7 +7,7 @@
 | 接口 | 参数 | 结果与使用方式 |
 | --- | --- | --- |
 | scheduler.clock | `{}` 或 `{localDateTime:"YYYY-MM-DDTHH:mm"}` | now 为 UTC 当前时刻；localNow 为含本机当前偏移的时刻；localDate、weekday（周一 1）、timeZone=system。指定 localDateTime 时增加 resolved.at（含目标日期实际偏移）与 resolved.future；换算失败返回错误。只读，不注册、不运行。 |
-| scheduler.actions.list | 可选 query、category（shortcuts/defaults，默认 shortcuts）、offset=0、limit=20（1–50） | 只返回通过当前定时准入的快捷任务，含 id/title/content/publishedRevision/binding/available；默认项返回 title/binding/available 等，不携带源任务修订。total、nextOffset 在排除不可绑定项之后计算；搜索不到不代表原快捷任务不存在或用户目标不可实现。 |
+| scheduler.actions.list | 可选 query、category（shortcuts/defaults，默认 shortcuts）、offset=0、limit=20（1–50） | 只返回已发布且结构可保存的快捷任务，含 id/title/content/publishedRevision/binding/available；默认项返回 title/binding/available 等，不携带源任务修订。total、nextOffset 在排除不能保存的项之后计算；操作当前能否执行不影响是否返回。搜索不到不代表原快捷任务不存在或用户目标不可实现。 |
 | scheduler.list | `{}` | items 为本插件管理的安排，不列其他软件的系统任务。用名字、时间和任务列表定位，不凭名字编 ID。 |
 | scheduler.get | `{id}` | 最新完整安排，用于修改前取得 revision 与各项 entryId。 |
 
@@ -31,7 +31,7 @@ clock 使用本机 Windows 时区转换；周期时间也跟随本机时区。�
 
 每项只允许 binding 和可选 entryId；快捷任务 binding 只允许 kind=shortcut、shortcutId、expectedPublishedRevision≥1。创建不填 entryId；更新保留原项的真实 entryId，新项不填。不能根据重复的 shortcutId 合并执行项。
 
-内置收尾项的 binding 仅为 `{"kind":"closeGame"}` 或 `{"kind":"closeToolSoftware"}`，不能增加目标字段。它们使用前面最近一个快捷任务的真实软件归属；连续两项收尾均关联该任务。是否可用由该软件插件清单的 scheduleDefaults 决定，对应工具须已启用、属于该软件并通过同一无人值守准入；没有前置任务、归属不唯一或该软件没有声明对应动作时拒绝保存。重新排序后重新关联，运行时再检查源任务及关闭接口契约。可重复添加；不修改源快捷任务。每项错误后仍继续后面的项。
+内置收尾项的 binding 仅为 `{"kind":"closeGame"}` 或 `{"kind":"closeToolSoftware"}`，不能增加目标字段。它们使用前面最近一个快捷任务的真实软件归属；连续两项收尾均关联该任务。具体命令在执行前按该软件插件清单的 scheduleDefaults 解析，对应工具须已启用、属于该软件并通过同一无人值守准入；前面没有快捷任务时拒绝保存，执行时归属不唯一、该软件没有声明对应动作或接口不符则该项失败。重新排序后重新关联，运行时再检查源任务及关闭接口契约。可重复添加；不修改源快捷任务。每项错误后仍继续后面的项。
 
 | trigger | 完整结构 |
 | --- | --- |
@@ -68,12 +68,10 @@ Schedule 字段：id、revision、name、trigger、entries、enabled、registrat
 
 Occurrence：id、schedule（安排快照）、state、results、createdAt、error。results 含 entryId/title/state/runId/error，可附 stopState（requested/confirmed/unknown）。轮次常见状态 queued/running/cancelling/succeeded/partial/failed/timeout/unknown/cancelled；必须读实际值，不能只凭 results 非空推断完成。cancelling 只表示已请求停止；控制流取消但仍有未确认外部调用时返回 unknown，不能称为已经停止。停止使用 Occurrence.id，不是 Schedule.id 或 runId；终态再次停止可返回 cancelRequested=false。历史查询核对真实运行和调用证据，不修改历史存储。source 修订、工具契约或资源失效可能使某项失败，后面仍尝试执行；历史保留每次重复项的独立结果，后台执行不进入最近对话列表。
 
-## 绑定与准入
+## 绑定条件与执行条件
 
-快捷任务可定时须同时满足：已发布；无需模型；每个工具节点绑定当前已启用插件提供的工具，参数为确定值且不含 `{{` 模板；等待节点只有固定时长；没有循环或动态分支。工具自身的执行声明须为无模型、效果明确且非动态、允许无人值守、非不可逆风险。`scheduler.*` 不能作为执行项。
+保存（preview、create、update）只看已发布快捷任务的结构：已发布；每一步是固定参数的工具调用或固定时长等待，参数不含 `{{` 模板；没有循环或动态分支；`scheduler.*` 不能作为执行项。软件是否连接、操作当前是否登记、能否无人值守都不影响保存，打开和配置不调用任何软件。任务被删除、未发布、结构不符或发布修订已变化时返回实际原因，例如只支持已发布且有效的快捷任务、绑定任务已变化。
 
-actions.list 不返回未通过上述条件的任务；preview、create、update 对不适配的项返回实际原因，例如目标工具尚未启用、动作不支持无人值守执行、只支持已发布且无需模型的快捷任务、绑定任务已变化。
+每次执行前按当时启用的插件逐项核对，任何一项不满足都在派发前失败并记入历史，不改用其他动作：工具已登记；参数符合当前契约；声明为无模型、效果明确且非动态、允许无人值守、非不可逆风险；源任务仍是保存时的发布修订。后面的项继续执行，原快捷任务不被改写。
 
-保存的执行项固定源任务的发布修订和工具契约指纹。运行前重新核对，源任务被重新发布、工具契约或准入声明变化时该项失败并记入历史，后面的项继续执行；原快捷任务不被改写。
-
-工具缺失、契约变化或修订不符时返回的 error 是该项的真实原因；每项失败后继续后面的项。
+返回的 error 是该项的真实原因。
