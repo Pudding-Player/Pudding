@@ -222,11 +222,11 @@
   font-weight: 600;
 }
 .app-nav-icon {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.6;
+  stroke-width: 1.9;
   stroke-linecap: round;
   stroke-linejoin: round;
   flex-shrink: 0;
@@ -348,14 +348,12 @@
 }
 .app-group-toggle small {
   margin-left: auto;
+  min-width: 16px;
+  text-align: center;
   color: var(--muted);
   font-size: var(--font-label);
+  opacity: calc(1 - var(--actions-open, 0));
   transition: opacity var(--motion-fast) var(--ease-standard);
-}
-@media (hover: hover) {
-  .app-group-head:hover .app-group-toggle small {
-    opacity: 0;
-  }
 }
 .app-group-chats {
   display: grid;
@@ -441,12 +439,44 @@
   color: var(--text);
   font-weight: 400;
 }
+@property --sidebar-title-shift {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
 .app-conversation-title {
+  --title-overflow: 0;
+  --distance: calc(var(--title-overflow) * 1px);
+  --sidebar-title-shift: calc(var(--read-end, 0) * var(--distance));
+  --pan-time: calc(
+    var(--motion-base) + var(--read-end, 0) * var(--title-overflow) * 28ms
+  );
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow: clip;
   white-space: nowrap;
+  transition: --sidebar-title-shift var(--pan-time) linear
+    calc(var(--read-end, 0) * 360ms);
+}
+.app-conversation-title > span {
+  display: block;
+  width: max-content;
+}
+/* 位移和两端渐隐共用同一个进度。到达文本边界时，首字或末字完全清晰。 */
+.app-conversation-title[data-overflow] {
+  --offset: min(var(--sidebar-title-shift), var(--distance));
+  --fade-left: min(1em, var(--offset) * 2);
+  --fade-right: min(1em, (var(--distance) - var(--offset)) * 2);
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--fade-left),
+    #000 calc(100% - var(--fade-right)),
+    transparent
+  );
+}
+.app-conversation-title[data-overflow] > span {
+  transform: translateX(calc(-1 * var(--offset)));
 }
 .conversation-status {
   display: block;
@@ -530,7 +560,6 @@
 .app-account-copy strong,
 .app-account-copy small {
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .app-account-copy strong {
@@ -771,20 +800,21 @@
   .app-conversations li:hover > button {
     color: var(--text);
   }
-  .app-conversations li:hover > .app-conversation-actions,
-  .app-group-head:hover > .app-conversation-actions {
-    opacity: 1;
-    visibility: visible;
-    pointer-events: auto;
+  .app-conversations li[data-sd-slot="conversation"]:hover,
+  .app-group-head:hover {
+    --actions-open: 1;
+    --action-pointer: auto;
+    --read-end: 1;
   }
 }
 .app-conversations li > button:active {
   background: var(--hover);
 }
-.app-conversations li:focus-within > .app-conversation-actions {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
+.app-conversations li[data-sd-slot="conversation"]:has(:focus-visible),
+.app-group-head:has(:focus-visible) {
+  --actions-open: 1;
+  --action-pointer: auto;
+  --read-end: 1;
 }
 .app-conversations li.is-current,
 .app-conversations li.is-current:hover {
@@ -796,32 +826,48 @@
 .app-conversations li.app-group.is-current:hover {
   --row-bg: transparent;
 }
-/* 留出操作区的宽度，隐藏时也不改变标题的截断位置。 */
+/* 按钮从行尾展开，收起时不占标题宽度。 */
 .app-conversation-actions {
+  --action-size: 28px;
   display: flex;
   flex: 0 0 auto;
+  min-width: 0;
+  max-width: calc(var(--actions-open, 0) * 2 * var(--action-size));
+  justify-content: flex-end;
   align-items: center;
-  gap: 1px;
-  margin-inline-end: 4px;
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
+  overflow: clip;
+  margin-inline-end: calc(var(--actions-open, 0) * 4px);
+  opacity: var(--actions-open, 0);
+  pointer-events: var(--action-pointer, none);
   transition:
-    opacity var(--motion-fast) var(--ease-standard),
-    visibility var(--motion-fast) var(--ease-standard);
+    max-width var(--motion-fast) var(--ease-standard),
+    margin-inline-end var(--motion-fast) var(--ease-standard),
+    opacity var(--motion-fast) var(--ease-standard);
 }
-.app-conversations li:focus-within > .app-conversation-actions {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
+/* 组内新建按钮与数量原位交替，不再另外挤占一列。 */
+.app-group-head > .app-conversation-actions {
+  position: absolute;
+  inset-inline-end: 4px;
+  margin: 0;
+  max-width: calc(var(--actions-open, 0) * var(--action-size));
 }
 .app-conversation-actions .icon-button {
-  width: 24px;
-  height: 24px;
+  flex: none;
+  width: var(--action-size);
+  height: var(--action-size);
+  color: var(--secondary);
 }
-.app-conversation-actions .button-icon {
-  width: 14px;
-  height: 14px;
+.app-conversation-actions .icon-button:focus-visible {
+  outline-offset: -2px;
+}
+.app-sidebar .button-icon {
+  stroke-width: 2;
+}
+@media (hover: hover) {
+  .app-conversation-actions .icon-button:hover {
+    color: var(--text);
+    background: var(--surface);
+  }
 }
 .app-conversation-pin {
   width: 12px;
@@ -1087,22 +1133,13 @@ body {
   display: none;
 }
 
-:root[data-touch-viewport="true"]
-  .app-shell[data-compact-web="true"]
-  .app-conversation-actions {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-  gap: 0;
-  margin-inline-end: 2px;
+:root[data-touch-viewport="true"] .app-conversations {
+  --actions-open: 1;
+  --action-pointer: auto;
 }
 
-:root[data-touch-viewport="true"]
-  .app-shell[data-compact-web="true"]
-  .app-conversation-actions
-  .icon-button {
-  width: 30px;
-  height: 32px;
+:root[data-touch-viewport="true"] .app-conversation-actions {
+  --action-size: 32px;
 }
 
 /* 短高度横屏下压缩侧栏纵向间距，并允许会话列表随整体滚动而不是被挤成 0 高。 */

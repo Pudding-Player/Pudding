@@ -229,10 +229,11 @@ try {
           .locator(".app-conversations")
           .screenshot({ path: process.env.SIDEBAR_SCREENSHOT_PATH });
       }
-      assert.equal(
-        before.title.width,
-        after.title.width,
-        "hover changed title width",
+      assert(
+        before.actions.width === 0 &&
+          Math.abs(before.row.right - before.title.right - 10) < 0.5 &&
+          before.title.width - after.title.width >= after.actions.width,
+        "hidden actions reserve title space or fail to make room on hover",
       );
       assert.equal(
         before.row.height,

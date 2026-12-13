@@ -1538,12 +1538,40 @@ export function AppShell({
   );
 }
 
+/** 只移动放不下的文字。侧栏拖宽、按钮显隐和标题更新都可能改变可读范围。 */
+function SidebarTitle({ children }: { children: string }) {
+  const clip = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const viewport = clip.current!;
+    const text = viewport.firstElementChild!;
+    let available = 0;
+    let natural = 0;
+    const observer = new ResizeObserver((entries) => {
+      for (const { target, contentRect } of entries) {
+        if (target === viewport) available = contentRect.width;
+        else natural = contentRect.width;
+      }
+      const overflow = Math.max(0, natural - available);
+      viewport.toggleAttribute("data-overflow", overflow > 0);
+      viewport.style.setProperty("--title-overflow", String(overflow));
+    });
+    observer.observe(viewport);
+    observer.observe(text);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <span ref={clip} className="app-conversation-title">
+      <span>{children}</span>
+    </span>
+  );
+}
+
 function DraftRow({ nested = false }: { nested?: boolean }) {
   const t = useT();
   return (
     <li className={`is-current${nested ? " is-nested" : ""}`}>
       <button type="button" aria-current="page">
-        <span className="app-conversation-title">{t.nav.newConversation}</span>
+        <SidebarTitle>{t.nav.newConversation}</SidebarTitle>
       </button>
     </li>
   );
@@ -1735,7 +1763,7 @@ function GroupRow({
                 />
               </span>
             </span>
-            <span className="app-conversation-title">{group.name}</span>
+            <SidebarTitle>{group.name}</SidebarTitle>
             <small aria-hidden="true">{items.length}</small>
           </button>
           <div className="app-conversation-actions">
@@ -1864,11 +1892,7 @@ function ConversationRow({
           })
         }
       >
-        <button
-          title={entry.title}
-          aria-current={current ? "page" : undefined}
-          onClick={onOpen}
-        >
+        <button aria-current={current ? "page" : undefined} onClick={onOpen}>
           {running && (
             <span
               className="conversation-status running"
@@ -1876,7 +1900,7 @@ function ConversationRow({
               aria-label={taskLabels[running.state] ?? t.app.running}
             />
           )}
-          <span className="app-conversation-title">{entry.title}</span>
+          <SidebarTitle>{entry.title}</SidebarTitle>
         </button>
         <div className="app-conversation-actions">
           <IconButton
