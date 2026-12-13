@@ -513,6 +513,7 @@ function ProcessDisclosure({
   label,
   working,
   live,
+  entering,
   visible,
   collapsible,
   seconds,
@@ -522,6 +523,7 @@ function ProcessDisclosure({
   working: boolean;
   /** 所属轮次仍在运行：过程保持铺开。 */
   live: boolean;
+  entering: boolean;
   visible: boolean;
   /** 结束且有最终回答：折成一行，由用户展开。 */
   collapsible: boolean;
@@ -561,6 +563,7 @@ function ProcessDisclosure({
   return (
     <div
       className="process-disclosure"
+      data-entering={entering}
       hidden={!shown}
       data-visible={visible}
       aria-hidden={!visible}
@@ -794,6 +797,8 @@ export const Transcript = memo(function Transcript({
   }
   // 每个运行只在它的最后一轮收尾处显示一次总用时。
   const isRunLast = turns.map(() => false);
+  // 对话首帧已有的过程（包括后台仍在输出的轮次）和正文一起入场。
+  const [initialTurns] = useState(() => new Set(turns.map((turn) => turn.key)));
   const seenRuns = new Set<string>();
   const recordedCalls = new Set(
     messages.flatMap((message) =>
@@ -905,8 +910,11 @@ export const Transcript = memo(function Transcript({
             />
           ));
         const nodes = turn.parts.map((part, at) => {
-          // 流式正文落盘后由同位置的消息接替，键保持不变以免重新渲染。
-          const key = `${part.kind === "stream" ? "text" : part.kind}:${at}`;
+          // 补入过程或压缩记录时，最终正文不随过程条数变化而重建。
+          const key =
+            part === answer
+              ? "answer"
+              : `${part.kind === "stream" ? "text" : part.kind}:${at}`;
           if (part.kind === "text" || part.kind === "stream")
             return renderText(part, key, part === answer);
           if (part.kind === "progress") {
@@ -941,6 +949,13 @@ export const Transcript = memo(function Transcript({
                 <span>{t.transcript.memoryActivity}</span>
               </div>
             );
+          // 正在压缩时已有实时状态行，完成后再把记录留在过程列表里。
+          if (
+            part.kind === "context" &&
+            working &&
+            part.activity.state === "running"
+          )
+            return null;
           if (part.kind === "context")
             return (
               <div
@@ -980,6 +995,7 @@ export const Transcript = memo(function Transcript({
                     key="process"
                     visible={active || collapsible || hasDetails}
                     live={active}
+                    entering={active && !initialTurns.has(turn.key)}
                     collapsible={collapsible}
                     working={working}
                     label={activityLabel}

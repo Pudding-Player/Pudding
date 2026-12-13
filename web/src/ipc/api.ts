@@ -285,13 +285,13 @@ export const api = {
       answers,
       clientKey,
     }),
-  events: (conversationId: string, after: number) =>
+  events: (conversationId: string, after: number, wait = true) =>
     invoke<{ events: RunEvent[]; snapshotRequired?: boolean }>(
       "events.read",
       eventsReadParams(
         conversationId,
         after,
-        Boolean(window.ipc) || isLanPage(),
+        wait && (Boolean(window.ipc) || isLanPage()),
       ),
     ),
   cancelTask: (id: string) => invoke<TaskInfo>("task.cancel", { id }),

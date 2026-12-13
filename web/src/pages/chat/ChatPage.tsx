@@ -233,15 +233,6 @@ export function ChatPage({
   const workspace = useRef<HTMLElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const follow = useRef(true);
-  const returnToLatest = useConversationScroll(
-    draftKey,
-    loading,
-    scroll,
-    flow,
-    dock,
-    follow,
-    setUnread,
-  );
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -652,77 +643,109 @@ export function ChatPage({
       message.error(readError(reason));
     }
   };
+  const scene = {
+    key: draftKey,
+    id: conversationId,
+    welcome,
+    content: welcome ? (
+      <div className="chat-welcome">
+        <BrandIcon className="welcome-mascot" />
+        <h2>{t.chat.startNew}</h2>
+        {!bootstrap.models.length &&
+          (onOpenModels ? (
+            <Button type="button" variant="subtle" onClick={onOpenModels}>
+              <SettingsIcon className="button-icon" />
+              {t.chat.addModelFirst}
+            </Button>
+          ) : (
+            <p className="muted">{t.chat.addModelFirst}</p>
+          ))}
+        <Button
+          type="button"
+          variant="subtle"
+          onClick={() =>
+            window.dispatchEvent(
+              new CustomEvent("pudding:open-release-notes", {
+                detail: "guide",
+              }),
+            )
+          }
+        >
+          <HelpIcon className="button-icon" />
+          {t.account.help}
+        </Button>
+      </div>
+    ) : (
+      <div className="conversation-scene">
+        <div ref={flow} className="conversation-flow">
+          <Transcript
+            progress={data.progress}
+            messages={messages}
+            stream={stream}
+            phase={phase}
+            seconds={elapsed}
+            running={busy}
+            waiting={
+              waitingForUser
+                ? approval
+                  ? t.chat.composerWaitingApproval
+                  : t.chat.composerWaitingQuestion
+                : undefined
+            }
+            toolLabels={toolLabels}
+            tasks={bootstrap.tasks}
+            currentTask={task}
+            contextActivities={contextActivities}
+            toolActivities={toolActivities}
+          />
+          {plan && <RunPlanCard plan={plan} />}
+        </div>
+      </div>
+    ),
+  };
+  // 只保留上一次真正显示的消息树。输入框、发送目标和订阅始终属于当前选择。
+  const committed = useRef<typeof scene | null>(null);
+  const previous = committed.current;
+  const pending =
+    loading &&
+    previous &&
+    previous.id !== conversationId &&
+    (!previous.id ||
+      bootstrap.conversations.some((item) => item.id === previous.id));
+  const visible = pending ? previous : scene;
+  useLayoutEffect(() => {
+    if (!loading) committed.current = scene;
+  });
+  const returnToLatest = useConversationScroll(
+    visible.key,
+    loading && !pending,
+    scroll,
+    flow,
+    dock,
+    follow,
+    setUnread,
+  );
   return (
     <section
       ref={workspace}
-      className={`chat-workspace${welcome ? " is-welcome" : ""}`}
+      className={"chat-workspace" + (visible.welcome ? " is-welcome" : "")}
     >
-      <MotionSwitch
-        viewKey={conversationId ?? "new"}
-        className="chat-scene-switch"
-      >
-        <div ref={scroll} className="chat-scroll">
-          {welcome ? (
-            <div className="chat-welcome">
-              <BrandIcon className="welcome-mascot" />
-              <h2>{t.chat.startNew}</h2>
-              {!bootstrap.models.length &&
-                (onOpenModels ? (
-                  <Button type="button" variant="subtle" onClick={onOpenModels}>
-                    <SettingsIcon className="button-icon" />
-                    {t.chat.addModelFirst}
-                  </Button>
-                ) : (
-                  <p className="muted">{t.chat.addModelFirst}</p>
-                ))}
-              <Button
-                type="button"
-                variant="subtle"
-                onClick={() =>
-                  window.dispatchEvent(
-                    new CustomEvent("pudding:open-release-notes", {
-                      detail: "guide",
-                    }),
-                  )
-                }
-              >
-                <HelpIcon className="button-icon" />
-                {t.account.help}
-              </Button>
-            </div>
-          ) : (
-            <div className="conversation-scene">
-              {loading && !messages.length && (
-                <p className="muted">{t.common.loading}</p>
-              )}
-              <div ref={flow} className="conversation-flow">
-                <Transcript
-                  progress={data.progress}
-                  messages={messages}
-                  stream={stream}
-                  phase={phase}
-                  seconds={elapsed}
-                  running={busy}
-                  waiting={
-                    waitingForUser
-                      ? approval
-                        ? t.chat.composerWaitingApproval
-                        : t.chat.composerWaitingQuestion
-                      : undefined
-                  }
-                  toolLabels={toolLabels}
-                  tasks={bootstrap.tasks}
-                  currentTask={task}
-                  contextActivities={contextActivities}
-                  toolActivities={toolActivities}
-                />
-                {plan && <RunPlanCard plan={plan} />}
-              </div>
-            </div>
-          )}
+      <MotionSwitch viewKey={visible.key} className="chat-scene-switch">
+        <div
+          ref={scroll}
+          className="chat-scroll"
+          aria-busy={loading}
+          inert={Boolean(pending)}
+        >
+          {(!loading || pending) && visible.content}
         </div>
       </MotionSwitch>
-      {unread && (
+      {loading && (
+        <div className="chat-loading" role="status">
+          {t.common.loading}
+        </div>
+      )}
+      {unread && !loading && (
         <div className="chat-unread-anchor">
           <button
             className="chat-unread"

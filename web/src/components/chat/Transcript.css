@@ -328,8 +328,9 @@
 }
 
 @starting-style {
-  .process-disclosure[data-visible="true"] > .activity-disclosure-motion {
-    /* 历史在首帧按完整摘要高度定位，让内容渐显时滚动范围保持稳定。 */
+  /* 历史记录跟随整个对话进入，只有新出现的执行过程单独入场。 */
+  .process-disclosure[data-visible="true"][data-entering="true"]
+    > .activity-disclosure-motion {
     opacity: 0;
     transform: translateY(-4px);
   }

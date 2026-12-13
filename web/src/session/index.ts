@@ -175,6 +175,8 @@ const empty: Snapshot = {
   loading: false,
   error: "",
 };
+type HistorySnapshot = Awaited<ReturnType<typeof api.conversation>>;
+
 class Session {
   snapshot: Snapshot = { ...empty, loading: true };
   listeners = new Set<() => void>();
@@ -550,7 +552,14 @@ class Session {
     this.historyLoading = true;
     try {
       const history = await api.conversation(this.id);
-      this.messageEventBoundary = history.messageEventBoundary ?? 0;
+      if (!this.disposed) {
+        this.messageEventBoundary = history.messageEventBoundary ?? 0;
+        this.acceptHistory(history.messages);
+        this.acceptContext(history);
+        this.acceptRunSnapshot(history);
+        this.acceptQuestionRequests(history);
+        this.needsHistory = false;
+      }
       return history;
     } finally {
       this.historyLoading = false;
@@ -579,37 +588,57 @@ class Session {
     this.listeners.clear();
     return wasSubscribed;
   }
+  private publishConversation(history?: HistorySnapshot, error = "") {
+    const task = this.currentTask();
+    this.publish({
+      ...(history
+        ? {
+            messages: history.messages,
+            executionReviews: history.executionReviews ?? [],
+          }
+        : {}),
+      task,
+      stream: this.streamFor(task?.id),
+      contextActivities: [...this.contextActivities.values()].map(
+        (activity) => ({ ...activity }),
+      ),
+      question:
+        task?.state === "awaitingUser"
+          ? (this.questions.get(task.id) ?? "")
+          : "",
+      questionRequests: [...this.questionRequests.values()],
+      approval:
+        task?.state === "awaitingApproval"
+          ? this.approvals.get(task.id)
+          : undefined,
+      plan: task ? this.plans.get(task.id) : undefined,
+      shortcutProposal: task ? this.shortcutProposals.get(task.id) : undefined,
+      error,
+      loading: false,
+    });
+  }
   private async consume() {
     let failures = 0;
+    let pending: HistorySnapshot | undefined;
     try {
       // 卸载页面不中断运行。
       do {
         try {
           if (this.needsHistory) {
-            const history = await this.readHistory();
+            pending = await this.readHistory();
             if (this.disposed) break;
-            this.acceptHistory(history.messages);
-            this.acceptContext(history);
-            this.acceptRunSnapshot(history);
-            this.acceptQuestionRequests(history);
-            const task = this.currentTask();
-            this.publish({
-              task,
-              messages: history.messages,
-              executionReviews: history.executionReviews ?? [],
-              stream: this.streamFor(task?.id),
-              questionRequests: [...this.questionRequests.values()],
-              contextActivities: [...this.contextActivities.values()].map(
-                (activity) => ({ ...activity }),
-              ),
-              loading: false,
-            });
-            this.needsHistory = false;
           }
-          const batch = await api.events(this.id, this.cursor);
+          // 首次打开时，正文已在快照里，过程行仍需按事件顺序还原。
+          // 追到快照的水位就展示，不等待之后才会发生的事件。
+          const from = this.cursor;
+          const batch =
+            pending && from >= this.messageEventBoundary
+              ? { events: [] }
+              : await api.events(this.id, from, !pending);
           if (this.disposed) break;
           if (batch.snapshotRequired) {
             // 事件窗口被裁过，游标已经对不上：重取消息快照并从头续流。
+            pending = undefined;
             this.cursor = 0;
             this.streams.clear();
             this.activeRequests.clear();
@@ -716,12 +745,13 @@ class Session {
               if (run && isRunning(run))
                 this.acceptRun({ ...run, state: "cancelling" });
               const task = this.currentTask();
-              this.publish({
-                questionRequests: [...this.questionRequests.values()],
-                ...(task?.id === event.runId && hadHint
-                  ? { question: "" }
-                  : {}),
-              });
+              if (!pending)
+                this.publish({
+                  questionRequests: [...this.questionRequests.values()],
+                  ...(task?.id === event.runId && hadHint
+                    ? { question: "" }
+                    : {}),
+                });
             }
             if (
               event.kind === "tool.started" ||
@@ -788,68 +818,40 @@ class Session {
             }
             this.cursor = event.sequence;
           }
-          // Commit persisted messages and their stream replacement together.
-          // Publishing in between briefly duplicates answers and changes height.
+          if (
+            pending &&
+            this.cursor > from &&
+            this.cursor < this.messageEventBoundary
+          ) {
+            // 不逐页发布旧事件，否则每一页都会改变上方历史消息的高度。
+            continue;
+          }
           const history =
             refresh || failures || this.needsHistory
               ? await this.readHistory()
-              : undefined;
+              : pending;
           if (this.disposed) break;
-          if (history) {
-            this.needsHistory = false;
-            this.acceptHistory(history.messages);
-            this.acceptContext(history);
-            this.acceptRunSnapshot(history);
-            // refresh 分支同样吸收权威 open 快照，中途产生/终结的问题不漏。
-            this.acceptQuestionRequests(history);
-          }
+          pending = undefined;
           const task = this.currentTask();
           for (const runId of this.toolActivities.keys()) {
             if (runId !== task?.id && !isRunning(this.runs.get(runId)))
               this.toolActivities.delete(runId);
           }
           if (batch.events.length || history || this.snapshot.error)
-            this.publish({
-              ...(history
-                ? {
-                    messages: history.messages,
-                    executionReviews: history.executionReviews ?? [],
-                  }
-                : {}),
-              task,
-              stream: this.streamFor(task?.id),
-              contextActivities: [...this.contextActivities.values()].map(
-                (activity) => ({ ...activity }),
-              ),
-              question:
-                task?.state === "awaitingUser"
-                  ? (this.questions.get(task.id) ?? "")
-                  : "",
-              questionRequests: [...this.questionRequests.values()],
-              approval:
-                task?.state === "awaitingApproval"
-                  ? this.approvals.get(task.id)
-                  : undefined,
-              plan: task ? this.plans.get(task.id) : undefined,
-              shortcutProposal: task
-                ? this.shortcutProposals.get(task.id)
-                : undefined,
-              error: "",
-              loading: false,
-            });
+            this.publishConversation(history);
           failures = 0;
           for (const run of this.pendingRuns.values()) emitRun(run);
           this.pendingRuns.clear();
-          if (!batch.events.length && !window.ipc) {
+          if (!history && !batch.events.length && !window.ipc) {
             await new Promise((resolve) => setTimeout(resolve, 1000));
           }
         } catch (error) {
           if (this.disposed) break;
           failures++;
-          this.publish({
-            error: `暂时无法同步对话，正在重试。${readError(error)}`,
-            loading: false,
-          });
+          // 读取过程失败时，已取回的正文、压缩状态和待回答的问题仍然可用。
+          const reason = `暂时无法同步对话，正在重试。${readError(error)}`;
+          if (pending) this.publishConversation(pending, reason);
+          else this.publish({ error: reason, loading: false });
           await new Promise((resolve) =>
             setTimeout(
               resolve,
