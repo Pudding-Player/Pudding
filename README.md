@@ -8,7 +8,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPL%20v3-blue.svg)](LICENSE) ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6.svg) ![Language](https://img.shields.io/badge/Rust%20%2B%20TypeScript-orange.svg)
 
-[官网](https://pudding.restless-nh3.com) · [快速开始](#快速开始) · [文档](docs/README.md) · [贡献指南](CONTRIBUTING.md)
+[官网](https://pudding.restless-nh3.com) &emsp; [快速开始](#快速开始) &emsp; [文档](docs/README.md) &emsp; [贡献指南](.github/CONTRIBUTING.md)
 
 </div>
 
@@ -54,7 +54,7 @@ pnpm install --frozen-lockfile
 pnpm run dist
 ```
 
-完整构建在 `dist/` 生成当前版本安装包、SHA-256 校验文件和本地构建清单。`pnpm run desktop` 在 `target/dev/desktop/` 组装并启动开发程序，用户数据不进入交付目录。目录职责见 [AGENTS.md](AGENTS.md)，仓库拆分与完整构建链路见[仓库与构建链路](docs/repositories.md)。
+完整构建在 `dist/` 生成当前版本安装包、SHA-256 校验文件和本地构建清单。`pnpm run desktop` 在 `target/dev/desktop/` 组装并启动开发程序，用户数据不进入交付目录。构建输出和开发数据见[开发文档](docs/development.md#输出与数据)，仓库拆分与完整构建流程见[仓库与构建链路](docs/repositories.md)。
 
 </details>
 
@@ -62,15 +62,15 @@ pnpm run dist
 
 - [文档导航](docs/README.md) —— 配置与数据、运行内核、扩展开发、快捷任务、发布与更新
 - [仓库与构建链路](docs/repositories.md) —— 桥仓锁定、本地开发环境与正式构建
-- [BGI 桥说明](https://github.com/Pudding-Player/Pudding-BGI-Bridge/blob/main/bgi-bridge/README.md) · [宿主契约](docs/bgi/host-contracts.md) · [配置恢复](docs/bgi/config-recovery.md)
-- [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md)
+- [BGI 桥说明](https://github.com/Pudding-Player/Pudding-BGI-Bridge/blob/main/bgi-bridge/README.md) &emsp; [宿主契约](docs/bgi/host-contracts.md) &emsp; [配置恢复](docs/bgi/config-recovery.md)
+- [贡献指南](.github/CONTRIBUTING.md) &emsp; [安全说明](.github/SECURITY.md)
 
 ## Code signing policy
 
-Pudding 正在准备申请 SignPath Foundation 的开源项目签名计划。获批启用后，代码签名由 SignPath.io 免费提供，证书由 SignPath Foundation 提供。 [SignPath.io](https://signpath.io/) · [SignPath Foundation](https://signpath.org/)
+Pudding 正在准备申请 [SignPath Foundation](https://signpath.org/) 的开源项目签名计划。获批启用后，代码签名由 [SignPath.io](https://signpath.io/) 免费提供，证书由 SignPath Foundation 提供。
 
 - 签名范围为从本仓库公开源码在 GitHub 托管运行器上构建的 Pudding Windows 主程序和安装器。
-- 项目维护者负责源码提交和外部贡献审核，组织所有者逐次批准正式签名请求。参与签名的账户须启用双因素认证。 [项目维护者](https://github.com/orgs/Pudding-Player/people) · [组织所有者](https://github.com/orgs/Pudding-Player/people?query=role%3Aowner)
+- [项目维护者](https://github.com/orgs/Pudding-Player/people)负责源码提交和外部贡献审核，[组织所有者](https://github.com/orgs/Pudding-Player/people?query=role%3Aowner)逐次批准正式签名请求。参与签名的账户须启用双因素认证。
 - 签名和时间戳验证通过后，从最终安装包生成 SHA-256 和发布清单。现有发布的签名状态以下载的文件为准。 [下载 Windows 安装包](https://github.com/Pudding-Player/Pudding/releases/latest)
 - 客户端的数据使用与统计开关见[隐私政策](docs/privacy.md)。
 

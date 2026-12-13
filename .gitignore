@@ -47,6 +47,7 @@ sleepy-doll.config.*.tmp
 .vscode/
 .cursor/
 .zcode/
+/.zcodeignore
 .dev-vite.sh
 *.swp
 *~

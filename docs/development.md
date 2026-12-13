@@ -49,13 +49,17 @@ Rust 中间产物继承 Cargo 的全局共享 `build-dir` 配置，构建入口�
 | `target/setup/staging/` | 清单组装的安装包暂存目录，结束后自动清理 |
 | `target/setup/payload.bin`、`target/setup/payload.json` | 安装器内嵌载荷，结束后自动清理 |
 | `target/dev/user/` | 开发 IPC 网关配置与用户数据 |
+| `target/dev/plugins/` | 开发时装载的插件和资源 |
 | `target/dev/desktop/` | 通过 `pnpm run desktop` 启动的组装版程序及用户数据 |
+| `target/frame/`、`target/frame-android/` | 可选的 Web 和 Android 预览产物 |
+| `target/android/`、`target/tmp/android/` | Android 构建、Gradle 缓存和运行临时文件 |
 | `target/android/maven/` | Android 组件本地 Maven 仓库 |
 | `target/reports/` | 可重新生成的检查报告 |
 | `target/.tmp/` | 隔离测试、截图与工具临时数据 |
+| `target/tmp/`、`target/npm-cache/` | 工具临时文件和构建入口使用的依赖缓存 |
 | `dist/Pudding-<版本>-setup.exe` | 当前版本分发安装包，配套 `.sha256` 与 `release.json` |
 
-`dist/` 按根目录 [AGENTS.md](../AGENTS.md) 的白名单验收。构建前发现未知交付项会停止；不会把已有运行数据当成暂存文件删除。目录不得用于启动程序，Android 本地 Maven 仓库也不再写入 `dist/android/`。
+`dist/` 仅保留当前版本的交付物。按需构建的独立插件放在 `dist/plugins/<ID>/`，Android 安装包与校验文件放在 `dist/android/`。构建前发现未知交付项会停止。不要在分发目录启动程序或保存运行数据。
 
 构建与安装覆盖程序文件，保留用户数据和凭据。安装器按文件清单打包并使用空凭据模板，排除 `user/`。安装与发布细节见 [发布文档](distribution.md)，数据解析规则见 [配置文档](configuration.md)。
 
@@ -111,7 +115,9 @@ pnpm install --frozen-lockfile 安装产品依赖，pnpm build 先构建 UI 包�
 
 根 tsconfig.json 检查产品代码；UI 包和预览拥有各自的 TypeScript 配置。pnpm frame:typecheck 检查独立预览适配。产品类型检查直接使用 @pudding/ui 的编译声明。
 
-组件和主题调整使用 pnpm frame。组件清单和真实渲染器位于 packages/ui/preview/；图标在单页总览中浏览，按钮、表单、卡片和弹窗均使用正式共享实现。预览从 src/styles.css 读取主题默认值。
+用 `pnpm run frame` 预览组件和主题。正式组件来自 `packages/ui/src/`，清单和渲染器位于 `packages/ui/preview/`。主题默认值来自 UI 仓的 `src/styles.css`。
+
+根目录 `frame.config.ts` 为可选的跨平台预览入口，配置在 `frame/config.ts`。Web 适配使用 `frame/catalog.ts` 与 `frame/renderer.tsx`，Android 使用 `frame/android-catalog.ts` 与 `packages/ui-android/`。按真实调用方增量维护清单和参数，保留稳定 ID。确认参数修改能回传、主题和浮层行为与产品一致，演示数据与业务服务隔离。
 
 Moduloom QA 的配置在 `tests/ui/moduloom.config.mjs`。构建主程序前端和组件预览后，以该配置运行 `qa full --scope all`。范围也可以指定为 `pudding-ui`、`pudding-desktop` 或一个组件 ID。页面使用隔离的演示 IPC，覆盖浅色、深色、桌面和窄窗。HTML 报告默认写入 `target/reports/pudding-ui-qa/`。原生宿主和安装包单独验收。
 

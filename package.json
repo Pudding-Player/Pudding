@@ -37,6 +37,9 @@
   "engines": {
     "node": ">=22.18"
   },
+  "prettier": {
+    "endOfLine": "auto"
+  },
   "dependencies": {
     "@pudding/ui": "workspace:*",
     "@vitejs/plugin-react": "^6.1.1",

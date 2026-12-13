@@ -19,6 +19,6 @@
 | BGI 插件、提供者与桥接入 | [桥仓说明](https://github.com/Pudding-Player/Pudding-BGI-Bridge/blob/main/bgi-bridge/README.md)、[插件目录](https://github.com/Pudding-Player/Pudding-BGI-Bridge/tree/main/plugins/bgi) |
 | 宿主调用、互斥与验证边界 | [宿主契约](bgi/host-contracts.md) |
 | 用户设置的备份与恢复 | [配置恢复](bgi/config-recovery.md) |
-| 提交代码、反馈问题和安全报告 | [贡献指南](../CONTRIBUTING.md)、[安全说明](../SECURITY.md) |
+| 提交代码、反馈问题和安全报告 | [贡献指南](../.github/CONTRIBUTING.md)、[安全说明](../.github/SECURITY.md) |
 
 `bgi/` 保存领域实现文档，`guides/` 保存概念教程；顶层文档描述可维护的产品与工程契约。生成的宿主声明和功能索引分别留在桥与插件模块，不复制到这里。

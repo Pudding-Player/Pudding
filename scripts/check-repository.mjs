@@ -19,13 +19,9 @@ const allowedRoot = new Set([
   "pnpm-lock.yaml",
   ".gitattributes",
   ".npmrc",
-  ".prettierrc",
   ".prettierignore",
   ".zcodeignore",
   "AGENTS.md",
-  "CLAUDE.md",
-  "CONTRIBUTING.md",
-  "SECURITY.md",
   "README.md",
   "LICENSE",
   "Cargo.toml",
@@ -78,6 +74,8 @@ const listCheckout = (path) => {
     .map((file) => (path === "." ? file : `${path}/${file}`));
 };
 const listed = listCheckout(".");
+if (listed.includes(".zcodeignore"))
+  errors.push(".zcodeignore is local editor state and must not be tracked.");
 const bridgeLock = JSON.parse(
   readFileSync(resolve(root, "scripts/bridges.lock.json"), "utf8"),
 );
