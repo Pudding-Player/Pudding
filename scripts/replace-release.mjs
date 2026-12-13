@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -60,9 +60,7 @@ export async function replaceRelease(
   const next = {
     manifest,
     package: replacement,
-    checksum: Buffer.from(
-      `${digest}  Sleepy-Doll-${previous.version}-setup.exe\n`,
-    ),
+    checksum: Buffer.from(`${digest}  Pudding-${previous.version}-setup.exe\n`),
     archive: Buffer.from(JSON.stringify(manifest)),
   };
   await effects.prepare(next);
@@ -335,11 +333,10 @@ async function main() {
     },
     gateway(digest, paused) {
       run(process.platform === "win32" ? "pnpm.cmd" : "pnpm", [
-        "exec",
-        "--yes",
-        "--package=wrangler@4.147.0",
-        "--",
-        "wrangler",
+        "dlx",
+        "--allow-build=esbuild",
+        "--allow-build=workerd",
+        "wrangler@4.147.0",
         "deploy",
         "--config",
         "cloudflare/wrangler.jsonc",
@@ -372,7 +369,7 @@ async function main() {
       await writeFile(
         notes,
         state === snapshot
-          ? originalRelease.body
+          ? (originalRelease.body ?? "")
           : `${originalRelease.body ?? ""}\n\n${process.env.REPLACE_NOTE ?? ""}`,
       );
       run("gh", ["release", "edit", `v${version}`, "--notes-file", notes]);
@@ -462,6 +459,11 @@ async function main() {
     effects,
     process.env.REPLACE_NOTE ?? "",
   );
+  if (process.env.GITHUB_OUTPUT)
+    await appendFile(
+      process.env.GITHUB_OUTPUT,
+      `tag=v${version}\nprevious_tag=${previousTag}\n`,
+    );
   console.log(
     JSON.stringify({
       version,

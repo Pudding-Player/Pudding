@@ -34,3 +34,14 @@ jobs:
         env:
           CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}
         run: node scripts/sync-cnb.mjs
+      - name: 核对发布所需的仓库配置
+        env:
+          R2_READY: ${{ secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' }}
+          SERVICE_READY: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.GA_MEASUREMENT_ID != '' && secrets.GA_API_SECRET != '' }}
+        run: |
+          if [[ "$R2_READY" != true ]]; then echo "::error::缺少 R2 发布配置"; exit 1; fi
+          if [[ "$SERVICE_READY" != true ]]; then echo "::error::缺少服务发布配置"; exit 1; fi
+      - name: 只读核对已有的正式版和测试版
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/update-publication.mjs --verify

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { cnbRepo, githubRepo, syncMain, syncTag } from "./sync-cnb.mjs";
 import { pathToFileURL } from "node:url";
 import {
   compareVersions,
@@ -7,8 +7,6 @@ import {
   validateChannel,
 } from "../cloudflare/version.mjs";
 
-const githubRepo = "Pudding-Player/Pudding";
-const cnbRepo = "pudding-player/Pudding";
 const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
 const cnbToken = process.env.CNB_RELEASE_TOKEN;
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -38,7 +36,7 @@ async function github(path, method = "GET", body, optional = false) {
     {
       method,
       headers: {
-        Authorization: `Bearer ${token}`,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         Accept: "application/vnd.github+json",
         "User-Agent": "Pudding-Publication",
         ...(body ? { "Content-Type": "application/json" } : {}),
@@ -85,6 +83,8 @@ async function bytes(url, maximum = 256 * 1024 * 1024) {
 }
 function fresh(url) {
   const target = new URL(url);
+  // 下载网关只接受发布清单里的原始路径。
+  if (target.hostname === "sleepy-doll-download.restless-nh3.com") return url;
   target.searchParams.set("publication", String(Date.now()));
   return target.href;
 }
@@ -110,7 +110,7 @@ async function verifyPublic(url, content) {
 }
 
 async function releaseFiles(release) {
-  if (release.draft) throw Error("不能同步草稿发布");
+  if (release.draft || !release.published_at) throw Error("不能同步未发布版本");
   const version = tagVersion(release.tag_name);
   const names = [
     `Pudding-${version}-setup.exe`,
@@ -123,10 +123,13 @@ async function releaseFiles(release) {
     if (!asset || asset.size <= 0 || asset.size > 256 * 1024 * 1024)
       throw Error(`缺少有效发布附件：${name}`);
     const content = await bytes(
-      asset.browser_download_url,
+      fresh(asset.browser_download_url),
       name.endsWith(".exe") ? 256 * 1024 * 1024 : 128 * 1024,
     );
-    if (content.length !== asset.size)
+    if (
+      content.length !== asset.size ||
+      (asset.digest && asset.digest !== `sha256:${sha(content)}`)
+    )
       throw Error(`发布附件大小不一致：${name}`);
     files.push({ name, content });
   }
@@ -137,8 +140,8 @@ async function releaseFiles(release) {
     metadata.version !== version ||
     metadata.size !== files[0].content.length ||
     metadata.sha256?.toLowerCase() !== digest ||
-    files[1].content.toString("utf8").trim().split(/\s+/)[0]?.toLowerCase() !==
-      digest
+    files[1].content.toString("utf8").trim().replace(/\s+/, " ") !==
+      `${digest} ${names[0]}`
   )
     throw Error("安装包、校验文件和发布清单不一致");
   if (release.prerelease !== (metadata.channel === "test"))
@@ -157,21 +160,21 @@ async function releaseFiles(release) {
   };
 }
 
-function canPromote(previous, manifest) {
-  if (!previous) return true;
+function checkPromotion(previous, manifest) {
+  if (!previous) return;
+  if (previous.channel !== manifest.channel)
+    throw Error("已有索引与目标通道不一致");
   const order = compareVersions(manifest.version, previous.version);
-  if (order < 0) return false;
+  if (order < 0) throw Error("更新索引已有更高版本，拒绝回退");
   if (
     order === 0 &&
     previous.sha256 !== manifest.sha256 &&
-    process.env.ALLOW_UPDATE_MANIFEST_REVISION !== "1"
+    previous.sha256 !== process.env.PREVIOUS_SHA256
   )
     throw Error("同版不同内容必须由明确的热修复流程同步");
-  return true;
 }
 
-async function githubManifest(manifest) {
-  const path = `.github/updates/${manifest.channel}.json`;
+function indexBytes(manifest) {
   const content = Buffer.from(
     JSON.stringify(
       {
@@ -183,6 +186,11 @@ async function githubManifest(manifest) {
     ) + "\n",
   );
   if (content.length > 128 * 1024) throw Error("更新清单超过客户端允许的大小");
+  return content;
+}
+
+async function githubManifest(manifest, content) {
+  const path = `.github/updates/${manifest.channel}.json`;
   const current = await github(
     `/contents/${path}?ref=main`,
     "GET",
@@ -190,13 +198,10 @@ async function githubManifest(manifest) {
     true,
   );
   const previous = current ? Buffer.from(current.content, "base64") : null;
-  if (
-    !canPromote(
-      previous ? JSON.parse(previous.toString("utf8")) : null,
-      manifest,
-    )
-  )
-    return;
+  checkPromotion(
+    previous ? JSON.parse(previous.toString("utf8")) : null,
+    manifest,
+  );
   if (!previous || !content.equals(previous)) {
     await github(`/contents/${path}`, "PUT", {
       message: `Update ${manifest.channel} release manifest to ${manifest.version}`,
@@ -205,53 +210,9 @@ async function githubManifest(manifest) {
       ...(current ? { sha: current.sha } : {}),
     });
   }
-  await verifyPublic(
-    `https://raw.githubusercontent.com/${githubRepo}/main/${path}`,
-    content,
-  );
+  await verifyPublic(githubIndex(manifest.channel), content);
 }
 
-function pushReferences(tag, promote = false) {
-  if (promote)
-    execFileSync(
-      "git",
-      [
-        "fetch",
-        "--no-tags",
-        `https://github.com/${githubRepo}.git`,
-        "refs/heads/main:refs/remotes/origin/main",
-      ],
-      {
-        env: {
-          ...process.env,
-          GIT_TERMINAL_PROMPT: "0",
-          GCM_INTERACTIVE: "Never",
-        },
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-  const auth = Buffer.from(`cnb:${cnbToken}`).toString("base64");
-  if (process.env.GITHUB_ACTIONS) console.log(`::add-mask::${auth}`);
-  execFileSync(
-    "git",
-    [
-      "push",
-      `https://cnb.cool/${cnbRepo}.git`,
-      ...(promote ? ["refs/remotes/origin/main:refs/heads/main"] : []),
-      `refs/tags/${tag}:refs/tags/${tag}`,
-    ],
-    {
-      env: {
-        ...process.env,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_CONFIG_COUNT: "1",
-        GIT_CONFIG_KEY_0: "http.extraHeader",
-        GIT_CONFIG_VALUE_0: `Authorization: Basic ${auth}`,
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-}
 async function cnbAsset(id, file) {
   let failure;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -285,8 +246,8 @@ async function cnbAsset(id, file) {
   }
   throw failure;
 }
-async function mirrorCnb({ release, files, manifest }) {
-  pushReferences(release.tag_name);
+async function mirrorCnb({ release, files }) {
+  syncTag(release.tag_name, process.env.PREVIOUS_TAG);
   let mirrored = await cnb(
     `/releases/tags/${release.tag_name}`,
     "GET",
@@ -301,117 +262,149 @@ async function mirrorCnb({ release, files, manifest }) {
       prerelease: release.prerelease,
       make_latest: "false",
     });
-  else
+  else {
+    if (
+      mirrored.tag_name !== release.tag_name ||
+      Boolean(mirrored.prerelease) !== release.prerelease
+    )
+      throw Error("CNB 已有版本的标签或通道与 GitHub 不一致");
     await cnb(`/releases/${mirrored.id}`, "PATCH", {
+      name: release.name || release.tag_name,
       body: release.body || "",
     });
+  }
   for (const file of files) {
     await cnbAsset(mirrored.id, file);
-    await verifyPublic(
-      `https://cnb.cool/${cnbRepo}/-/releases/download/${release.tag_name}/${file.name}`,
-      file.content,
-    );
+    await verifyPublic(cnbAssetUrl(release.tag_name, file.name), file.content);
   }
-  const path = `.github/updates/${manifest.channel}.json`;
-  const authoritativeContent = await bytes(
-    fresh(`https://raw.githubusercontent.com/${githubRepo}/main/${path}`),
-    128 * 1024,
-  );
-  const authoritative = JSON.parse(authoritativeContent.toString("utf8"));
-  if (compareVersions(manifest.version, authoritative.version) < 0) return;
-  if (authoritative.sha256 !== manifest.sha256)
-    throw Error("当前 GitHub 通道已更新，本轮旧附件不能覆盖 CNB 通道");
-  // 先校验版本附件，再同步包含清单的主分支，避免客户端看到未上传完成的安装包。
-  pushReferences(release.tag_name, true);
-  await verifyPublic(
-    `https://cnb.cool/${cnbRepo}/-/git/raw/main/${path}`,
-    authoritativeContent,
-  );
-  if (manifest.channel === "stable")
-    await cnb(`/releases/${mirrored.id}`, "PATCH", { make_latest: "true" });
+  return mirrored.id;
 }
 
-// 只清理仅含 latest.json 的通道发布；其它附件一律拒绝删除。
-async function retireLegacyFeeds(mirror) {
-  for (const channel of ["stable", "test"]) {
-    const tag = `channel-${channel}`;
-    const legacy = await github(
-      `/releases/tags/${tag}`,
-      "GET",
-      undefined,
-      true,
-    );
-    if (legacy) {
-      if (
-        legacy.tag_name !== tag ||
-        legacy.assets.some((asset) => asset.name !== "latest.json")
-      )
-        throw Error("旧通道发布包含未知附件，拒绝删除");
-      await github(`/releases/${legacy.id}`, "DELETE");
+const githubIndex = (channel) =>
+  `https://raw.githubusercontent.com/${githubRepo}/main/.github/updates/${channel}.json`;
+const cnbIndex = (channel) =>
+  `https://cnb.cool/${cnbRepo}/-/git/raw/main/.github/updates/${channel}.json`;
+const cnbAssetUrl = (tag, name) =>
+  `https://cnb.cool/${cnbRepo}/-/releases/download/${tag}/${name}`;
+
+async function channelManifest(channel) {
+  const response = await request(
+    fresh(`https://pudding.restless-nh3.com/api/releases/${channel}`),
+    {},
+    true,
+  );
+  if (!response) return null;
+  const manifest = await response.json();
+  if (manifest.channel !== channel) throw Error("公开更新通道不匹配");
+  validateChannel(manifest.version, channel);
+  return manifest;
+}
+
+// 只同步正式发布流程已经切换的版本。发布失败留下的 Release 不得抢先进入索引。
+async function published(channel, explicitTag) {
+  const active = await channelManifest(channel);
+  if (
+    !active ||
+    active.url?.endsWith(`/Sleepy-Doll-${active.version}-setup.exe`)
+  ) {
+    if (explicitTag) throw Error(`${channel} 没有对应的 Pudding 发布`);
+    for (const url of [githubIndex(channel), cnbIndex(channel)]) {
+      if (await request(fresh(url), {}, true))
+        throw Error(`${channel} 更新索引缺少对应的通道发布`);
     }
-    if (await github(`/git/ref/tags/${tag}`, "GET", undefined, true)) {
-      await github(`/git/refs/tags/${tag}`, "DELETE");
-    }
-    if (mirror) {
-      const mirrored = await cnb(
-        `/releases/tags/${tag}`,
-        "GET",
-        undefined,
-        true,
-      );
-      if (mirrored) {
-        if (
-          mirrored.tag_name !== tag ||
-          (mirrored.assets || []).some((asset) => asset.name !== "latest.json")
-        )
-          throw Error("CNB 旧通道发布包含未知附件，拒绝删除");
-        await cnb(`/releases/${mirrored.id}`, "DELETE");
-      }
-      if (await cnb(`/git/tags/${tag}`, "GET", undefined, true)) {
-        await cnb(`/git/tags/${tag}`, "DELETE");
-      }
-    }
+    console.log(`${channel} 暂无 Pudding 发布，保留历史数据`);
+    return null;
   }
+  const tag = explicitTag || `v${active.version}`;
+  const order = compareVersions(tagVersion(tag), active.version);
+  if (order > 0) throw Error("指定标签尚未切换到公开更新通道");
+  const release = await github(`/releases/tags/${encodeURIComponent(tag)}`);
+  if (release.tag_name !== tag) throw Error("GitHub 版本标签不匹配");
+  const item = await releaseFiles(release);
+  if (item.manifest.channel !== channel) throw Error("标签与所选通道不匹配");
+  if (order < 0) return { ...item, historical: true };
+  if (
+    item.manifest.sha256 !== active.sha256 ||
+    item.manifest.size !== active.size
+  )
+    throw Error(`${channel} 的 GitHub 附件与已发布通道不一致`);
+  const installer = item.files[0];
+  if (
+    active.url !==
+    `https://sleepy-doll-download.restless-nh3.com/releases/${active.version}/${installer.name}`
+  )
+    throw Error("通道中的公开下载地址与发布版本不匹配");
+  await verifyPublic(active.url, installer.content);
+  return item;
 }
 
 async function main() {
-  if (!token) throw Error("缺少 GitHub 发布凭据");
-  let releases;
-  if (process.env.UPDATE_TAG)
-    releases = [await github(`/releases/tags/${process.env.UPDATE_TAG}`)];
-  else {
-    const published = (await github("/releases?per_page=100")).filter(
-      (release) => !release.draft && release.tag_name.startsWith("v"),
+  const verify = process.argv.includes("--verify");
+  const mirror = process.argv.includes("--mirror");
+  if (mirror === verify) throw Error("必须选择 --verify 或 --mirror");
+  if (
+    mirror &&
+    (!token ||
+      !cnbToken ||
+      process.env.GITHUB_REPOSITORY !== githubRepo ||
+      process.env.GITHUB_ACTIONS !== "true")
+  )
+    throw Error(
+      "发布同步必须在主仓 Actions 中运行，并配置 GitHub 和 CNB 发布凭据",
     );
-    releases = [false, true]
-      .map(
-        (prerelease) =>
-          published
-            .filter((release) => release.prerelease === prerelease)
-            .sort((a, b) =>
-              compareVersions(tagVersion(b.tag_name), tagVersion(a.tag_name)),
-            )[0],
-      )
-      .filter(Boolean);
-  }
-  if (!releases.length) throw Error("没有已发布的 Pudding 软件版本");
-  for (const release of releases) {
-    const verified = await releaseFiles(release);
-    await githubManifest(verified.manifest);
-    if (process.argv.includes("--mirror")) {
-      if (!cnbToken) throw Error("缺少当前 CNB 仓库的发布凭据");
-      await mirrorCnb(verified);
+  let channel = process.env.UPDATE_CHANNEL || "all";
+  const tag = process.env.UPDATE_TAG?.trim();
+  if (!["all", "stable", "test"].includes(channel)) throw Error("更新通道无效");
+  if (tag) {
+    tagVersion(tag);
+    if (channel === "all") {
+      const release = await github(`/releases/tags/${encodeURIComponent(tag)}`);
+      channel = release.prerelease ? "test" : "stable";
     }
-    console.log(
-      JSON.stringify({
-        version: verified.manifest.version,
-        channel: verified.manifest.channel,
-        githubVerified: true,
-        cnbVerified: process.argv.includes("--mirror"),
-      }),
-    );
   }
-  await retireLegacyFeeds(process.argv.includes("--mirror"));
+  if (
+    (process.env.PREVIOUS_TAG || process.env.PREVIOUS_SHA256) &&
+    (!tag ||
+      channel !== "stable" ||
+      !/^[0-9a-f]{40}$/.test(process.env.PREVIOUS_TAG) ||
+      !/^[0-9a-f]{64}$/.test(process.env.PREVIOUS_SHA256))
+  )
+    throw Error("同版热修复必须明确原标签和安装包摘要");
+  const indexes = new Map();
+  let latest;
+  for (const selected of channel === "all" ? ["stable", "test"] : [channel]) {
+    const item = await published(selected, tag);
+    if (!item) continue;
+    const { manifest, release, files } = item;
+    const content = indexBytes(manifest);
+    if (verify) {
+      if (!item.historical) {
+        await verifyPublic(githubIndex(selected), content);
+        await verifyPublic(cnbIndex(selected), content);
+      }
+      for (const file of files)
+        await verifyPublic(
+          cnbAssetUrl(release.tag_name, file.name),
+          file.content,
+        );
+    } else {
+      const id = await mirrorCnb(item);
+      if (!item.historical) {
+        if (selected === "stable") latest = id;
+        await githubManifest(manifest, content);
+      }
+    }
+    if (!item.historical) indexes.set(selected, content);
+    console.log(`${selected} ${manifest.version} SHA-256 ${manifest.sha256}`);
+  }
+  if (mirror && indexes.size) {
+    syncMain(indexes);
+    for (const [name, content] of indexes)
+      await verifyPublic(cnbIndex(name), content);
+    if (latest)
+      await cnb(`/releases/${latest}`, "PATCH", { make_latest: "true" });
+  }
 }
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
   await main();

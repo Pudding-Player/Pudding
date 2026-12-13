@@ -1,18 +1,33 @@
 # 发布与更新
 
-正式源码为当前 Git 仓库。普通提交触发检查。Windows 安装包发布、R2 上传、GitHub Release 和更新通道切换仅由 GitHub Actions 的 release 工作流手动触发。
+正式源码为当前 Git 仓库。普通分支推送触发检查，推送到 `main` 还会同步 CNB 源码。安装包发布、更新通道切换、同版热修复和服务部署均需手动启动。
 
 当前发布主仓为 [Pudding-Player/Pudding](https://github.com/Pudding-Player/Pudding)。Cloudflare、R2 与 GA 的发布配置在此仓库的 Actions Secrets 中维护。分发服务由维护者手动触发 `deploy-service`，软件更新通道由独立的发布流程维护。
 
 ## 地址与资源
 
+### GitHub Actions 手动入口
+
+在 [Actions](https://github.com/Pudding-Player/Pudding/actions) 选择工作流，再选 **Run workflow**。发布前先把 UI 和四个插件的锁定提交推到各自仓库，确认主仓检查通过。
+
+| 工作流 | 用途 |
+| --- | --- |
+| [check](https://github.com/Pudding-Player/Pudding/actions/workflows/check.yml) | 检查指定分支并构建安装包，产物仅供核对。 |
+| [mirror-source](https://github.com/Pudding-Player/Pudding/actions/workflows/mirror-source.yml) | 自动或手动同步主仓 `main`，回读 CNB 提交并只读核对已发布通道。不推标签，不创建 Release。 |
+| [mirror-updates](https://github.com/Pudding-Player/Pudding/actions/workflows/mirror-updates.yml) | 默认 `verify` 只核对公开文件。选择 `sync` 可补同步已发布版本。通道可选 `stable`、`test` 或 `all`，可指定完整标签。 |
+| [release](https://github.com/Pudding-Player/Pudding/actions/workflows/release.yml) | 手动选择发布分支或同版本标签，并选择正式或测试通道。首次发布无需填写续接参数。 |
+| [replace-release](https://github.com/Pudding-Player/Pudding/actions/workflows/replace-release.yml) | 仅用于明确授权的同版正式包热修复。 |
+| [deploy-service](https://github.com/Pudding-Player/Pudding/actions/workflows/deploy-service.yml) | 只部署分发服务，不修改客户端版本或通道。 |
+
 ### 后台更新与国内源
 
-GitHub 软件发布仍由维护者手动触发。`mirror-updates` 仅续接成功的手动 `release` / `replace-release` 运行，也可手动指定已发布标签；普通代码推送和标签推送不发布软件。该流程验证 GitHub 已发布的安装包、SHA-256 与版本清单，把更新索引写入主分支 `.github/updates/`，将版本标签和附件同步到 CNB。CNB 附件匿名下载回读校验通过后，才同步包含更新索引的主分支和最新版本标记。
+手动发布或同版热修复成功后，原工作流直接调用 `mirror-updates`，传入本次标签与通道。先核对公开通道和 GitHub 的安装包、SHA-256 与版本清单，再同步 CNB 标签、发布说明和附件。匿名回读附件通过后才写 GitHub 主分支的 `.github/updates/`，同步 CNB 主分支并复核两份索引。只有正式版更新 Latest，测试版不改正式版索引。
+
+源码镜像只快进主分支。如果待推送的通道索引与 CNB 有差异，先通过 `mirror-updates` 同步对应附件。首次测试版发布前不创建占位索引。历史标签可以补齐附件，不回退当前通道。镜像失败时只重跑失败的镜像任务，热修复重试需保留原运行传入的旧标签对象和安装包摘要。无需重发软件。
 
 - GitHub 源：`Pudding-Player/Pudding`；通过 `raw.githubusercontent.com` 读取主分支 `.github/updates/<stable|test>.json`。
 - CNB 源：`pudding-player/Pudding`；通过 `/-/git/raw/main/.github/updates/<stable|test>.json` 读取同一份索引，安装包从 CNB 的对应版本下载。
-- Releases 只保留真实软件版本及其安装包、SHA-256 和版本清单，不创建更新通道占位发布。索引由发布流程维护；版本号、体积和 SHA-256 必须与实际版本附件一致。旧方案的通道占位发布在新索引和附件公开校验通过后删除。
+- Releases 只保留真实软件版本及其安装包、SHA-256 和版本清单。版本号、体积和 SHA-256 必须与实际附件一致。日常同步不删除旧标签或历史发布。
 - GitHub Actions Secret `CNB_RELEASE_TOKEN` 仅用于当前 CNB 仓库的代码与发布写入，不进入代码、清单或客户端。令牌由仓库管理员维护，轮换后无需重新发布客户端。
 
 启用静默更新时，宿主启动约五秒后在后台检查更新，之后每小时检查一次。自动线路并行读取 GitHub、CNB 和原有兼容源，先选择最高版本；同版本的大小与哈希一致时，读取有限下载样本选择线路。下载失败可切换另一线路，只有大小与 SHA-256 完全匹配的包才能进入“已准备好”。待更新清单和缓存包保存在用户数据中，重启后会重新校验并复用。检查和下载不弹出模态窗口；下载完成后可手动“重启更新”，运行中任务仍由宿主阻止中途安装。
@@ -26,7 +41,7 @@ GitHub 软件发布仍由维护者手动触发。`mirror-updates` 仅续接成�
 - Worker：`sleepy-doll-distribution`。
 - GA4：独立的 Pudding 媒体资源，衡量 ID `G-PBWX0V3ESR`。
 
-发布属性由 `release-channel.json` 明确指定，构建时以该文件及产品版本清单为准。`0.x` 不代表测试版，`1.x` 也不代表稳定版。测试发布不会修改正式通道。
+正式版日志从 `1.0.0` 开始，保留历史版本的实际通道。本地构建读取 `release-channel.json`，手动发布采用 Actions 选择的通道，选择只在当次构建中生效。完整版本号不能跨通道重复使用。首发测试可用 `1.0.0-rc.1` 等独立版本，为正式首发保留 `1.0.0`。
 
 - `stable`：正式通道，GitHub Release 取消 Pre-release 并标记 Latest，不接受带预发布后缀的版本。
 - `test`：测试通道，GitHub Release 标记 Pre-release，不标记 Latest。
@@ -39,9 +54,9 @@ GitHub 软件发布仍由维护者手动触发。`mirror-updates` 仅续接成�
    在 `release-channel.json` 选择 `stable` 或 `test`；带 Alpha、Beta、RC 后缀的版本必须选择 `test`。
 2. 有更新说明时添加 `web/src/app/release-notes/changelog-<版本>.md`，构建自动读取当前版本；修复版可不提供说明，发布清单和 GitHub Release 保持空正文，客户端不展示空日志。
 3. 提交源码，推送分支，等待检查成功。
-4. 创建并推送对应标签，然后在 GitHub Actions 选择该标签或需要发布的分支，手动运行 release 并明确选择发布通道。该选择同步写入构建中的通道配置，保证客户端、R2 清单与 GitHub 标记一致。推送标签只更新 Git 引用。
+4. 手动运行 `release` 并明确选择通道。可直接选择发布分支，由 GitHub 为该提交创建对应标签。若选择已有标签，必须与源码版本和提交一致。单独推送标签不会发版。
 5. 安装包、SHA-256 和版本清单写入 `dist/`。工作流上传安装包并从公开地址取回校验。
-6. 部署 Worker，发布 GitHub Release，最后写入 `channels/test.json` 或 `channels/stable.json`。
+6. 部署 Worker，发布 GitHub Release，写入对应的 R2 通道清单，核对公开下载后同步 GitHub 与 CNB 更新源。确认同一次运行中镜像任务也通过。
 
 检查失败、上传失败或公开下载校验失败时不切换通道。同版本重复运行只接受相同安装包内容。发布全局串行执行，旧版本不能覆盖更新通道里的较新版本。
 
@@ -55,7 +70,7 @@ GitHub 软件发布仍由维护者手动触发。`mirror-updates` 仅续接成�
 
 同版热修复不改变版本比较结果：已安装该版本的客户端不会因包体变化再次提示版本升级，需要重新安装；旧版客户端检查更新会取得替换后的安装包与校验值。
 
-GitHub Actions Secrets：`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`CLOUDFLARE_API_TOKEN`、`GA_MEASUREMENT_ID`、`GA_API_SECRET`。凭据不进入源码、安装包或发布清单。
+GitHub Actions 需要配置 `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`CLOUDFLARE_API_TOKEN`、`GA_MEASUREMENT_ID`、`GA_API_SECRET` 和 `CNB_RELEASE_TOKEN`。CNB 凭据仅用于目标镜像仓库的代码、标签和发布写入。凭据不进入源码、安装包或发布清单。
 
 配置迁移只传输使用目标仓库公钥加密的密文，不把明文写入本地文件或日志。部署入口保留远端运行变量与现有 secrets，临时配置、Wrangler bundle、缓存与日志统一写入 `target/.tmp/cloudflare-deploy/`，结束时通过工程清理入口移除。可用 `node scripts/deploy-cloudflare.mjs --dry-run` 只校验和打包 Worker，不进行线上部署。
 

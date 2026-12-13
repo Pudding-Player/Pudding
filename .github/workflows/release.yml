@@ -27,12 +27,14 @@ permissions:
 
 jobs:
   check:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.uploaded_run == '' }}
+    if: inputs.uploaded_run == ''
     uses: ./.github/workflows/check.yml
     secrets: inherit
   release:
-    if: ${{ always() && (needs.check.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.uploaded_run != '')) }}
+    if: ${{ !cancelled() && github.repository == 'Pudding-Player/Pudding' && (needs.check.result == 'success' || inputs.uploaded_run != '') }}
     needs: check
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     runs-on: windows-2022
     permissions:
       contents: write
@@ -68,9 +70,28 @@ jobs:
         with:
           dotnet-version: 8.0.x
       - name: Resolve version
+        id: version
         env:
-          RELEASE_CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.channel || '' }}
-        run: node scripts/release-version.mjs --github
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          UPLOADED_RUN: ${{ inputs.uploaded_run }}
+          UPLOADED_SHA256: ${{ inputs.uploaded_sha256 }}
+          MIRROR_READY: ${{ secrets.CNB_RELEASE_TOKEN != '' }}
+          PUBLISH_READY: ${{ secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' && secrets.CLOUDFLARE_API_TOKEN != '' && secrets.GA_MEASUREMENT_ID != '' && secrets.GA_API_SECRET != '' }}
+        run: |
+          if ($env:MIRROR_READY -ne "true" -or $env:PUBLISH_READY -ne "true") { throw '发布配置不完整，请先检查 R2、Cloudflare、统计与 CNB 配置' }
+          if ([bool]$env:UPLOADED_RUN -ne [bool]$env:UPLOADED_SHA256) { throw '续接运行 ID 和安装包 SHA-256 必须同时填写' }
+          node scripts/release-version.mjs --github
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tag = "v$((Get-Content package.json -Raw | ConvertFrom-Json).version)"
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          if (!$env:UPLOADED_RUN) {
+            $refs = git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}"
+            if ($LASTEXITCODE -ne 0) { throw '无法核对 GitHub 标签' }
+            if ($refs) {
+              $commit = (@($refs)[-1] -split '\s+')[0]
+              if ($commit -ne $env:GITHUB_SHA) { throw '同名标签已指向其他提交，请核对版本号' }
+            }
+          }
       - run: pnpm install --frozen-lockfile
         if: ${{ inputs.uploaded_run == '' }}
       - name: Recover verified uploaded package
@@ -105,12 +126,22 @@ jobs:
           $assets = @("dist/Pudding-$env:VERSION-setup.exe", "dist/Pudding-$env:VERSION-setup.exe.sha256", "dist/Pudding-$env:VERSION-release.json")
           $notes = "web/src/app/release-notes/changelog-$env:VERSION.md"
           [string[]]$noteArgs = if (Test-Path -LiteralPath $notes) { @('--notes-file', $notes) } else { @('--notes=') }
-          gh release view $env:RELEASE_TAG --json isDraft 2>$null | Out-Null
+          $existing = gh release view $env:RELEASE_TAG --json isDraft,isPrerelease,assets 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $env:RELEASE_TAG @assets --clobber
-            if ($LASTEXITCODE -ne 0) { throw "上传 Release 文件失败" }
+            $release = $existing | ConvertFrom-Json
+            if ($release.isDraft) {
+              gh release upload $env:RELEASE_TAG @assets --clobber
+              if ($LASTEXITCODE -ne 0) { throw "上传 Release 文件失败" }
+            } else {
+              if ($release.isPrerelease -ne ($env:RELEASE_CHANNEL -eq 'test')) { throw '该版本已用于另一通道' }
+              foreach ($file in $assets) {
+                $asset = $release.assets | Where-Object name -eq (Split-Path $file -Leaf)
+                if (!$asset -or $asset.digest -ne "sha256:$((Get-FileHash $file).Hash)") { throw '已发布附件与本次构建不同，拒绝覆盖' }
+              }
+              exit 0
+            }
           } else {
-            gh release create $env:RELEASE_TAG @assets --target "${{ github.sha }}" --draft --title "Pudding $env:VERSION" @noteArgs
+            gh release create $env:RELEASE_TAG @assets --target $env:GITHUB_SHA --draft --title "Pudding $env:VERSION" @noteArgs
             if ($LASTEXITCODE -ne 0) { throw "创建 Release 失败" }
           }
           $prerelease = if ($env:RELEASE_CHANNEL -eq 'test') { "--prerelease=true" } else { "--prerelease=false" }
@@ -129,4 +160,17 @@ jobs:
           $manifest = Invoke-RestMethod "https://pudding.restless-nh3.com/api/releases/$channel"
           if ($manifest.version -ne $env:VERSION) { throw "线上更新清单版本错误" }
           if ($manifest.channel -ne $channel) { throw "线上更新清单通道错误" }
+          $file = Get-Item "dist/Pudding-$env:VERSION-setup.exe"
+          if ($manifest.size -ne $file.Length -or $manifest.sha256 -ne (Get-FileHash $file.FullName).Hash) { throw '公开安装包与本次构建不一致' }
           "已验证 $channel 通道：$($manifest.version)" >> $env:GITHUB_STEP_SUMMARY
+  mirror:
+    needs: release
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/mirror-updates.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+      channel: ${{ inputs.channel }}
+    secrets:
+      CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}

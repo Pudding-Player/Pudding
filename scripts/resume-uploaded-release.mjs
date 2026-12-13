@@ -37,7 +37,11 @@ const [run, jobs] = await Promise.all([
   github(`actions/runs/${runId}`),
   github(`actions/runs/${runId}/jobs?per_page=100`),
 ]);
-if (run.status !== "completed" || run.path !== ".github/workflows/release.yml")
+if (
+  run.status !== "completed" ||
+  run.event !== "workflow_dispatch" ||
+  run.path !== ".github/workflows/release.yml"
+)
   throw Error("原发布运行尚未结束或不是正式发布流程");
 if (
   !jobs.jobs.some(
@@ -57,14 +61,15 @@ for (const name of [
     )
   )
     throw Error(`原发布运行未完成 ${name}，禁止复用安装包`);
-execFileSync(
-  "git",
-  ["fetch", "--no-tags", "origin", `refs/tags/${tag}:refs/tags/${tag}`],
-  { stdio: "pipe" },
-);
-const source = execFileSync("git", ["rev-parse", `${tag}^{}`], {
+// 从分支首次发布时，GitHub 创建标签前也可能中断。此时只允许在原构建提交上续接。
+const ref = `refs/tags/${tag}`;
+const refs = execFileSync("git", ["ls-remote", "origin", ref, `${ref}^{}`], {
   encoding: "utf8",
+  stdio: "pipe",
 }).trim();
+const source = refs
+  ? refs.split("\n").at(-1).split(/\s+/)[0]
+  : process.env.GITHUB_SHA;
 if (source !== run.head_sha) throw Error("发布标签与原构建提交不一致");
 
 const name = `Pudding-${version}-setup.exe`;

@@ -135,12 +135,26 @@ const manifest = {
   notes,
   publishedAt: new Date().toISOString(),
 };
+const archiveKey = `releases/${version}/release.json`;
+const archived = await s3("GET", archiveKey);
+if (archived.ok) {
+  const original = await archived.json();
+  if (original.channel !== channel)
+    throw Error("此版本已用于另一发布通道，请使用新的版本号");
+  for (const field of ["version", "sha256", "size", "url", "notes"]) {
+    if (original[field] !== manifest[field])
+      throw Error(`已归档的 ${field} 与本次发布不一致，拒绝覆盖`);
+  }
+  manifest.publishedAt = original.publishedAt;
+} else if (archived.status !== 404 || process.argv.includes("--promote")) {
+  throw Error(`无法核对已上传版本清单：HTTP ${archived.status}`);
+}
 const manifestBytes = Buffer.from(JSON.stringify(manifest));
 if (manifestBytes.length > 65536) throw Error("版本清单超出 64 KiB 安全上限");
 const budget = checkStorageBudget(objects, [
   { key, size },
   { key: `${key}.sha256`, size: Buffer.byteLength(`${digest}  ${name}\n`) },
-  { key: `releases/${version}/release.json`, size: manifestBytes.length },
+  { key: archiveKey, size: manifestBytes.length },
   { key: `channels/${channel}.json`, size: manifestBytes.length },
 ]);
 console.log(
@@ -153,14 +167,10 @@ if (current.ok) {
   if (previous.channel !== channel) throw Error("通道清单与目标通道不一致");
   if (compareVersions(previous.version, version) > 0)
     throw Error("拒绝用旧版本覆盖更新通道");
+  if (previous.version === version && previous.sha256 !== digest)
+    throw Error("同版本包体不一致，请核对版本号或使用同版热修复");
 } else if (current.status !== 404)
   throw Error(`读取通道失败：HTTP ${current.status}`);
-const archived = await s3("GET", `releases/${version}/release.json`);
-if (archived.ok) {
-  if ((await archived.json()).channel !== channel)
-    throw Error("此版本已用于另一发布通道，请使用新的版本号");
-} else if (archived.status !== 404)
-  throw Error(`读取历史版本失败：HTTP ${archived.status}`);
 await writeFile(`${file}.sha256`, `${digest}  ${name}\n`);
 await writeFile(
   `dist/Pudding-${version}-release.json`,
@@ -172,16 +182,11 @@ if (process.argv.includes("--promote")) {
   if (head.headers.get("x-amz-meta-sha256") !== digest)
     throw Error("R2 安装包摘要与本次构建不一致");
   await requireSuccess(
-    await s3(
-      "PUT",
-      `channels/${channel}.json`,
-      Buffer.from(JSON.stringify(manifest)),
-      {
-        "content-type": "application/json",
-        "cache-control": "no-store",
-        "x-amz-storage-class": "STANDARD",
-      },
-    ),
+    await s3("PUT", `channels/${channel}.json`, manifestBytes, {
+      "content-type": "application/json",
+      "cache-control": "no-store",
+      "x-amz-storage-class": "STANDARD",
+    }),
     "切换更新通道",
   );
   console.log(`更新通道已切换：${channel} ${version}`);
@@ -228,16 +233,11 @@ if (process.argv.includes("--promote")) {
   }
   if (!verified) throw Error("公开下载地址未通过 SHA-256 验证，通道保持原版本");
   await requireSuccess(
-    await s3(
-      "PUT",
-      `releases/${version}/release.json`,
-      Buffer.from(JSON.stringify(manifest)),
-      {
-        "content-type": "application/json",
-        "cache-control": "public, max-age=31536000, immutable",
-        "x-amz-storage-class": "STANDARD",
-      },
-    ),
+    await s3("PUT", archiveKey, manifestBytes, {
+      "content-type": "application/json",
+      "cache-control": "public, max-age=31536000, immutable",
+      "x-amz-storage-class": "STANDARD",
+    }),
     "上传版本清单",
   );
   console.log(

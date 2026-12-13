@@ -1,25 +1,52 @@
 name: mirror-updates
 on:
-  workflow_run:
-    workflows: [release, replace-release]
-    types: [completed]
   workflow_dispatch:
     inputs:
+      operation:
+        description: "verify 只核对线上文件，sync 同步已发布版本到 CNB"
+        type: choice
+        options: [verify, sync]
+        default: verify
+        required: true
+      channel:
+        description: "更新通道"
+        type: choice
+        options: [all, stable, test]
+        default: all
+        required: true
       tag:
-        description: "同步已发布标签；留空同步各通道最新版本"
-        required: false
+        description: "可选，指定已发布标签。历史版只同步附件和标签，不回退通道"
         type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      channel:
+        required: true
+        type: string
+      operation:
+        type: string
+        default: sync
+      previous_tag:
+        type: string
+      previous_sha256:
+        type: string
+    secrets:
+      CNB_RELEASE_TOKEN:
+        required: true
+
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: pudding-update-publication
   cancel-in-progress: false
+
 jobs:
   sync:
-    if: >-
-      github.repository == 'Pudding-Player/Pudding' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'workflow_dispatch'))
+    if: github.repository == 'Pudding-Player/Pudding'
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -27,20 +54,27 @@ jobs:
       TMP: ${{ github.workspace }}/target/tmp
       TMPDIR: ${{ github.workspace }}/target/tmp
       NODE_DISABLE_COMPILE_CACHE: "1"
+      UPDATE_CHANNEL: ${{ inputs.channel }}
+      UPDATE_TAG: ${{ inputs.tag }}
     steps:
-      - name: Prepare workflow temporary directory
-        run: mkdir -p "$TMPDIR"
       - uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
           persist-credentials: false
+      - run: mkdir -p "$TMPDIR"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Verify published packages and synchronize update sources
+      - name: 同步本次发布的附件和更新清单
+        if: inputs.operation == 'sync'
         env:
           GH_TOKEN: ${{ github.token }}
           CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}
-          UPDATE_TAG: ${{ inputs.tag }}
-          ALLOW_UPDATE_MANIFEST_REVISION: ${{ github.event.workflow_run.name == 'replace-release' && '1' || '0' }}
+          PREVIOUS_TAG: ${{ inputs.previous_tag }}
+          PREVIOUS_SHA256: ${{ inputs.previous_sha256 }}
         run: node scripts/update-publication.mjs --mirror
+      - name: 只读核对 GitHub、CNB 和公开更新通道
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/update-publication.mjs --verify

@@ -18,6 +18,10 @@ concurrency:
   cancel-in-progress: false
 jobs:
   replace:
+    if: github.repository == 'Pudding-Player/Pudding'
+    outputs:
+      tag: ${{ steps.replace.outputs.tag }}
+      previous_tag: ${{ steps.replace.outputs.previous_tag }}
     runs-on: windows-2022
     env:
       PUDDING_BRIDGE_READ_TOKEN: ${{ secrets.BRIDGE_READ_TOKEN }}
@@ -36,7 +40,10 @@ jobs:
     steps:
       - name: Validate replacement inputs
         shell: pwsh
+        env:
+          MIRROR_READY: ${{ secrets.CNB_RELEASE_TOKEN != '' }}
         run: |
+          if ($env:MIRROR_READY -ne 'true') { throw '缺少 CNB 镜像配置' }
           if ($env:REPLACE_SOURCE_COMMIT -notmatch '^[a-f0-9]{40}$') { throw 'Exact source commit required' }
           if ($env:REPLACE_EXPECTED_SHA256 -notmatch '^[a-f0-9]{64}$') { throw 'Exact original SHA-256 required' }
       - uses: actions/checkout@v4
@@ -83,9 +90,22 @@ jobs:
         shell: cmd
         run: pnpm run dist
       - name: Replace and verify the active stable package
+        id: replace
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: node scripts/replace-release.mjs
+  mirror:
+    needs: replace
+    permissions:
+      contents: write
+    uses: ./.github/workflows/mirror-updates.yml
+    with:
+      tag: ${{ needs.replace.outputs.tag }}
+      channel: stable
+      previous_tag: ${{ needs.replace.outputs.previous_tag }}
+      previous_sha256: ${{ inputs.expected_sha256 }}
+    secrets:
+      CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}
