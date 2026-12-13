@@ -5,7 +5,7 @@ import { api } from "../../ipc/api";
 import { isRunning, readError, taskLabels } from "../../session";
 import { useTimestampFormatter } from "../../timestamps";
 import type { Bootstrap, TaskSummary } from "../../ipc/types";
-import { CloseIcon, HistoryIcon } from "@pudding/ui/icons";
+import { ChevronIcon, CloseIcon, HistoryIcon } from "@pudding/ui/icons";
 import { TaskCard, type TaskActions } from "../tasks/TaskCard";
 import { taskRun, taskError } from "../tasks/task-display";
 import { taskPlan } from "../tasks/task-plan";
@@ -159,18 +159,18 @@ export function DetailsPanel({
             </section>
             {selected.sourceConversationId && !selected.sourceDeleted && (
               <section className="shortcut-purpose">
-                <div className="shortcut-source-row">
-                  <h3>来源对话</h3>
-                  {updatedAt && <small>更新于 {updatedAt}</small>}
-                </div>
-                <button
-                  className="subtle-action shortcut-source"
-                  onClick={() =>
-                    onOpenConversation(selected.sourceConversationId!)
-                  }
-                >
-                  {selected.sourceTitleSnapshot || "打开对话"}
-                </button>
+                <h3 className="shortcut-source">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenConversation(selected.sourceConversationId!)
+                    }
+                  >
+                    <span>来源对话</span>
+                    {updatedAt && <small>更新于 {updatedAt}</small>}
+                    <ChevronIcon className="shortcut-source-chevron" />
+                  </button>
+                </h3>
               </section>
             )}
             <section className="shortcut-purpose">
