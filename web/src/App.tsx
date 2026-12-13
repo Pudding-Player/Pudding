@@ -403,11 +403,10 @@ export default function App() {
 
   const hostOn = hostPluginEnabled(bootstrap);
   const visiblePage = page === "bridge" && !hostOn ? "settings" : page;
-  const openConnect = () => {
+  const openTaskPlugins = () => {
     setSelectedTask(undefined);
     setDetailsOpen(false);
-    if (hostOn) setPage("bridge");
-    else visit({ page: "extensions", extensionsTab: "plugins" });
+    visit({ page: "extensions", extensionsTab: "plugins" });
   };
   const openSchedule = (task: TaskSummary) => {
     setScheduleTask(task);
@@ -431,7 +430,7 @@ export default function App() {
           selectedTask={selectedTask}
           onSelectTask={setSelectedTask}
           onOpenConversation={openConversation}
-          onConnectTools={openConnect}
+          onConnectTools={openTaskPlugins}
           onSchedule={openSchedule}
           reload={reload}
           onClose={() => setDetailsOpen(false)}
@@ -506,7 +505,7 @@ export default function App() {
               setSelectedTask(task.id);
               setDetailsOpen(true);
             }}
-            onConnectTools={openConnect}
+            onConnectTools={openTaskPlugins}
           />
         ) : visiblePage === "schedules" ? (
           <SchedulesPage

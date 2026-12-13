@@ -8,7 +8,7 @@ use crate::{
     Error, Result,
     runtime::{
         Supervisor,
-        operation::task::{ModelUsage, TaskNode, bound_fingerprint},
+        operation::task::{ModelUsage, TaskNode, bound_fingerprint, matches_bound_fingerprint},
         types::RunState,
     },
 };
@@ -98,6 +98,9 @@ impl Scheduler {
         workflow: &mut crate::runtime::operation::task::WorkflowRevision,
         definitions: &[crate::extension::ToolDefinition],
     ) -> Result<()> {
+        if let Some((_, issue)) = workflow.binding_issue(definitions) {
+            return Err(Error::Config(issue.message));
+        }
         for node in &mut workflow.nodes {
             if let TaskNode::Wait(wait) = node {
                 if wait.seconds.is_none() || wait.until.is_some() || wait.probe.is_some() {
@@ -583,13 +586,14 @@ impl Scheduler {
         let mut current = supervisor
             .tasks
             .revision(&entry.workflow_id, entry.published_revision)?;
-        self.prepare_workflow(&mut current, &supervisor.execution_tool_definitions())?;
+        let definitions = supervisor.execution_tool_definitions();
+        self.prepare_workflow(&mut current, &definitions)?;
         if let Some(action) = entry.default_action {
-            current =
-                self.default_workflow(&current, action, &supervisor.execution_tool_definitions())?;
+            current = self.default_workflow(&current, action, &definitions)?;
         }
-        if bound_fingerprint(&current, &supervisor.execution_tool_definitions())?
-            != entry.contract_hash
+        let scope = bound_fingerprint(&current, &definitions)?;
+        if scope != bound_fingerprint(&entry.workflow, &definitions)?
+            || !matches_bound_fingerprint(&entry.workflow, &definitions, &entry.contract_hash)?
         {
             return Err(Error::Conflict("定时动作的准入或契约已经变化".into()));
         }
@@ -599,12 +603,7 @@ impl Scheduler {
             Supervisor::submit_bound_workflow
         };
         let submitted_at = crate::runtime::types::now();
-        let run = submit(
-            supervisor,
-            entry.workflow.clone(),
-            &origin,
-            &entry.contract_hash,
-        )?;
+        let run = submit(supervisor, entry.workflow.clone(), &origin, &scope)?;
         let mut submission = crate::runtime::trace::Trace::new(&supervisor.journal, &run)
             .activity_at("scheduler-worker", "提交绑定工作流", Some(&submitted_at));
         submission.finish("ok", Value::Null);

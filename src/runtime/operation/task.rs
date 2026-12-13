@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::{
     error::{Error, Result},
-    extension::{ToolEffect, ToolExecution},
+    extension::{ToolDefinition, ToolEffect, ToolExecution},
 };
 
 /// 修订结构的版本号。外部导入的定义按此重新校验。
@@ -535,24 +535,162 @@ pub struct WorkflowRevision {
     pub created_at: String,
 }
 
-/// 绑定实际调用及可信本地工具契约；运行时重读后逐项核对，不以模型的权限声明放行。
+/// 绑定命令、参数、来源和实际执行权限。发版号和展示文案不构成新的授权范围。
 pub fn bound_fingerprint(
     revision: &WorkflowRevision,
-    definitions: &[crate::extension::ToolDefinition],
+    definitions: &[ToolDefinition],
 ) -> Result<String> {
-    use sha2::{Digest, Sha256};
+    let mut snapshot = revision.clone();
+    visit_bindings_mut(&mut snapshot.nodes, &mut |tool| {
+        tool.provider_version = None
+    });
     let mut contracts = Vec::new();
-    for name in super::task_store::tool_names(&revision.nodes) {
-        let definition = definitions
-            .iter()
-            .find(|tool| tool.name == name)
-            .ok_or_else(|| Error::Conflict(format!("绑定工具不可用：{name}")))?;
-        contracts.push(definition);
+    for tool in bound_tools(&snapshot.nodes) {
+        let definition = resolve_binding(tool, definitions)?;
+        let policy = &definition.execution;
+        contracts.push((
+            &definition.name,
+            &definition.source,
+            (
+                policy.effect,
+                policy.effect_is_dynamic,
+                policy.risk,
+                policy.model_usage,
+            ),
+            (
+                &policy.concurrency,
+                &policy.lease_scope,
+                policy.concurrency_safe,
+            ),
+            (
+                &policy.idempotency,
+                &policy.cancellation,
+                &policy.verification,
+                &policy.compensation,
+            ),
+            (
+                policy.unattended,
+                &policy.scope,
+                &policy.scope_target,
+                &policy.scope_reader,
+            ),
+        ));
     }
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&(revision, contracts))?)
-    ))
+    fingerprint(&(snapshot, contracts))
+}
+
+fn resolve_binding<'a>(
+    tool: &ToolNode,
+    definitions: &'a [ToolDefinition],
+) -> Result<&'a ToolDefinition> {
+    definitions
+        .iter()
+        .find(|d| Some(d.name.as_str()) == tool.tool.as_deref())
+        .ok_or_else(|| Error::Conflict(format!("步骤「{}」所需的操作不可用", tool.title)))
+}
+
+fn fingerprint(value: &impl Serialize) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
+}
+
+/// 旧定时任务曾把完整工具描述写入摘要。用当时记录的版本还原旧摘要，
+/// 其余字段仍须完全匹配，不改写已保存的任务或审批。
+pub(crate) fn matches_bound_fingerprint(
+    revision: &WorkflowRevision,
+    definitions: &[ToolDefinition],
+    expected: &str,
+) -> Result<bool> {
+    if bound_fingerprint(revision, definitions)? == expected {
+        return Ok(true);
+    }
+    let mut legacy = Vec::new();
+    for tool in bound_tools(&revision.nodes) {
+        let mut definition = resolve_binding(tool, definitions)?.clone();
+        if tool.provider_version.is_some() {
+            definition
+                .provider_version
+                .clone_from(&tool.provider_version);
+        }
+        legacy.push(definition);
+    }
+    Ok(fingerprint(&(revision, legacy))? == expected)
+}
+
+/// 保存后核对的范围包括所有分支和等待条件中的探测操作。
+pub(super) fn bound_tools(nodes: &[TaskNode]) -> impl Iterator<Item = &ToolNode> {
+    super::executor::flatten(nodes)
+        .into_iter()
+        .filter_map(|node| match node {
+            TaskNode::Tool(tool) => Some(tool),
+            TaskNode::Wait(wait) => wait.probe.as_deref(),
+            _ => None,
+        })
+}
+
+impl WorkflowRevision {
+    /// 列表、详情与执行前检查使用同一份规则。缺少操作不能证明软件未连接。
+    pub(crate) fn binding_issue(
+        &self,
+        definitions: &[ToolDefinition],
+    ) -> Option<(DefinitionState, TaskIssue)> {
+        for tool in bound_tools(&self.nodes) {
+            let issue = |state, reason: &str| {
+                Some((
+                    state,
+                    TaskIssue {
+                        node_id: tool.id.clone(),
+                        message: format!("步骤「{}」{reason}", tool.title),
+                    },
+                ))
+            };
+            if tool.tool.is_none() {
+                return issue(DefinitionState::Invalid, "没有指定操作，请重新配置任务。");
+            }
+            let Ok(current) = resolve_binding(tool, definitions) else {
+                return issue(
+                    DefinitionState::Unavailable,
+                    "所需的操作不可用。请检查对应插件是否已安装并启用，或重新配置任务。",
+                );
+            };
+            if !arguments_match(tool, &current.input_schema) {
+                return issue(
+                    DefinitionState::Invalid,
+                    "的参数已不再适用，请在对话中调整这一步。",
+                );
+            }
+            if let Some(saved) = &tool.execution
+                && !compatible_effect(saved, &current.execution)
+            {
+                return issue(
+                    DefinitionState::Invalid,
+                    "的操作权限已变化，请在对话中重新确认这一步。",
+                );
+            }
+            if retry_not_supported(tool, &current.execution) {
+                return issue(DefinitionState::Invalid, "不支持自动重试，请调整重试设置。");
+            }
+        }
+        None
+    }
+}
+
+/// 动态写入的具体效果由插件在调用时判定。旧版可能记录的是其中一种写入分类。
+/// 只读、内部操作与写入之间的变化仍需确认，不能把已有读取授权扩大为写入。
+pub(crate) fn compatible_effect(saved: &ToolExecution, current: &ToolExecution) -> bool {
+    let dynamic_write = |policy: &ToolExecution| {
+        policy.effect_is_dynamic
+            && matches!(
+                policy.effect,
+                ToolEffect::Write | ToolEffect::GameWrite | ToolEffect::ExternalWrite
+            )
+    };
+    saved.effect == current.effect || (dynamic_write(saved) && dynamic_write(current))
+}
+
+fn arguments_match(tool: &ToolNode, input_schema: &Value) -> bool {
+    let schema = symbolic_argument_schema(input_schema, &tool.arguments, input_schema, 0);
+    crate::extension::validate(&tool.arguments, &schema, "$").is_empty()
 }
 
 /// 定义状态机的可见形态。
@@ -570,10 +708,10 @@ impl DefinitionState {
     pub fn label(self) -> &'static str {
         match self {
             Self::Draft => "正在制作",
-            Self::Invalid => "暂时无法生成可运行任务",
+            Self::Invalid => "任务需要调整",
             Self::ReadyUnverified => "可运行（尚未实机验证）",
             Self::ReadyVerified => "可运行",
-            Self::Unavailable => "需要连接工具",
+            Self::Unavailable => "插件操作不可用",
         }
     }
     pub fn action(self) -> &'static str {
@@ -581,7 +719,7 @@ impl DefinitionState {
             Self::Draft => "补充信息",
             Self::Invalid => "查看原因",
             Self::ReadyUnverified | Self::ReadyVerified => "运行",
-            Self::Unavailable => "连接工具",
+            Self::Unavailable => "检查插件",
         }
     }
     pub fn runnable(self) -> bool {
@@ -738,39 +876,34 @@ pub fn compile(
     })
 }
 
-/// 按工具名补齐执行契约与提供方版本。
+/// 保存当时的执行信息以便审计；运行时根据命令和实参核对当前插件。
 fn bind_contracts(nodes: &mut [TaskNode], catalog: &ToolCatalog) {
+    visit_bindings_mut(nodes, &mut |tool| {
+        if let Some(contract) = tool.tool.as_deref().and_then(|name| catalog.get(name)) {
+            tool.execution
+                .get_or_insert_with(|| Box::new(contract.execution.clone()));
+            if tool.provider_version.is_none() {
+                tool.provider_version.clone_from(&contract.provider_version);
+            }
+        }
+    });
+}
+
+fn visit_bindings_mut(nodes: &mut [TaskNode], visit: &mut impl FnMut(&mut ToolNode)) {
     for node in nodes {
         match node {
-            TaskNode::Tool(tool) => {
-                if let Some(contract) = tool.tool.as_deref().and_then(|name| catalog.get(name)) {
-                    if tool.execution.is_none() {
-                        tool.execution = Some(Box::new(contract.execution.clone()));
-                    }
-                    // 已绑定的版本是修订的一部分，重新编译不覆盖。
-                    if tool.provider_version.is_none() {
-                        tool.provider_version = contract.provider_version.clone();
-                    }
-                }
-            }
-            TaskNode::Sequence(node) => bind_contracts(&mut node.nodes, catalog),
+            TaskNode::Tool(tool) => visit(tool),
+            TaskNode::Sequence(node) => visit_bindings_mut(&mut node.nodes, visit),
             TaskNode::Condition(node) => {
-                bind_contracts(&mut node.then, catalog);
-                bind_contracts(&mut node.otherwise, catalog);
-                bind_contracts(&mut node.unknown, catalog);
+                visit_bindings_mut(&mut node.then, visit);
+                visit_bindings_mut(&mut node.otherwise, visit);
+                visit_bindings_mut(&mut node.unknown, visit);
             }
-            TaskNode::ForEach(node) => bind_contracts(&mut node.nodes, catalog),
-            TaskNode::Repeat(node) => bind_contracts(&mut node.nodes, catalog),
+            TaskNode::ForEach(node) => visit_bindings_mut(&mut node.nodes, visit),
+            TaskNode::Repeat(node) => visit_bindings_mut(&mut node.nodes, visit),
             TaskNode::Wait(node) => {
-                if let Some(probe) = node.probe.as_mut()
-                    && let Some(contract) = probe.tool.as_deref().and_then(|name| catalog.get(name))
-                {
-                    if probe.execution.is_none() {
-                        probe.execution = Some(Box::new(contract.execution.clone()));
-                    }
-                    if probe.provider_version.is_none() {
-                        probe.provider_version = contract.provider_version.clone();
-                    }
+                if let Some(probe) = node.probe.as_mut() {
+                    visit(probe);
                 }
             }
             TaskNode::Result(_) => {}
@@ -971,32 +1104,18 @@ fn walk_tool(tool: &ToolNode, state: &mut Walk<'_>) {
         // 缺契约时只记 issue，是否发布由调用方判定。
         state.validation.issues.push(TaskIssue {
             node_id: id.clone(),
-            message: "依赖的插件尚未连接，无法验证参数".into(),
+            message: "找不到这一步需要的操作，请检查插件和任务设置。".into(),
         });
         *state.model_usage = ModelUsage::Unknown;
         return;
     };
-    let schema = symbolic_argument_schema(
-        &contract.input_schema,
-        &tool.arguments,
-        &contract.input_schema,
-        0,
-    );
-    if !crate::extension::validate(&tool.arguments, &schema, "$").is_empty() {
+    if !arguments_match(tool, &contract.input_schema) {
         state.validation.issues.push(TaskIssue {
             node_id: id.clone(),
             message: "参数不符合工具契约".into(),
         });
     }
     check_refs_in_value(&tool.arguments, state, &id);
-    if let (Some(bound), Some(current)) = (&tool.provider_version, &contract.provider_version)
-        && bound != current
-    {
-        state.validation.issues.push(TaskIssue {
-            node_id: id.clone(),
-            message: "工具契约版本已变化，需要重新验证".into(),
-        });
-    }
     let usage = resolve_usage(contract.execution.model_usage, contract.execution.effect);
     if !usage.is_deterministic() {
         *state.model_usage = if usage == ModelUsage::Unknown {
@@ -1007,7 +1126,12 @@ fn walk_tool(tool: &ToolNode, state: &mut Walk<'_>) {
             *state.model_usage
         };
     }
-    validate_retry(tool, state, &id);
+    if retry_not_supported(tool, &contract.execution) {
+        state.validation.issues.push(TaskIssue {
+            node_id: id.clone(),
+            message: "该工具没有幂等保证，不能配置自动重试".into(),
+        });
+    }
     *state.attempts = state.attempts.saturating_add(match tool.on_failure {
         FailurePolicy::BoundedRetry { max_attempts, .. } => max_attempts.max(1),
         _ => 1,
@@ -1016,22 +1140,11 @@ fn walk_tool(tool: &ToolNode, state: &mut Walk<'_>) {
 }
 
 /// 无幂等保证的写入不能套通用重试。
-fn validate_retry(tool: &ToolNode, state: &mut Walk<'_>, id: &str) {
-    for policy in [&tool.on_failure, &tool.on_unverified] {
-        if let FailurePolicy::BoundedRetry { max_attempts, .. } = policy
-            && *max_attempts > 1
-            && let Some(contract) = tool
-                .tool
-                .as_deref()
-                .and_then(|name| state.catalog.get(name))
-            && contract.execution.idempotency == crate::extension::IdempotencyMode::NeverRetry
-        {
-            state.validation.issues.push(TaskIssue {
-                node_id: id.to_owned(),
-                message: "该工具没有幂等保证，不能配置自动重试".into(),
-            });
-        }
-    }
+fn retry_not_supported(tool: &ToolNode, execution: &ToolExecution) -> bool {
+    execution.idempotency == crate::extension::IdempotencyMode::NeverRetry
+        && [&tool.on_failure, &tool.on_unverified]
+            .iter()
+            .any(|policy| matches!(policy, FailurePolicy::BoundedRetry { max_attempts, .. } if *max_attempts > 1))
 }
 
 fn check_condition(condition: &Condition, state: &mut Walk<'_>, id: &str) {

@@ -748,9 +748,16 @@ impl AppController {
                         .published_revision(task_id)?
                         .ok_or_else(|| Error::Config("这个快捷任务还没有可校验的定义".into()))?,
                 };
+                let mut validation = revision.validation.clone();
+                if validation.publishable()
+                    && let Some((_, issue)) =
+                        revision.binding_issue(&self.supervisor.execution_tool_definitions())
+                {
+                    validation.issues.push(issue);
+                }
                 Ok(json!({
-                    "validation":revision.validation,
-                    "publishable":revision.validation.publishable(),
+                    "validation":validation,
+                    "publishable":validation.publishable(),
                     "zeroToken":revision.model_usage.is_deterministic(),
                     "modelUsage":revision.model_usage,
                 }))
@@ -766,18 +773,12 @@ impl AppController {
                     .into_iter()
                     .map(|conversation| conversation.id)
                     .collect::<std::collections::HashSet<_>>();
-                let names = self
-                    .supervisor
-                    .tool_definitions()
-                    .into_iter()
-                    .map(|definition| definition.name)
-                    .collect::<std::collections::HashSet<_>>();
-                let is_available = |name: &str| names.contains(name);
+                let tools = self.supervisor.execution_tool_definitions();
                 let revision = definition
                     .published_revision
                     .and_then(|revision| self.supervisor.tasks.revision(id, revision).ok());
                 Ok(json!({
-                    "summary":self.supervisor.tasks.summary(&definition, &is_available, &self.supervisor.introduced_providers(), &conversations),
+                    "summary":self.supervisor.tasks.summary(&definition, &tools, &conversations),
                     "definition":definition,
                     "revision":revision,
                     "runs":self.supervisor.tasks.run_ids(id, 20)?,
@@ -1171,6 +1172,11 @@ impl AppController {
                     .map(|issue| issue.message.clone())
                     .unwrap_or_else(|| "缺少必要信息".into())
             )));
+        }
+        if let Some((_, issue)) =
+            revision.binding_issue(&self.supervisor.execution_tool_definitions())
+        {
+            return Err(Error::Conflict(issue.message));
         }
         let mut definition = self.supervisor.tasks.definition(id)?;
         if let Some(expected) = params["expectedPublishedRevision"].as_u64()

@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::{
     error::{Error, Result},
+    extension::ToolDefinition,
     runtime::operation::task::{
         DefinitionState, ModelUsage, TaskNode, ToolCatalog, WorkflowDefinition, WorkflowRevision,
     },
@@ -38,9 +39,6 @@ pub struct TaskSummary {
     pub last_run_id: Option<String>,
     pub issue: Option<String>,
 }
-
-/// 依赖可用性由调用方判定。
-pub type Availability<'a> = &'a dyn Fn(&str) -> bool;
 
 pub struct TaskStore {
     connection: Mutex<Connection>,
@@ -424,8 +422,7 @@ impl TaskStore {
     pub fn state_of(
         &self,
         definition: &WorkflowDefinition,
-        available: Availability<'_>,
-        introduced: &HashSet<String>,
+        tools: &[ToolDefinition],
     ) -> (DefinitionState, Option<WorkflowRevision>, Option<String>) {
         if definition.published_revision.is_none() {
             let revision = definition
@@ -457,15 +454,8 @@ impl TaskStore {
                 Some("已发布的修订无法读取".into()),
             );
         };
-        let missing = missing_dependencies(&revision, available);
-        if !missing.is_empty() {
-            return (
-                DefinitionState::Unavailable,
-                Some(revision),
-                Some(crate::extension::providers::missing_plugin_issue(
-                    &missing, introduced,
-                )),
-            );
+        if let Some((state, issue)) = revision.binding_issue(tools) {
+            return (state, Some(revision), Some(issue.message));
         }
         (DefinitionState::ReadyUnverified, Some(revision), None)
     }
@@ -473,11 +463,10 @@ impl TaskStore {
     pub fn summary(
         &self,
         definition: &WorkflowDefinition,
-        available: Availability<'_>,
-        introduced: &HashSet<String>,
+        tools: &[ToolDefinition],
         known_conversations: &HashSet<String>,
     ) -> TaskSummary {
-        let (state, revision, issue) = self.state_of(definition, available, introduced);
+        let (state, revision, issue) = self.state_of(definition, tools);
         let model_usage = revision
             .as_ref()
             .map(|revision| revision.model_usage)
@@ -515,46 +504,10 @@ impl TaskStore {
     }
 }
 
-fn missing_dependencies(revision: &WorkflowRevision, available: Availability<'_>) -> Vec<String> {
-    let mut missing = Vec::new();
-    for name in tool_names(&revision.nodes) {
-        if !available(&name) && !missing.contains(&name) {
-            missing.push(name);
-        }
-    }
-    missing
-}
-
 pub fn tool_names(nodes: &[TaskNode]) -> Vec<String> {
-    let mut names = Vec::new();
-    collect_tool_names(nodes, &mut names);
-    names
-}
-
-fn collect_tool_names(nodes: &[TaskNode], names: &mut Vec<String>) {
-    for node in nodes {
-        match node {
-            TaskNode::Tool(tool) => {
-                if let Some(name) = &tool.tool {
-                    names.push(name.clone());
-                }
-            }
-            TaskNode::Sequence(node) => collect_tool_names(&node.nodes, names),
-            TaskNode::Condition(node) => {
-                collect_tool_names(&node.then, names);
-                collect_tool_names(&node.otherwise, names);
-                collect_tool_names(&node.unknown, names);
-            }
-            TaskNode::ForEach(node) => collect_tool_names(&node.nodes, names),
-            TaskNode::Repeat(node) => collect_tool_names(&node.nodes, names),
-            TaskNode::Wait(wait) => {
-                if let Some(name) = wait.probe.as_ref().and_then(|probe| probe.tool.as_ref()) {
-                    names.push(name.clone());
-                }
-            }
-            TaskNode::Result(_) => {}
-        }
-    }
+    super::task::bound_tools(nodes)
+        .filter_map(|tool| tool.tool.clone())
+        .collect()
 }
 
 /// 按工具名补齐执行契约。

@@ -1208,9 +1208,7 @@ fn create_tray(
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         let action = if event.id == show_id {
             Some(UserEvent::ShowWindow)
-        } else if event.id == bridge_id {
-            Some(UserEvent::OpenSettings)
-        } else if event.id == settings_id {
+        } else if event.id == bridge_id || event.id == settings_id {
             Some(UserEvent::OpenSettings)
         } else if event.id == help_id {
             Some(UserEvent::OpenHelp)

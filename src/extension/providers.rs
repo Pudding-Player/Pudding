@@ -1,6 +1,5 @@
 //! 工具来源由插件注册记录确定。打包和仓库锁定不参与运行时装载。
 use super::{ConcurrencyMode, ToolDefinition, ToolEffect, ToolRegistry};
-use std::collections::HashSet;
 
 /// 游戏输入共享桌面执行权。涉及游戏的插件还可能通过动态写入口操作同一个宿主，
 /// 所以它的普通串行写入也进入同一队列。其余插件的串行队列相互独立。
@@ -88,20 +87,5 @@ pub fn skill_unavailable_reason(requires_providers: &[String], online: &[&str]) 
         String::new()
     } else {
         "需要先启用对应插件".into()
-    }
-}
-
-/// 快捷任务缺依赖时的用户文案，不列出内部工具名。
-pub fn missing_plugin_issue(tool_names: &[String], introduced: &HashSet<String>) -> String {
-    if tool_names.is_empty() {
-        return String::new();
-    }
-    if tool_names
-        .iter()
-        .any(|name| infer_provider(name).is_some_and(|provider| !introduced.contains(&provider)))
-    {
-        "需要先启用对应插件。".into()
-    } else {
-        "需要先连接工具才能运行。".into()
     }
 }

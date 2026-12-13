@@ -835,9 +835,11 @@ impl Supervisor {
         if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Error::Conflict("应用正在退出".into()));
         }
-        if operation::task::bound_fingerprint(&snapshot, &self.execution_tool_definitions())?
-            != scope_hash
-        {
+        if !operation::task::matches_bound_fingerprint(
+            &snapshot,
+            &self.execution_tool_definitions(),
+            scope_hash,
+        )? {
             return Err(Error::Conflict("定时任务的工具契约已经变化".into()));
         }
         if let Some(active) = self.active_run_for(&snapshot.task_id)? {
@@ -867,11 +869,6 @@ impl Supervisor {
         self.journal.conversations_matching(query)
     }
 
-    pub fn introduced_providers(&self) -> HashSet<String> {
-        let config = self.config.read().unwrap();
-        self.skill_environment(&config).providers
-    }
-
     /// 任务定义摘要。依赖可用性由运行时判定。
     pub fn task_summaries(
         &self,
@@ -884,19 +881,14 @@ impl Supervisor {
             .map(|conversation| conversation.id)
             .collect::<HashSet<_>>();
         let definitions = self.tasks.definitions()?;
-        let available = self.tool_names();
-        let introduced = self.introduced_providers();
-        let is_available = |name: &str| available.contains(name);
+        let tools = self.execution_tool_definitions();
         let mut summaries = definitions
             .iter()
             .filter(|definition| {
                 conversation
                     .is_none_or(|id| definition.source_conversation_id.as_deref() == Some(id))
             })
-            .map(|definition| {
-                self.tasks
-                    .summary(definition, &is_available, &introduced, &conversations)
-            })
+            .map(|definition| self.tasks.summary(definition, &tools, &conversations))
             .collect::<Vec<_>>();
         summaries.sort_by(|left, right| {
             right
@@ -937,14 +929,7 @@ impl Supervisor {
         }
     }
 
-    fn tool_names(&self) -> HashSet<String> {
-        self.definitions(&HashSet::new())
-            .into_iter()
-            .map(|definition| definition.name)
-            .collect()
-    }
-
-    /// 编译快捷任务所需的工具契约快照。
+    /// 新建任务仍只允许稳定入口，不能因对话中临时发现了某个工具就允许保存它。
     pub fn tool_catalog(&self) -> operation::task::ToolCatalog {
         let mut catalog = operation::task::ToolCatalog::new();
         for definition in self.definitions(&HashSet::new()) {
@@ -964,6 +949,7 @@ impl Supervisor {
         self.definitions(&HashSet::new())
     }
 
+    /// 已保存的任务按实际注册的操作核对，不受对话首轮披露范围影响。
     pub(crate) fn execution_tool_definitions(&self) -> Vec<ToolDefinition> {
         let mut definitions = self.tools().definitions();
         for definition in self.definitions(&HashSet::new()) {
@@ -1668,9 +1654,11 @@ impl Supervisor {
         {
             self.tasks.definition(&snapshot.task_id)?;
             let snapshot = snapshot.as_ref().clone();
-            if operation::task::bound_fingerprint(&snapshot, &self.execution_tool_definitions())?
-                != *scope_hash
-            {
+            if !operation::task::matches_bound_fingerprint(
+                &snapshot,
+                &self.execution_tool_definitions(),
+                scope_hash,
+            )? {
                 return Err(Error::Conflict("固定执行范围已经变化".into()));
             }
             let mut activity = trace::Trace::new(&self.journal, run)
@@ -3354,15 +3342,10 @@ impl Supervisor {
             let definition = self
                 .definition(step.tool.as_deref().unwrap_or_default(), &exposed)
                 .ok_or_else(|| Error::Conflict("保存的策略引用了当前不可用的工具".into()))?;
-            if step
-                .provider_version
-                .as_ref()
-                .zip(definition.provider_version.as_ref())
-                .is_some_and(|(bound, current)| bound != current)
+            if let Some(saved) = &step.execution
+                && !operation::task::compatible_effect(saved, &definition.execution)
             {
-                return Err(Error::Conflict(
-                    "保存的策略依赖的工具契约已变化，需要重新保存".into(),
-                ));
+                return Err(Error::Conflict("保存的策略所需的操作权限已变化".into()));
             }
             if !crate::extension::validate(&step.arguments, &definition.input_schema, "$")
                 .is_empty()

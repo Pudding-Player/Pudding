@@ -116,16 +116,10 @@ impl<'a> TaskExecutor<'a> {
         run: &'a mut Run,
     ) -> Self {
         let deadline = unix_now().saturating_add(revision.limits.max_seconds);
-        let exposed = if matches!(
-            run.source,
-            crate::runtime::types::RunSource::BoundWorkflow { .. }
-        ) {
-            super::task_store::tool_names(&revision.nodes)
-                .into_iter()
-                .collect()
-        } else {
-            HashSet::new()
-        };
+        // 仅向这次确定性执行提供已绑定的名称，不改变对话或新建任务的可见范围。
+        let exposed = super::task_store::tool_names(&revision.nodes)
+            .into_iter()
+            .collect();
         Self {
             supervisor,
             policy,
@@ -146,63 +140,11 @@ impl<'a> TaskExecutor<'a> {
         }
     }
 
-    /// 预检：检查依赖与契约版本，不做任何外部写入。
+    /// 预检只核对绑定的操作、参数和执行权限，不做任何外部写入。
     pub async fn preflight(&self) -> Result<()> {
-        let definitions = if matches!(
-            self.run.source,
-            crate::runtime::types::RunSource::BoundWorkflow { .. }
-        ) {
-            self.supervisor.execution_tool_definitions()
-        } else {
-            self.supervisor.tool_definitions()
-        };
-        let mut missing: Vec<String> = Vec::new();
-        for node in flatten(&self.revision.nodes) {
-            let tool = match node {
-                TaskNode::Tool(tool) => tool,
-                TaskNode::Wait(wait) => match &wait.probe {
-                    Some(probe) => probe,
-                    None => continue,
-                },
-                _ => continue,
-            };
-            let Some(name) = tool.tool.as_deref() else {
-                return Err(Error::Conflict(format!(
-                    "步骤「{}」没有绑定工具",
-                    tool.title
-                )));
-            };
-            let Some(definition) = definitions.iter().find(|entry| entry.name == name) else {
-                if !missing.iter().any(|entry| entry == name) {
-                    missing.push(name.to_owned());
-                }
-                continue;
-            };
-            if let (Some(bound), Some(current)) =
-                (&tool.provider_version, &definition.provider_version)
-                && bound != current
-            {
-                return Err(Error::Conflict(format!(
-                    "步骤「{}」依赖的工具契约已变化，需要重新验证任务",
-                    tool.title
-                )));
-            }
-            if let Some(execution) = &tool.execution
-                && execution.effect != definition.execution.effect
-            {
-                return Err(Error::Conflict(format!(
-                    "步骤「{}」记录的执行效果与当前工具不一致",
-                    tool.title
-                )));
-            }
-        }
-        if !missing.is_empty() {
-            return Err(Error::Conflict(
-                crate::extension::providers::missing_plugin_issue(
-                    &missing,
-                    &self.supervisor.introduced_providers(),
-                ),
-            ));
+        let tools = self.supervisor.execution_tool_definitions();
+        if let Some((_, issue)) = self.revision.binding_issue(&tools) {
+            return Err(Error::Conflict(issue.message));
         }
         Ok(())
     }
@@ -704,10 +646,11 @@ impl<'a> TaskExecutor<'a> {
         attempt: u32,
     ) -> Result<Value> {
         if let crate::runtime::types::RunSource::BoundWorkflow { scope_hash, .. } = &self.run.source
-            && super::task::bound_fingerprint(
+            && !super::task::matches_bound_fingerprint(
                 self.revision,
                 &self.supervisor.execution_tool_definitions(),
-            )? != *scope_hash
+                scope_hash,
+            )?
         {
             return Err(Error::Conflict(
                 "本次固定任务的执行范围或工具契约已经变化".into(),
