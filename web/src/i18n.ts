@@ -837,7 +837,8 @@ const en: Dict = {
     memoryActivity: "Memory",
     stopped: "Stopped",
     process: "Activity",
-    processTools: (n: number) => `Activity (${n} tool ${n === 1 ? "call" : "calls"})`,
+    processTools: (n: number) =>
+      `Activity (${n} tool ${n === 1 ? "call" : "calls"})`,
     analyzedFor: (seconds: number) => `Analyzed for ${seconds}s`,
     phases: {
       requesting: "Waiting for the model",

@@ -1,0 +1,36 @@
+name: mirror-source
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: pudding-source-mirror
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'Pudding-Player/Pudding' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TEMP: ${{ github.workspace }}/target/tmp
+      TMP: ${{ github.workspace }}/target/tmp
+      TMPDIR: ${{ github.workspace }}/target/tmp
+      NODE_DISABLE_COMPILE_CACHE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: mkdir -p "$TMPDIR"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 同步 main 到 CNB 并回读提交
+        env:
+          CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}
+        run: node scripts/sync-cnb.mjs

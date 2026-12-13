@@ -49,13 +49,14 @@
   /* 用图标和文字的可见轮廓对齐，保持页签总宽度。 */
   --settings-tab-optical-offset: 1px;
   padding-block: 0 1px;
-  padding-inline:
-    calc(13px - var(--settings-tab-optical-offset))
+  padding-inline: calc(13px - var(--settings-tab-optical-offset))
     calc(13px + var(--settings-tab-optical-offset));
   line-height: 20px;
 }
 
-.settings-nav .sd-tabs > button:is([data-tab-id="bridge"], [data-tab-id="sponsor"]) {
+.settings-nav
+  .sd-tabs
+  > button:is([data-tab-id="bridge"], [data-tab-id="sponsor"]) {
   --settings-tab-optical-offset: 2px;
 }
 

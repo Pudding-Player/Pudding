@@ -73,7 +73,11 @@
   "softwareSupport.download": { "lan": true },
   "softwareSupport.cancel": { "lan": true },
   "softwareSupport.setSourceEnabled": { "lan": true, "serialConfig": true },
-  "softwareSupport.removeSource": { "lan": true, "serialConfig": true, "timeoutMs": 120000 },
+  "softwareSupport.removeSource": {
+    "lan": true,
+    "serialConfig": true,
+    "timeoutMs": 120000
+  },
   "softwareSupport.connect": { "lan": true, "timeoutMs": 100000 },
   "softwareSupport.installConnection": { "lan": true, "timeoutMs": 310000 },
   "softwareSupport.savePreferences": { "lan": true },
