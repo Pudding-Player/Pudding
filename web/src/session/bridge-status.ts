@@ -12,7 +12,8 @@ export function applyBridgeStatus(
     current.baseUrl === next.baseUrl &&
     current.launchSilently === next.launchSilently &&
     current.stale === next.stale &&
-    current.error === next.error
+    current.error === next.error &&
+    JSON.stringify(current.connections) === JSON.stringify(next.connections)
   )
     return previous;
   return { ...previous, bridge: next };

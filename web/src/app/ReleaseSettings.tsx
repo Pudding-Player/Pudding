@@ -227,7 +227,8 @@ export function ReleaseSettings() {
   const busy = ["checking", "downloading", "installing"].includes(phase);
   const loading = !state && !loadError;
   const checkDisabled = busy || saving || loading;
-  useErrorMessage(busy ? null : error || state?.update?.error || loadError);
+  // 不在进入设置时重放上一次后台检查的错误。
+  useErrorMessage(busy ? null : error);
   const automatic = state?.automaticUpdates !== false;
   const selectedRoute = state?.route ?? "auto";
   const routeHints = {
@@ -302,7 +303,8 @@ export function ReleaseSettings() {
           ? api.releaseDownload()
           : api.releaseCheck());
         setState(next);
-        if (operation === "checking") {
+        if (next.update?.error) setError(next.update.error);
+        else if (operation === "checking") {
           if (next.release) setReviewedRelease(releaseKey(next.release));
           else message.success(text.latest);
         }

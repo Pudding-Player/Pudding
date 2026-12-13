@@ -1,13 +1,13 @@
+import { pluginCopy, pluginError } from "../../ipc/plugin-display";
 import { ExtensionList, ExtensionRow } from "@pudding/ui";
 import { SearchField, EmptyState, FormField } from "@pudding/ui";
 import { Button, Dialog } from "@pudding/ui";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import "./ExtensionsPage.css";
 import { api, canPickImportDirectory } from "../../ipc/api";
-import { useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
+import { useMessage } from "@pudding/ui/overlay/Message";
 import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
 import { PluginIcon, PlusIcon } from "@pudding/ui/icons";
-import { readError } from "../../session";
 import type { Bootstrap } from "../../ipc/types";
 import { MotionSwitch } from "@pudding/ui/controls/MotionSwitch";
 import { SlidingTabs } from "@pudding/ui/controls/SlidingTabs";
@@ -77,7 +77,7 @@ export function ExtensionsPage({
       const directory = await api.pickImportDirectory(currentTab, path);
       if (directory) setPath(directory);
     } catch (reason) {
-      message.error(readError(reason));
+      message.error(pluginError(reason));
     } finally {
       setPicking(false);
     }
@@ -90,7 +90,7 @@ export function ExtensionsPage({
       await reload();
       return true;
     } catch (reason) {
-      message.error(readError(reason));
+      message.error(pluginError(reason));
       return false;
     } finally {
       setBusy(false);
@@ -120,10 +120,10 @@ export function ExtensionsPage({
       : bootstrap.plugins.map((plugin) => ({
           id: plugin.manifest.id,
           name: plugin.manifest.name,
-          description: plugin.manifest.description ?? "",
+          description: pluginCopy(plugin.manifest.description ?? ""),
           enabled: plugin.configuredEnabled ?? plugin.status === "enabled",
           available: plugin.status === "enabled",
-          unavailableReason: plugin.error ?? "",
+          unavailableReason: plugin.error ? pluginError(plugin.error) : "",
           meta: plugin.host ? t.extensions.bundled : plugin.manifest.version,
           detail: plugin.host
             ? ""
@@ -133,9 +133,9 @@ export function ExtensionsPage({
                     providerOfTool(tool.name, tool.source) ===
                     plugin.manifest.id,
                 )
-                .map((tool) => tool.description || tool.name)
+                .map((tool) => pluginCopy(tool.description || tool.name))
                 .join("\n\n"),
-          error: plugin.error ?? "",
+          error: plugin.error ? pluginError(plugin.error) : "",
           host: plugin.host === true,
           icon: plugin.icon,
           softwareSupport: plugin.softwareSupport === true,
@@ -157,7 +157,7 @@ export function ExtensionsPage({
       else await api.setPluginEnabled(id, enabled);
       await reload();
     } catch (reason) {
-      message.error(readError(reason));
+      message.error(pluginError(reason));
     } finally {
       pending.current.delete(key);
       setToggling((current) => {
@@ -174,7 +174,7 @@ export function ExtensionsPage({
         .reloadExtensions()
         .then(() => (cancelled ? undefined : reload()))
         .catch((reason) => {
-          if (!cancelled) message.error(readError(reason));
+          if (!cancelled) message.error(pluginError(reason));
         });
     };
     scan();
@@ -187,7 +187,6 @@ export function ExtensionsPage({
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [reload]);
-  useErrorMessage(open && !install ? current?.error : undefined, current?.id);
   // 与宿主的加载顺序一致，同 ID 只使用先登记的插件。
   const pluginById = (id: string) =>
     bootstrap.plugins.find((plugin) => plugin.manifest.id === id);

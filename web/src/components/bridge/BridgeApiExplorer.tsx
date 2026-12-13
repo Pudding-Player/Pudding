@@ -2,7 +2,7 @@ import { SearchField } from "@pudding/ui";
 import { Badge } from "@pudding/ui";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../ipc/api";
-import { readError } from "../../session";
+import { pluginError, pluginCopy } from "../../ipc/plugin-display";
 import { useMessage } from "@pudding/ui/overlay/Message";
 import { Select } from "@pudding/ui/controls/Select";
 import type {
@@ -38,6 +38,7 @@ export function BridgeApiExplorer({
   const [selected, setSelected] = useState<BridgeMethodDetail>();
   const message = useMessage();
   const [busy, setBusy] = useState(true);
+  const [unavailable, setUnavailable] = useState(false);
   const generation = useRef(0);
   const selectionGeneration = useRef(0);
   const root = useRef<HTMLDivElement>(null);
@@ -51,11 +52,15 @@ export function BridgeApiExplorer({
         .bridgeCatalog(providerId, query, group)
         .then((result) => {
           if (revision !== generation.current) return;
+          setUnavailable(false);
           setCatalog(result);
           setItems(result.items ?? result.methods ?? []);
         })
-        .catch((reason) => {
-          if (revision === generation.current) message.error(readError(reason));
+        .catch(() => {
+          if (revision !== generation.current) return;
+          setItems([]);
+          setCatalog(undefined);
+          setUnavailable(true);
         })
         .finally(() => {
           if (revision === generation.current) setBusy(false);
@@ -81,7 +86,7 @@ export function BridgeApiExplorer({
       }
     } catch (reason) {
       if (revision === selectionGeneration.current)
-        message.error(readError(reason));
+        message.error(pluginError(reason));
     }
   };
   const more = async () => {
@@ -102,7 +107,7 @@ export function BridgeApiExplorer({
         ...(result.items ?? result.methods ?? []),
       ]);
     } catch (reason) {
-      if (revision === generation.current) message.error(readError(reason));
+      if (revision === generation.current) message.error(pluginError(reason));
     } finally {
       if (revision === generation.current) setBusy(false);
     }
@@ -113,7 +118,9 @@ export function BridgeApiExplorer({
       <div className="bridge-api-navigation">
         <SubpageHeader
           title={
-            selected?.displayName ?? providerName + " " + t.bridge.methodCatalog
+            selected?.displayName
+              ? pluginCopy(selected.displayName)
+              : providerName + " " + t.bridge.methodCatalog
           }
           onBack={() => {
             if (selected) {
@@ -131,7 +138,7 @@ export function BridgeApiExplorer({
               <span className="muted">
                 {catalog && Number.isFinite(catalog.total)
                   ? t.bridge.methodsCount(catalog.total)
-                  : t.bridge.connectToView}
+                  : null}
               </span>
             )
           }
@@ -154,7 +161,7 @@ export function BridgeApiExplorer({
                   { value: "", label: t.bridge.allCategories },
                   ...(catalog?.groups ?? []).map((entry) => ({
                     value: entry.id,
-                    label: `${groups(t)[entry.id] ?? entry.id} (${entry.count})`,
+                    label: `${groups(t)[entry.id] ?? pluginCopy(entry.id)} (${entry.count})`,
                   })),
                 ]}
               />
@@ -166,13 +173,12 @@ export function BridgeApiExplorer({
       {selected ? (
         <article className="bridge-api-detail">
           <header>
-            <code>{selected.methodId}</code>
-            <p>{guide?.purpose ?? selected.summary}</p>
+            <p>{pluginCopy(guide?.purpose ?? selected.summary)}</p>
             <Badge>
               {selected.callable ? t.bridge.available : t.bridge.unavailable}
             </Badge>
             {selected.unavailableReason && (
-              <p className="muted">{selected.unavailableReason}</p>
+              <p className="muted">{pluginCopy(selected.unavailableReason)}</p>
             )}
           </header>
           {guide && (
@@ -181,7 +187,7 @@ export function BridgeApiExplorer({
                 <h3>{t.apiExplorer.purpose}</h3>
                 <ul>
                   {guide.whenToUse.map((line) => (
-                    <li key={line}>{line}</li>
+                    <li key={line}>{pluginCopy(line)}</li>
                   ))}
                 </ul>
               </section>
@@ -189,7 +195,7 @@ export function BridgeApiExplorer({
                 <h3>{t.apiExplorer.prerequisites}</h3>
                 <ul>
                   {guide.preconditions.map((line) => (
-                    <li key={line}>{line}</li>
+                    <li key={line}>{pluginCopy(line)}</li>
                   ))}
                 </ul>
               </section>
@@ -221,7 +227,7 @@ export function BridgeApiExplorer({
                               ? t.bridge.yes
                               : t.bridge.no}
                           </td>
-                          <td>{schema.description ?? "—"}</td>
+                          <td>{pluginCopy(schema.description ?? "—")}</td>
                         </tr>
                       ),
                     )}
@@ -233,6 +239,7 @@ export function BridgeApiExplorer({
             )}
             <details>
               <summary>{t.apiExplorer.paramsDetail}</summary>
+              <code>{selected.methodId}</code>
               <pre>{JSON.stringify(selected.inputSchema, null, 2)}</pre>
             </details>
           </section>
@@ -240,8 +247,8 @@ export function BridgeApiExplorer({
             <>
               <section>
                 <h3>{t.apiExplorer.returns}</h3>
-                <p>{guide.resultMeaning}</p>
-                <p>{guide.verification}</p>
+                <p>{pluginCopy(guide.resultMeaning)}</p>
+                <p>{pluginCopy(guide.verification)}</p>
                 <details>
                   <summary>{t.apiExplorer.returnShape}</summary>
                   <pre>{JSON.stringify(selected.outputSchema, null, 2)}</pre>
@@ -251,10 +258,10 @@ export function BridgeApiExplorer({
                 <h3>{t.apiExplorer.impact}</h3>
                 <ul>
                   {guide.sideEffects.map((line) => (
-                    <li key={line}>{line}</li>
+                    <li key={line}>{pluginCopy(line)}</li>
                   ))}
                 </ul>
-                <p>{guide.rollback}</p>
+                <p>{pluginCopy(guide.rollback)}</p>
               </section>
               <section>
                 <h3>{t.apiExplorer.examples}</h3>
@@ -269,7 +276,7 @@ export function BridgeApiExplorer({
                 ))}
               </section>
               <footer className="muted">
-                {t.apiExplorer.source(guide.documentationSource)}
+                {t.apiExplorer.source(pluginCopy(guide.documentationSource))}
                 {guide.sourceReference ? ` (${guide.sourceReference})` : ""}
               </footer>
             </>
@@ -300,12 +307,13 @@ export function BridgeApiExplorer({
                 onClick={() => void inspect(item.methodId)}
               >
                 <span>
-                  <strong>{item.displayName ?? item.methodId}</strong>
-                  <code>{item.methodId}</code>
-                  <p>{item.summary}</p>
+                  <strong>
+                    {pluginCopy(item.displayName ?? item.methodId)}
+                  </strong>
+                  <p>{pluginCopy(item.summary)}</p>
                   {item.whenToUse?.[0] && (
                     <small className="bridge-api-use">
-                      {t.apiExplorer.applies(item.whenToUse[0])}
+                      {t.apiExplorer.applies(pluginCopy(item.whenToUse[0]))}
                     </small>
                   )}
                 </span>
@@ -320,7 +328,11 @@ export function BridgeApiExplorer({
             ))}
           </div>
           {!busy && !items.length && (
-            <p className="empty-note">{t.apiExplorer.noneFound}</p>
+            <p className="empty-note">
+              {unavailable
+                ? t.apiExplorer.unavailable
+                : t.apiExplorer.noneFound}
+            </p>
           )}
           {busy && (
             <p className="bridge-api-status" role="status">

@@ -1,4 +1,4 @@
-import { useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
+import { useMessage } from "@pudding/ui/overlay/Message";
 import { useEffect, useRef, useState } from "react";
 import { Button, Dialog, IconButton, MotionSwitch } from "@pudding/ui";
 import { ConfirmDialog } from "@pudding/ui/overlay/ConfirmDialog";
@@ -11,7 +11,7 @@ import type {
   SoftwareSource,
   SoftwareSupportStatus,
 } from "../../ipc/types";
-import { readError } from "../../session";
+import { pluginError, pluginCopy } from "../../ipc/plugin-display";
 import { PluginIcon, TrashIcon } from "@pudding/ui/icons";
 import "./SoftwareSupportDialog.css";
 
@@ -48,7 +48,6 @@ export function SoftwareSupportDialog({
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState("");
   const message = useMessage();
-  useErrorMessage(open ? loadError : undefined);
   const current =
     status?.packages.find((item) => item.current) ??
     status?.packages.find((item) => item.repository);
@@ -100,7 +99,7 @@ export function SoftwareSupportDialog({
         }
       })
       .catch((reason) => {
-        if (active) setLoadError(readError(reason));
+        if (active) setLoadError(pluginError(reason));
       });
     return () => {
       active = false;
@@ -119,7 +118,7 @@ export function SoftwareSupportDialog({
           setStatus(value);
         }
       } catch (reason) {
-        if (active) setLoadError(readError(reason));
+        if (active) setLoadError(pluginError(reason));
       } finally {
         if (active) timer = setTimeout(tick, 950);
       }
@@ -131,16 +130,25 @@ export function SoftwareSupportDialog({
     };
   }, [app, downloading, open]);
 
-  async function act(action: () => Promise<unknown>, next?: typeof view) {
+  async function act(
+    action: () => Promise<unknown>,
+    next?: typeof view,
+    fallback?: string,
+  ) {
     if (busy) return;
     setBusy(true);
     message.dismiss();
     try {
       await action();
-      setStatus(await api.softwareSupport(app));
       if (next) setView(next);
+      try {
+        setStatus(await api.softwareSupport(app));
+        setLoadError("");
+      } catch (reason) {
+        setLoadError(pluginError(reason));
+      }
     } catch (reason) {
-      message.error(readError(reason));
+      message.error(pluginError(reason, fallback));
     } finally {
       setBusy(false);
     }
@@ -215,10 +223,14 @@ export function SoftwareSupportDialog({
   };
   const connection = status?.connected ? "已连接" : "未连接";
   const connect = () =>
-    act(async () => {
-      await api.connectSoftware(app);
-      await onRefresh();
-    }, "detail");
+    act(
+      async () => {
+        await api.connectSoftware(app);
+        await onRefresh();
+      },
+      "detail",
+      "连接失败，请确认软件已打开后重试。",
+    );
   const openSettings = () => {
     setPreferences(status?.preferences);
     message.dismiss();
@@ -236,7 +248,7 @@ export function SoftwareSupportDialog({
                   ? "插件已停用"
                   : status.pluginLoaded
                     ? "插件已就绪"
-                    : "请先启动连接服务，再重新连接。"}
+                    : "请先打开软件，再重新连接。"}
               </p>
             </div>
             {enabled && (
@@ -347,7 +359,10 @@ export function SoftwareSupportDialog({
             {current && progress(current)}
             {current?.download?.state === "failed" && (
               <p role="status" className="muted">
-                {current.download.message ?? "下载失败，请稍后重试。"}
+                {pluginError(
+                  current.download.message,
+                  "下载失败，请稍后重试。",
+                )}
               </p>
             )}
           </section>
@@ -365,12 +380,22 @@ export function SoftwareSupportDialog({
                   {
                     id: "autoConnect",
                     label: "自动连接",
-                    note: "连接已运行的软件。",
+                    note: "打开 Pudding 时尝试连接此软件。",
                   },
+                ],
+              },
+              {
+                title: "连接时",
+                fields: [
                   {
                     id: "launch",
                     label: "软件未运行时启动",
-                    note: "等待软件就绪后连接。",
+                    note: "手动连接和自动连接都使用此设置。",
+                  },
+                  {
+                    id: "launchSilently",
+                    label: "后台启动",
+                    note: "由 Pudding 启动时不显示软件窗口。",
                   },
                 ],
               },
@@ -395,35 +420,48 @@ export function SoftwareSupportDialog({
                 ],
               },
             ] as const
-          ).map((group) => (
-            <section key={group.title} className="software-preferences">
-              <h3>{group.title}</h3>
-              {group.fields.map(({ id, label, note }) => (
-                <div className="software-row" key={id}>
-                  <div>
-                    <strong>{label}</strong>
-                    <p className="muted">{note}</p>
-                  </div>
-                  <Switch
-                    label={label}
-                    checked={preferences[id]}
-                    disabled={
-                      busy || (id === "launch" && !preferences.autoConnect)
-                    }
-                    onChange={(checked) =>
-                      setPreferences({ ...preferences, [id]: checked })
-                    }
-                  />
-                </div>
-              ))}
-            </section>
-          ))}
+          )
+            .filter(
+              (group) =>
+                group.fields[0].id !== "launch" ||
+                status?.supportsLaunch !== false,
+            )
+            .map((group) => (
+              <section key={group.title} className="software-preferences">
+                <h3>{group.title}</h3>
+                {group.fields
+                  .filter(
+                    ({ id }) =>
+                      id !== "launchSilently" ||
+                      typeof preferences.launchSilently === "boolean",
+                  )
+                  .map(({ id, label, note }) => (
+                    <div className="software-row" key={id}>
+                      <div>
+                        <strong>{label}</strong>
+                        <p className="muted">{note}</p>
+                      </div>
+                      <Switch
+                        label={label}
+                        checked={preferences[id] === true}
+                        disabled={
+                          busy ||
+                          (id === "launchSilently" && !preferences.launch)
+                        }
+                        onChange={(checked) =>
+                          setPreferences({ ...preferences, [id]: checked })
+                        }
+                      />
+                    </div>
+                  ))}
+              </section>
+            ))}
         {status?.connectionPending ? (
-          <p>连接组件已下载，重新启动 Pudding 后生效。</p>
+          <p>插件更新已下载，重新启动 Pudding 后生效。</p>
         ) : (
           status?.connectionUpdate && (
             <div className="software-row software-update">
-              <strong>连接组件有可用更新</strong>
+              <strong>插件有可用更新</strong>
               <Button
                 disabled={busy}
                 onClick={() => {
@@ -596,7 +634,11 @@ export function SoftwareSupportDialog({
             )}
           </>
         }
-        description={view === "detail" ? product.description : undefined}
+        description={
+          view === "detail" && product.description
+            ? pluginCopy(product.description)
+            : undefined
+        }
         dismissible={!busy}
         onClose={close}
         footer={footer[view]}

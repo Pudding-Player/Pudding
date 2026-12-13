@@ -107,6 +107,7 @@
 }
 
 .bridge-feature:disabled {
+  opacity: 1;
   color: var(--muted);
   background: var(--subtle);
 }

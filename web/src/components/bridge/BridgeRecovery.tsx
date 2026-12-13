@@ -1,7 +1,7 @@
 import { Button, SearchField } from "@pudding/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../ipc/api";
-import { readError } from "../../session";
+import { pluginError, pluginCopy } from "../../ipc/plugin-display";
 import { Dialog } from "@pudding/ui/overlay/Dialog";
 import { useMessage } from "@pudding/ui/overlay/Message";
 import { SlidingTabs } from "@pudding/ui/controls/SlidingTabs";
@@ -91,7 +91,7 @@ export function BridgeRecovery({
       setRunningTargets(result.runningTargets ?? []);
       return result.records;
     } catch (reason) {
-      if (current === listSequence.current) message.error(readError(reason));
+      if (current === listSequence.current) message.error(pluginError(reason));
     } finally {
       if (current === listSequence.current) setLoading(false);
     }
@@ -169,7 +169,7 @@ export function BridgeRecovery({
         })
         .catch((reason) => {
           if (current === sequence.current)
-            previewMessage.error(readError(reason));
+            previewMessage.error(pluginError(reason));
         })
         .finally(() => {
           if (current === sequence.current) setPreviewing(false);
@@ -239,7 +239,7 @@ export function BridgeRecovery({
           : undefined,
       );
     } catch (reason) {
-      previewMessage.error(readError(reason));
+      previewMessage.error(pluginError(reason));
       setPreview(undefined);
     } finally {
       setRestoring(false);
@@ -327,7 +327,7 @@ export function BridgeRecovery({
                     {record.configPath}
                   </small>
                 )}
-                {record.reason && <p>{record.reason}</p>}
+                {record.reason && <p>{pluginCopy(record.reason)}</p>}
               </div>
               <Button
                 variant="secondary"
@@ -428,7 +428,7 @@ export function BridgeRecovery({
         )}
         {preview?.reason && (
           <p className="recovery-blocker" role="status">
-            {preview.reason}
+            {pluginCopy(preview.reason)}
           </p>
         )}
         {selected && (

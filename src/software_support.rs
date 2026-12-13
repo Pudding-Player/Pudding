@@ -27,6 +27,8 @@ const MAX_TREE: u64 = 4 * MAX_ARCHIVE;
 pub(crate) struct Preferences {
     pub(crate) auto_connect: bool,
     pub(crate) launch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) launch_silently: Option<bool>,
     pub(crate) reconnect: bool,
     pub(crate) close_launched: bool,
 }

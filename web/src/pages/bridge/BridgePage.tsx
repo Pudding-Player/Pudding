@@ -1,13 +1,10 @@
 import { Button, MotionSwitch } from "@pudding/ui";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../ipc/api";
-import { readError } from "../../session";
-import type {
-  Bootstrap,
-  PluginConnectionStatus,
-  PluginInfo,
-} from "../../ipc/types";
-import { useErrorMessage, useMessage } from "@pudding/ui/overlay/Message";
+import { bridgeConnected, connectionPlugins } from "../../ipc/providers";
+import { pluginError } from "../../ipc/plugin-display";
+import type { Bootstrap } from "../../ipc/types";
+import { useMessage } from "@pudding/ui/overlay/Message";
 import { Select } from "@pudding/ui/controls/Select";
 import { SettingRow } from "@pudding/ui/controls/SettingRow";
 import { BridgeIcon, ChevronIcon, HistoryIcon } from "@pudding/ui/icons";
@@ -16,10 +13,6 @@ import { BridgeApiExplorer } from "../../components/bridge/BridgeApiExplorer";
 import "./BridgePage.css";
 import { useT } from "../../i18n";
 
-/** 声明了 status 操作的插件才能在这里管理连接。 */
-function reportsStatus(plugin: PluginInfo) {
-  return plugin.controls?.includes("status") === true;
-}
 const recoveryControls = [
   "recoveryList",
   "recoveryStatus",
@@ -31,7 +24,6 @@ const catalogControls = ["catalog", "describe"];
 function declares(controls: string[], required: string[]) {
   return required.every((action) => controls.includes(action));
 }
-const manifestName = (plugin: PluginInfo) => plugin.manifest.name;
 
 export function BridgePage({
   bootstrap,
@@ -43,15 +35,12 @@ export function BridgePage({
   const t = useT();
   const message = useMessage();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [statuses, setStatuses] = useState<
-    Record<string, PluginConnectionStatus>
-  >({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
   const [page, setPage] = useState<"root" | "recovery" | "catalog">("root");
-  // 每次请求取一个序号；切换插件后，较早请求的结果直接丢弃。
+  // 离开页面后不再显示先前操作的提示。
   const sequence = useRef(0);
-  const candidates = bootstrap.plugins.filter(reportsStatus);
+  const candidates = connectionPlugins(bootstrap);
   const selected =
     candidates.find((plugin) => plugin.manifest.id === selectedId) ??
     candidates[0];
@@ -61,58 +50,57 @@ export function BridgePage({
   const canDisconnect = controls.includes("disconnect");
   const canRecover = declares(controls, recoveryControls);
   const canBrowse = declares(controls, catalogControls);
-  const status = selectedKey ? statuses[selectedKey] : undefined;
+  // 仅使用应用已有的状态快照。进入页面、切换软件都不会发起连接。
+  const status = selectedKey
+    ? bootstrap.bridge.connections?.[selectedKey]
+    : undefined;
   const busy = Boolean(selectedKey) && busyId === selectedKey;
-  const connected = status?.connected === true;
-  useErrorMessage(!busy && status && !connected ? status.reason : undefined);
-  useEffect(() => {
-    void reload();
-  }, [reload]);
-
-  // 序号对得上才写入：切换插件或发起新操作后，较早请求的结果直接丢弃。
-  const readStatus = async (id: string, ticket: number) => {
-    try {
-      const next = await api.pluginControl<PluginConnectionStatus>(
-        id,
-        "status",
-        {},
-      );
-      if (ticket === sequence.current)
-        setStatuses((previous) => ({ ...previous, [id]: next }));
-    } catch (reason) {
-      if (ticket === sequence.current)
-        setStatuses((previous) => ({
-          ...previous,
-          [id]: { connected: false, reason: readError(reason) },
-        }));
-    }
-  };
+  const connected =
+    status?.connected ??
+    (candidates.length === 1 && bridgeConnected(bootstrap.bridge));
+  useEffect(
+    () => () => {
+      sequence.current++;
+    },
+    [],
+  );
 
   const act = async (action: "connect" | "disconnect") => {
-    if (!selectedKey) return;
-    const id = selectedKey;
+    if (!selectedKey || busyId) return;
     const ticket = ++sequence.current;
-    setBusyId(id);
+    setBusyId(selectedKey);
     setDisconnecting(action === "disconnect");
     message.dismiss();
     try {
-      await api.pluginControl(id, action, {});
+      if (action === "connect") {
+        await api.connectSoftware(selectedKey);
+      } else {
+        const result = await api.pluginControl<{ connected?: boolean }>(
+          selectedKey,
+          action,
+        );
+        if (result?.connected === true)
+          throw new Error(t.connection.disconnectFailed);
+      }
+      if (ticket === sequence.current) await reload();
     } catch (reason) {
-      if (ticket === sequence.current) message.error(readError(reason));
+      if (ticket === sequence.current) {
+        message.error(
+          pluginError(
+            reason,
+            action === "connect"
+              ? t.connection.failed
+              : t.connection.disconnectFailed,
+          ),
+        );
+      }
     } finally {
       if (ticket === sequence.current) {
         setBusyId(null);
         setDisconnecting(false);
-        void readStatus(id, ++sequence.current);
       }
     }
   };
-
-  useEffect(() => {
-    if (!selectedKey) return;
-    void readStatus(selectedKey, ++sequence.current);
-    // 换到另一个插件时读取；操作完成后由操作自己刷新。
-  }, [selectedKey]);
 
   // 子页只属于当前提供方；按提供方重建，换提供方时不沿用上一家的数据。
   if (selected && page === "recovery" && canRecover) {
@@ -125,12 +113,12 @@ export function BridgePage({
       </MotionSwitch>
     );
   }
-  if (selected && page === "catalog" && canBrowse) {
+  if (selected && page === "catalog" && canBrowse && connected) {
     return (
       <MotionSwitch viewKey={selected.manifest.id + ":catalog"} kind="panel">
         <BridgeApiExplorer
           providerId={selected.manifest.id}
-          providerName={manifestName(selected)}
+          providerName={selected.manifest.name}
           onBack={() => setPage("root")}
         />
       </MotionSwitch>
@@ -164,11 +152,6 @@ export function BridgePage({
         ? t.bridge.reconnect
         : t.connection.connect;
   const buttonAction = connected && canDisconnect ? "disconnect" : "connect";
-  const detail = connected
-    ? status?.reason || t.connection.connectedDetail
-    : status
-      ? status.reason || t.connection.disconnectedDetail
-      : t.common.loading;
   const overview = (
     <div className="page-sheet bridge-page">
       <header className="bridge-overview" data-motion="panel">
@@ -188,7 +171,11 @@ export function BridgePage({
                 value: plugin.manifest.id,
                 label: plugin.manifest.name,
               }))}
-              onChange={setSelectedId}
+              onChange={(id) => {
+                setSelectedId(id);
+                setPage("root");
+                message.dismiss();
+              }}
             />
           </SettingRow>
         </section>
@@ -197,25 +184,18 @@ export function BridgePage({
         <div className="bridge-connection-row">
           <div>
             <strong>{connected ? t.nav.connected : t.nav.disconnected}</strong>
-            <span>{detail}</span>
           </div>
           {((connected && canDisconnect) || canConnect) && (
             <Button
               variant="primary"
-              disabled={busy || !status}
+              disabled={busy}
               onClick={() => void act(buttonAction)}
             >
               {buttonLabel}
             </Button>
           )}
         </div>
-        {status?.endpoint && (
-          <div className="bridge-endpoint">
-            <span>{t.bridge.addrLabel}</span>
-            <code>{status.endpoint}</code>
-          </div>
-        )}
-        {status?.version && (
+        {connected && status?.version && (
           <div className="bridge-endpoint">
             <span>{t.details.version}</span>
             <code>{status.version}</code>
@@ -241,11 +221,13 @@ export function BridgePage({
             <button
               type="button"
               className="bridge-feature"
+              disabled={!connected || busy}
               onClick={() => setPage("catalog")}
             >
               <BridgeIcon />
               <span>
                 <strong>{t.bridge.methodCatalog}</strong>
+                {!connected && <small>{t.bridge.connectToView}</small>}
               </span>
               <ChevronIcon />
             </button>

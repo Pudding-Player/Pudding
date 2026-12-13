@@ -61,6 +61,20 @@ pub struct AppController {
     bound_only: bool,
 }
 
+/// 仅向插件传递它在连接参数中明确声明的启动选项。
+struct ConnectionOptions {
+    start: bool,
+    silent: Option<bool>,
+}
+
+impl ConnectionOptions {
+    fn apply_defaults(&self, prefs: &mut crate::software_support::Preferences) {
+        prefs.launch_silently = self
+            .silent
+            .map(|default| prefs.launch_silently.unwrap_or(default));
+    }
+}
+
 impl AppController {
     pub fn shutdown(&self) {
         self.distribution.stop_background();
@@ -1401,18 +1415,7 @@ impl AppController {
                 )?;
                 return Ok(json!({"removed":true}));
             }
-            "softwareSupport.connect" => {
-                // 连接完全由该软件的提供方插件执行；只在用户已保存通用偏好时
-                // 转交其中的启动意愿，未保存时不传任何参数。
-                let saved = self.software_preferences(app).ok();
-                let arguments = match &saved {
-                    Some(prefs) => json!({"startIfNotRunning":prefs.launch}),
-                    None => json!({}),
-                };
-                let result = self.plugin_control_value(app, "connect", Some(&arguments))?;
-                self.remember_launched(app, saved.as_ref().map(|prefs| prefs.launch), &result);
-                return Ok(result);
-            }
+            "softwareSupport.connect" => return self.connect_provider(app, true),
             "softwareSupport.savePreferences" => {
                 let prefs: crate::software_support::Preferences =
                     serde_json::from_value(params["preferences"].clone())?;
@@ -1453,7 +1456,14 @@ impl AppController {
         state["managedConnection"] = json!(managed);
         state["pluginLoaded"] = json!(loaded);
         state["hostVersion"] = text("version").map_or(Value::Null, |version| json!(version));
-        state["preferences"] = serde_json::to_value(self.software_preferences(app)?)?;
+        let mut preferences = self.software_preferences(app)?;
+        if let Some(options) = self.connection_options(app) {
+            options.apply_defaults(&mut preferences);
+            state["supportsLaunch"] = json!(options.start);
+        } else {
+            state["supportsLaunch"] = json!(false);
+        }
+        state["preferences"] = serde_json::to_value(preferences)?;
         Ok(state)
     }
 
@@ -1471,6 +1481,7 @@ impl AppController {
                 Ok(crate::software_support::Preferences {
                     auto_connect: false,
                     launch: false,
+                    launch_silently: None,
                     reconnect: false,
                     close_launched: false,
                 })
@@ -1479,8 +1490,8 @@ impl AppController {
         }
     }
 
-    /// 已启用且同时声明了 status 与 connect 控制的提供方；由运行时插件表决定。
-    fn connection_providers(&self) -> Vec<String> {
+    /// 只读状态也适用于没有连接操作的插件。自动操作只选能发起连接的插件。
+    fn connection_providers(&self, require_connect: bool) -> Vec<String> {
         self.extensions
             .read()
             .unwrap()
@@ -1490,7 +1501,7 @@ impl AppController {
             .filter(|plugin| {
                 plugin.state == PluginState::Enabled
                     && plugin.manifest.controls.contains_key("status")
-                    && plugin.manifest.controls.contains_key("connect")
+                    && (!require_connect || plugin.manifest.controls.contains_key("connect"))
             })
             .map(|plugin| plugin.manifest.id.clone())
             .collect()
@@ -1511,52 +1522,50 @@ impl AppController {
             })
     }
 
-    /// 提供方的连接状态；提供方报告失败时按未连接处理并保留它给出的原因。
-    fn provider_status(&self, id: &str) -> Value {
-        self.plugin_control_value(id, "status", None)
-            .unwrap_or_else(|error| {
-                json!({
-                    "connected":false,
-                    "reason":error.user_message(),
-                })
-            })
+    fn connection_options(&self, id: &str) -> Option<ConnectionOptions> {
+        let (registry, name) = self
+            .extensions
+            .read()
+            .unwrap()
+            .plugins
+            .control(id, "connect")?;
+        let schema = registry.tool(&name)?.definition().input_schema;
+        let properties = &schema["properties"];
+        let boolean = |name: &str| properties[name]["type"] == "boolean";
+        Some(ConnectionOptions {
+            start: boolean("startIfNotRunning"),
+            silent: boolean("launchSilently").then(|| {
+                properties["launchSilently"]["default"]
+                    .as_bool()
+                    .unwrap_or(false)
+            }),
+        })
     }
 
-    /// 兼容入口：汇总已启用提供方的 status，生成界面仍在读的通用连接状态。
+    /// 状态查询只读。连接页和侧栏共享这一份快照，未连接不产生错误通知。
     fn connection_status(&self) -> Value {
-        let mut status = json!({"enabled":false,"connected":false,"baseUrl":"","error":null});
-        for id in self.connection_providers() {
-            status["enabled"] = json!(true);
-            let provider = self.provider_status(&id);
-            let text = |key: &str| {
-                provider
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .filter(|text| !text.is_empty())
-                    .map(str::to_owned)
-            };
-            if provider.get("connected").and_then(Value::as_bool) == Some(true) {
-                // 任一提供方连上即为已连接：地址取第一个连上的，并清掉此前
-                // 记下的未连接原因；之后的提供方失败不改写这个结果。
-                if status["connected"] != true {
-                    status["connected"] = json!(true);
-                    status["baseUrl"] = json!(text("endpoint").unwrap_or_default());
+        let mut connections = serde_json::Map::new();
+        let mut endpoint = None;
+        for id in self.connection_providers(false) {
+            let state = self.plugin_control_value(&id, "status", None).ok();
+            let connected = state.as_ref().is_some_and(|s| s["connected"] == true);
+            let mut view = json!({"connected": connected});
+            if let Some(info) = state.as_ref().filter(|_| connected) {
+                endpoint.get_or_insert_with(|| info["endpoint"].as_str().unwrap_or("").to_owned());
+                if let Some(version) = info["version"].as_str().filter(|v| !v.is_empty()) {
+                    view["version"] = json!(version);
                 }
-                status["error"] = Value::Null;
-            } else if status["connected"] != true && status["error"].is_null() {
-                status["error"] =
-                    json!(text("reason").unwrap_or_else(|| "软件尚未连接。".to_owned()));
             }
+            connections.insert(id, view);
         }
-        status
+        json!({"enabled":!connections.is_empty(),"connected":endpoint.is_some(),
+            "baseUrl":endpoint.unwrap_or_default(),"error":null,"connections":connections})
     }
 
     /// 记住本轮由应用拉起的软件：只有本次带了启动意愿、且提供方明确回执
     /// 已拉起时才登记，不凭请求推断。
-    fn remember_launched(&self, id: &str, requested_launch: Option<bool>, result: &Value) {
-        if requested_launch == Some(true)
-            && result.get("launched").and_then(Value::as_bool) == Some(true)
-        {
+    fn remember_launched(&self, id: &str, requested_launch: bool, result: &Value) {
+        if requested_launch && result.get("launched").and_then(Value::as_bool) == Some(true) {
             let mut launched = self.launched.lock().unwrap();
             if !launched.iter().any(|item| item == id) {
                 launched.push(id.to_owned());
@@ -1567,20 +1576,37 @@ impl AppController {
     /// 请求一个提供方连接。`start_if_not_running` 为假时绝不拉起软件，
     /// 只由提供方按现场情况接入；返回提供方的真实结果。
     pub fn connect_provider(&self, id: &str, start_if_not_running: bool) -> Result<Value> {
-        let requested = self
-            .software_preferences(id)
-            .ok()
-            .map(|prefs| prefs.launch && start_if_not_running);
-        let arguments = json!({"startIfNotRunning":requested == Some(true)});
+        let options = self
+            .connection_options(id)
+            .ok_or_else(|| Error::Tool("请先启用插件，再连接软件。".into()))?;
+        let mut prefs = self.software_preferences(id)?;
+        options.apply_defaults(&mut prefs);
+        let start = start_if_not_running && options.start && prefs.launch;
+        let mut arguments = json!({});
+        if options.start {
+            arguments["startIfNotRunning"] = json!(start);
+        }
+        if start && let Some(silent) = prefs.launch_silently {
+            arguments["launchSilently"] = json!(silent);
+        }
         let result = self.plugin_control_value(id, "connect", Some(&arguments))?;
-        self.remember_launched(id, requested, &result);
+        self.remember_launched(id, start, &result);
+        if result["connected"] == false {
+            return Err(Error::Tool(
+                result["reason"]
+                    .as_str()
+                    .filter(|reason| !reason.trim().is_empty())
+                    .unwrap_or("没有连上软件，请确认软件已打开后重试。")
+                    .to_owned(),
+            ));
+        }
         Ok(result)
     }
 
     /// 启动时的自动连接：对已保存自动连接偏好的提供方逐个发起，是否拉起
     /// 软件由同一份偏好里的启动意愿决定。返回每个提供方的结果供调用方记录。
     pub fn auto_connect(&self) -> Vec<(String, Result<Value>)> {
-        self.connection_providers()
+        self.connection_providers(true)
             .into_iter()
             .filter(|id| {
                 self.software_preferences(id)
@@ -1596,17 +1622,16 @@ impl AppController {
     /// 自动重连：只对已保存重连偏好、且提供方报告未连接的软件再次请求接入，
     /// 绝不主动拉起。
     pub fn auto_reconnect(&self) -> Vec<(String, Result<Value>)> {
-        self.connection_providers()
+        self.connection_providers(true)
             .into_iter()
             .filter(|id| {
                 self.software_preferences(id)
                     .is_ok_and(|prefs| prefs.reconnect)
             })
             .filter(|id| {
-                self.provider_status(id)
-                    .get("connected")
-                    .and_then(Value::as_bool)
-                    != Some(true)
+                // 用户主动断开时尊重插件返回的停用状态。查询失败也不触发启动。
+                self.plugin_control_value(id, "status", None)
+                    .is_ok_and(|status| status["connected"] == false && status["enabled"] != false)
             })
             .map(|id| {
                 let result = self.connect_provider(&id, false);

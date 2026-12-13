@@ -69,12 +69,8 @@ export function SettingsPage({
     api
       .trayState()
       .then((result) => setTrayEnabled(result.enabled))
-      .catch((reason: unknown) =>
-        message.error(
-          reason instanceof Error ? reason.message : String(reason),
-        ),
-      );
-  }, [message]);
+      .catch(() => setTrayEnabled(null));
+  }, []);
   const [editing, setEditing] = useState(false);
   const [configPath, setConfigPath] = useState(bootstrap.configPath);
   useEffect(() => setConfigPath(bootstrap.configPath), [bootstrap.configPath]);
@@ -85,12 +81,8 @@ export function SettingsPage({
       .then((result) => {
         if (result.path) setConfigPath(result.path);
       })
-      .catch((reason: unknown) =>
-        message.error(
-          reason instanceof Error ? reason.message : String(reason),
-        ),
-      );
-  }, [bootstrap.configPath, lan, message]);
+      .catch(() => undefined);
+  }, [bootstrap.configPath, lan]);
   return (
     <SettingsScope className="settings-layout">
       <div className="settings-column">

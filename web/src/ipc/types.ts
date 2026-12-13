@@ -77,6 +77,7 @@ export interface PluginConnectionStatus {
 export interface SoftwarePreferences {
   autoConnect: boolean;
   launch: boolean;
+  launchSilently?: boolean;
   reconnect: boolean;
   closeLaunched: boolean;
 }
@@ -101,6 +102,7 @@ export interface SoftwareSource {
 export interface SoftwareSupportStatus {
   sourceEnabled?: boolean;
   managedConnection?: boolean;
+  supportsLaunch?: boolean;
   pluginLoaded?: boolean;
   configured: boolean;
   packages: SoftwareSource[];
@@ -534,6 +536,7 @@ export interface Bootstrap {
   notifications: NotificationInfo[];
   permission: PermissionState;
   bridge: {
+    connections?: Record<string, PluginConnectionStatus>;
     enabled: boolean;
     connected: boolean;
     baseUrl: string;
