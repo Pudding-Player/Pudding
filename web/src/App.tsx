@@ -362,6 +362,15 @@ export default function App() {
             !task.sourceDeleted)),
     ) ?? [];
   const showShortcutEntry = page === "chat" && shortcuts.length > 0;
+  // 对话页的「快捷任务」列表只跟开关走；「任务详情」只跟用户点开的选中项走，
+  // 没有选中项的列表不随切页、历史导航带到快捷任务页。
+  const detailVisible =
+    selectedTask !== undefined &&
+    shortcuts.some((task) => task.id === selectedTask);
+  const panelOpen =
+    page === "tasks"
+      ? detailVisible
+      : showShortcutEntry && (detailsOpen || detailVisible);
 
   useEffect(() => {
     if (page === "chat" && detailsOpen && !showShortcutEntry) {
@@ -408,9 +417,13 @@ export default function App() {
     setDetailsOpen(false);
     visit({ page: "extensions", extensionsTab: "plugins" });
   };
+  const closeDetails = () => {
+    setSelectedTask(undefined);
+    setDetailsOpen(false);
+  };
   const openSchedule = (task: TaskSummary) => {
     setScheduleTask(task);
-    setDetailsOpen(false);
+    closeDetails();
     setPage("schedules");
   };
 
@@ -419,9 +432,7 @@ export default function App() {
       bootstrap={bootstrap}
       page={visiblePage}
       conversationId={conversation}
-      detailsOpen={
-        detailsOpen && (visiblePage === "tasks" || showShortcutEntry)
-      }
+      detailsOpen={panelOpen}
       details={
         <DetailsPanel
           key={visiblePage === "tasks" ? "tasks" : `chat:${conversation ?? ""}`}
@@ -433,7 +444,7 @@ export default function App() {
           onConnectTools={openTaskPlugins}
           onSchedule={openSchedule}
           reload={reload}
-          onClose={() => setDetailsOpen(false)}
+          onClose={closeDetails}
         />
       }
       onPage={(next) => {
@@ -448,8 +459,9 @@ export default function App() {
       onToggleDetails={
         showShortcutEntry
           ? () => {
-              if (!detailsOpen) setSelectedTask(undefined);
-              setDetailsOpen(!detailsOpen);
+              // 按侧栏的实际显示状态切换：关闭时一并清掉详情选中项。
+              setSelectedTask(undefined);
+              setDetailsOpen(!panelOpen);
             }
           : undefined
       }
@@ -501,10 +513,7 @@ export default function App() {
             onSchedule={openSchedule}
             reload={reload}
             onOpenConversation={openConversation}
-            onOpenTask={(task: TaskSummary) => {
-              setSelectedTask(task.id);
-              setDetailsOpen(true);
-            }}
+            onOpenTask={(task: TaskSummary) => setSelectedTask(task.id)}
             onConnectTools={openTaskPlugins}
           />
         ) : visiblePage === "schedules" ? (
