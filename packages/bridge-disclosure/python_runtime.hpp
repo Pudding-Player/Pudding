@@ -140,9 +140,9 @@ public:
         }
         auto found = bindings_.find(Text(args, L"methodId"));
         if (found == bindings_.end()) return Error("not_found", "当前宿主本体中没有此接口");
-        auto owner=ResolveOwner(view,found->second.contract,roots);Object current;
-        if(owner){auto name=Text(found->second.contract,L"name");auto operation=Text(found->second.contract,L"fieldOperation");current=operation.empty()?view.ApiContract(owner,name):view.ApiField(owner,name,view.ApiChild(owner,name));}
-        if(owner!=found->second.owner||Text(current,L"contractFingerprint")!=found->second.fingerprint){Build(view,roots);found=bindings_.find(Text(args,L"methodId"));if(found==bindings_.end())return Error("not_found","本体对象或方法已变化，请重新读取契约");}
+        auto owner=ResolveOwner(view,found->second.contract,roots);Object liveContract;
+        if(owner){auto name=Text(found->second.contract,L"name");auto operation=Text(found->second.contract,L"fieldOperation");liveContract=operation.empty()?view.ApiContract(owner,name):view.ApiField(owner,name,view.ApiChild(owner,name));}
+        if(owner!=found->second.owner||Text(liveContract,L"contractFingerprint")!=found->second.fingerprint){Build(view,roots);found=bindings_.find(Text(args,L"methodId"));if(found==bindings_.end())return Error("not_found","本体对象或方法已变化，请重新读取契约");}
         auto descriptor = Object::Parse(found->second.contract.Stringify()); Text(descriptor, L"catalogVersion", version_);
         if (route == "/runtime/describe") return descriptor;
         if (Text(args, L"catalogVersion") != version_) return Error("catalog_conflict", "本体对象或方法签名已变化，请重新读取契约");
