@@ -108,6 +108,7 @@ try {
   let statusCalls = 0;
   const bootstrap = () => ({
     configPath: "fixture/config.json",
+    onboarding: { aiSetupCompleted: true, usageGuideCompleted: true },
     models: [],
     skills: [],
     tools: [],
@@ -137,10 +138,13 @@ try {
     permission: { mode: "fullAccess", label: "允许执行", levels: [] },
     bridge: { ...offline, connected, error: bridgeError },
   });
-  await page.addInitScript(() => {
-    localStorage.setItem("pudding-version", "0.1.0");
+  const { version } = JSON.parse(
+    await fs.readFile(path.join(root, "package.json"), "utf8"),
+  );
+  await page.addInitScript((currentVersion) => {
+    localStorage.setItem("pudding-version", currentVersion);
     localStorage.setItem("pudding-locale", "zh");
-  });
+  }, version);
   await page.route("**/ipc", async (route) => {
     const request = route.request().postDataJSON();
     let result = {};
@@ -160,7 +164,8 @@ try {
   await page.goto(`http://127.0.0.1:${port}`);
   await page.waitForFunction(
     () =>
-      document.querySelector(".app-connection small")?.textContent === "未连接",
+      document.querySelector(".connection-dock-add") &&
+      !document.querySelector(".connection-dock-card"),
     undefined,
     { timeout: 7000 },
   );
@@ -171,7 +176,7 @@ try {
   connected = true;
   await page.waitForFunction(
     () =>
-      document.querySelector(".app-connection small")?.textContent === "已连接",
+      document.querySelector('.connection-dock-card[data-connected="true"]'),
     undefined,
     { timeout: 7000 },
   );
@@ -186,29 +191,28 @@ try {
     ),
     "composer was remounted",
   );
-  await page.locator(".app-connection").click();
+  await page.locator(".connection-dock-card").click();
   await page.waitForFunction(
     () =>
-      document.querySelector(".bridge-connection-row strong")?.textContent ===
-      "已连接",
+      document.querySelector(".bridge-connection-state span:first-child")
+        ?.textContent === "已连接",
   );
   connected = false;
   await page.waitForFunction(
     () =>
-      document.querySelector(".app-connection small")?.textContent ===
-        "未连接" &&
-      document.querySelector(".bridge-connection-row strong")?.textContent ===
-        "未连接",
+      document.querySelector(".connection-dock-add") &&
+      !document.querySelector(".connection-dock-card") &&
+      document.querySelector(".bridge-connection-state span:first-child")
+        ?.textContent === "未连接",
     undefined,
     { timeout: 7000 },
   );
   connected = true;
   await page.waitForFunction(
     () =>
-      document.querySelector(".app-connection small")?.textContent ===
-        "已连接" &&
-      document.querySelector(".bridge-connection-row strong")?.textContent ===
-        "已连接",
+      document.querySelector('.connection-dock-card[data-connected="true"]') &&
+      document.querySelector(".bridge-connection-state span:first-child")
+        ?.textContent === "已连接",
     undefined,
     { timeout: 7000 },
   );
@@ -218,8 +222,8 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await page.waitForFunction(
     () =>
-      document.querySelector(".bridge-connection-row span")?.textContent ===
-      "连接失败，请使用官方版本的BetterGI。",
+      document.querySelector(".bridge-connection-state span:first-child")
+        ?.textContent === "连接失败，请使用官方版本的BetterGI。",
     undefined,
     { timeout: 7000 },
   );
@@ -228,8 +232,8 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await page.waitForFunction(
     () =>
-      document.querySelector(".bridge-connection-row strong")?.textContent ===
-      "已连接",
+      document.querySelector(".bridge-connection-state span:first-child")
+        ?.textContent === "已连接",
     undefined,
     { timeout: 7000 },
   );

@@ -23,10 +23,9 @@ import {
   forgetSession,
 } from "../../session";
 import type { Bootstrap, ConversationInfo } from "../../ipc/types";
-import { bridgeConnected, connectionPlugins } from "../../ipc/providers";
+import { ConnectionDock } from "./ConnectionDock";
 import {
   HistoryIcon,
-  BridgeIcon,
   ChevronIcon,
   ClockIcon,
   EditIcon,
@@ -183,6 +182,7 @@ interface Props {
   details?: ReactNode | undefined;
   children?: ReactNode | undefined;
   onPage(page: Page): void;
+  onConnection?(id?: string): void;
   onExitSettings(): void;
   onNew(): void;
   onConversation(id: string): void;
@@ -208,6 +208,7 @@ export function AppShell({
   details,
   children,
   onPage,
+  onConnection,
   onExitSettings,
   onNew,
   onConversation,
@@ -434,16 +435,6 @@ export function AppShell({
   const conversation = bootstrap.conversations.find(
     (entry) => entry.id === conversationId,
   );
-  const bridgeLabel = bridgeConnected(bootstrap.bridge)
-    ? t.nav.connected
-    : t.nav.disconnected;
-  // 单个软件插件直接显示它的名字；多个时用汇总的连接标题。没有则收起入口。
-  const connectionTargets = useMemo(
-    () => connectionPlugins(bootstrap),
-    [bootstrap.plugins],
-  );
-  const connectionTarget =
-    connectionTargets.length === 1 ? connectionTargets[0] : undefined;
 
   const persistLayout = (next: GroupLayout) => {
     layoutRef.current = next;
@@ -1307,30 +1298,14 @@ export function AppShell({
           ) : null}
         </ul>
       </div>
-      {connectionTargets.length > 0 && (
-        <div className="app-sidebar-status">
-          <button
-            className="app-connection"
-            onClick={() => openSidebarPage("bridge")}
-          >
-            {connectionTarget?.icon ? (
-              <img
-                className="app-nav-icon"
-                src={connectionTarget.icon}
-                alt=""
-              />
-            ) : (
-              <BridgeIcon className="app-nav-icon" />
-            )}
-            <span>
-              {connectionTarget
-                ? connectionTarget.manifest.name
-                : t.connection.title}
-            </span>
-            <small>{bridgeLabel}</small>
-          </button>
-        </div>
-      )}
+      <ConnectionDock
+        bootstrap={bootstrap}
+        onOpen={(id) => {
+          if (onConnection) onConnection(id);
+          else onPage(id ? "bridge" : "extensions");
+          if (!wide) foldSidebar();
+        }}
+      />
       <div className="app-sidebar-foot">
         <SidebarAccount
           onHelp={() => {

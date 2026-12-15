@@ -70,6 +70,10 @@ export default function App() {
   // 快捷任务侧栏只在用户点开时出现，启动一律收起，也不记忆开关状态。
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [selectedTask, setSelectedTask] = useState<string>();
+  const [connectionTarget, setConnectionTarget] = useState<{ id: string }>();
+  useEffect(() => {
+    if (page !== "bridge") setConnectionTarget(undefined);
+  }, [page]);
   const [scheduleTask, setScheduleTask] = useState<TaskSummary>();
   const [loadFailed, setLoadFailed] = useState(false);
   const loadMessage = useMessage();
@@ -450,6 +454,11 @@ export default function App() {
       onPage={(next) => {
         setPage(next);
       }}
+      onConnection={(id) => {
+        if (!id) return openTaskPlugins();
+        setConnectionTarget({ id });
+        setPage("bridge");
+      }}
       onExitSettings={() => {
         if (guide === "model") setGuide("idle");
         exitSettings();
@@ -552,6 +561,7 @@ export default function App() {
                 ? visiblePage
                 : "settings"
             }
+            connectionTarget={connectionTarget}
             onSection={setPage}
             reload={reload}
           />

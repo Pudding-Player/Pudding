@@ -2,21 +2,46 @@
 
 import type { Bootstrap } from "./types";
 
-/** 已启用、并向界面公开 status 的软件插件；没有这样的插件时没有「连接」入口。 */
-export function connectionPlugins(bootstrap: Pick<Bootstrap, "plugins">) {
-  return bootstrap.plugins.filter(
-    (plugin) =>
-      plugin.configuredEnabled !== false && plugin.controls?.includes("status"),
-  );
+type ConnectionSource = Pick<Bootstrap, "plugins" | "bridge">;
+
+/** 插槽和设置共用同一份软件列表，外部软件可以只报告状态。 */
+export function connectionPlugins({ plugins, bridge }: ConnectionSource) {
+  const seen = new Set<string>();
+  return plugins.filter((plugin) => {
+    const id = plugin.manifest.id;
+    if (
+      plugin.configuredEnabled === false ||
+      plugin.status === "disabled" ||
+      seen.has(id)
+    )
+      return false;
+    if (
+      !plugin.controls?.includes("status") &&
+      !Object.hasOwn(bridge.connections ?? {}, id) &&
+      !(plugin.softwareSupport && plugin.status === "failed") &&
+      !(plugin.host && !bridge.connections)
+    )
+      return false;
+    seen.add(id);
+    return true;
+  });
 }
 
-export function hostPluginEnabled(bootstrap: Pick<Bootstrap, "plugins">) {
+export function hostPluginEnabled(bootstrap: ConnectionSource) {
   return connectionPlugins(bootstrap).length > 0;
 }
 
-/** 汇总的连接状态：关闭、连接失败或带错误时都不算已连接。 */
-export function bridgeConnected(bridge: Bootstrap["bridge"]) {
-  return bridge.enabled && bridge.connected && !bridge.error;
+/** 只有不提供逐项状态的旧宿主才允许单一软件回退到总开关。 */
+export function pluginConnected(
+  bridge: Bootstrap["bridge"],
+  plugin: Bootstrap["plugins"][number],
+  count: number,
+) {
+  if (!bridge.enabled || bridge.error || plugin.status === "failed")
+    return false;
+  return bridge.connections
+    ? bridge.connections[plugin.manifest.id]?.connected === true
+    : count === 1 && bridge.connected;
 }
 
 export function providerOfTool(name: string, source: string) {

@@ -635,34 +635,6 @@
     color: var(--text);
   }
 }
-.app-connection {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: var(--control-height);
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--radius);
-  background: transparent;
-  font-size: var(--font-body);
-  color: var(--secondary);
-}
-@media (hover: hover) {
-  .app-connection:hover {
-    background: var(--hover);
-  }
-}
-@media (hover: none) {
-  .app-connection:active {
-    background: var(--hover);
-  }
-}
-.app-connection small {
-  margin-left: auto;
-  color: var(--muted);
-  font-size: var(--font-label);
-}
 .app-main {
   min-width: 0;
   min-height: 0;

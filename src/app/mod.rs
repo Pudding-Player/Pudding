@@ -1,3 +1,4 @@
+mod connections;
 mod ipc_policy;
 #[cfg(feature = "desktop")]
 pub mod lan_control;
@@ -1438,11 +1439,10 @@ impl AppController {
         ) {
             return Ok(json!({"accepted":true}));
         }
-        // 连接状态只来自提供方插件的 status；失败或未启用都按未连接处理，不推断产品可用。
-        let status = managed
-            .then(|| self.plugin_control_value(app, "status", None).ok())
-            .flatten()
-            .filter(|value| value.get("connected").and_then(Value::as_bool) == Some(true));
+        let status = self
+            .connection_snapshots(Some(app))
+            .remove(app)
+            .filter(|value| value["connected"] == true);
         let text = |key: &str| {
             status
                 .as_ref()
@@ -1496,8 +1496,8 @@ impl AppController {
         }
     }
 
-    /// 只读状态也适用于没有连接操作的插件。自动操作只选能发起连接的插件。
-    fn connection_providers(&self, require_connect: bool) -> Vec<String> {
+    /// 状态可见不代表允许 Pudding 发起连接。
+    fn connection_providers(&self) -> Vec<String> {
         self.extensions
             .read()
             .unwrap()
@@ -1505,9 +1505,7 @@ impl AppController {
             .list()
             .iter()
             .filter(|plugin| {
-                plugin.state == PluginState::Enabled
-                    && plugin.manifest.controls.contains_key("status")
-                    && (!require_connect || plugin.manifest.controls.contains_key("connect"))
+                plugin.state == PluginState::Enabled && plugin.manifest.supports_connection()
             })
             .map(|plugin| plugin.manifest.id.clone())
             .collect()
@@ -1546,26 +1544,6 @@ impl AppController {
                     .unwrap_or(false)
             }),
         })
-    }
-
-    /// 状态查询只读。连接页和侧栏共享这一份快照，未连接不产生错误通知。
-    fn connection_status(&self) -> Value {
-        let mut connections = serde_json::Map::new();
-        let mut endpoint = None;
-        for id in self.connection_providers(false) {
-            let state = self.plugin_control_value(&id, "status", None).ok();
-            let connected = state.as_ref().is_some_and(|s| s["connected"] == true);
-            let mut view = json!({"connected": connected});
-            if let Some(info) = state.as_ref().filter(|_| connected) {
-                endpoint.get_or_insert_with(|| info["endpoint"].as_str().unwrap_or("").to_owned());
-                if let Some(version) = info["version"].as_str().filter(|v| !v.is_empty()) {
-                    view["version"] = json!(version);
-                }
-            }
-            connections.insert(id, view);
-        }
-        json!({"enabled":!connections.is_empty(),"connected":endpoint.is_some(),
-            "baseUrl":endpoint.unwrap_or_default(),"error":null,"connections":connections})
     }
 
     /// 记住本轮由应用拉起的软件：只有本次带了启动意愿、且提供方明确回执
@@ -1612,7 +1590,7 @@ impl AppController {
     /// 启动时的自动连接：对已保存自动连接偏好的提供方逐个发起，是否拉起
     /// 软件由同一份偏好里的启动意愿决定。返回每个提供方的结果供调用方记录。
     pub fn auto_connect(&self) -> Vec<(String, Result<Value>)> {
-        self.connection_providers(true)
+        self.connection_providers()
             .into_iter()
             .filter(|id| {
                 self.software_preferences(id)
@@ -1628,7 +1606,7 @@ impl AppController {
     /// 自动重连：只对已保存重连偏好、且提供方报告未连接的软件再次请求接入，
     /// 绝不主动拉起。
     pub fn auto_reconnect(&self) -> Vec<(String, Result<Value>)> {
-        self.connection_providers(true)
+        self.connection_providers()
             .into_iter()
             .filter(|id| {
                 self.software_preferences(id)

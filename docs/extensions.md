@@ -86,6 +86,10 @@ BGI 的领域说明位于 BGI 桥仓的 `plugins/bgi/skills` 下，属于插件�
 | `entry` | 插件的运行入口。只有技能或资源的包可省略 |
 | `controls` | 插件声明的界面控制入口。桌面和已授权的局域网页面共用 `plugins.control`，业务参数由插件处理。控制工具不进入模型工具清单 |
 
+连接插槽和连接列表由 Pudding 管理。插件通过 `controls.status` 提供无参只读查询，返回布尔字段 `connected`，可选返回软件版本 `version`。连接、断开操作分别由 `controls.connect`、`controls.disconnect` 声明。Pudding 根据这些操作及连接参数显示对应设置，插件无需提供插槽界面。
+
+兼容已发布的独立桥时，声明了 `officialSource` 的外部服务可以沿用自己的无参 `status` 工具。宿主只查询该插件实际注册、明确只读且不调用模型的状态工具，保留原工具供模型使用。仅加载成功或使用离线源码目录不会显示已连接。
+
 | `entry.run` 示例 | Pudding 的操作 | 可选入口字段 |
 | --- | --- | --- |
 | `./my_plugin.dll` | 加载包内的 Windows DLL 并发现工具 | `settings` 传给 DLL |

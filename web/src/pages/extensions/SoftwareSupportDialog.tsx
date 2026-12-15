@@ -22,15 +22,17 @@ function megabytes(bytes: number) {
 export function SoftwareSupportDialog({
   plugin,
   open = true,
+  settingsOnly = false,
   onClose,
   onRefresh,
   onRemove,
 }: {
   plugin: PluginInfo;
   open?: boolean;
+  settingsOnly?: boolean;
   onClose(): void;
   onRefresh(): Promise<void>;
-  onRemove(): void;
+  onRemove?(): void;
 }) {
   const product = plugin.manifest;
   const app = product.id;
@@ -38,7 +40,7 @@ export function SoftwareSupportDialog({
   const [status, setStatus] = useState<SoftwareSupportStatus>();
   const [view, setView] = useState<
     "detail" | "settings" | "history" | "confirm" | "update"
-  >("detail");
+  >(settingsOnly ? "settings" : "detail");
   const [fromHistory, setFromHistory] = useState(false);
   const [selected, setSelected] = useState<SoftwareSource>();
   const [removeTarget, setRemoveTarget] = useState<SoftwareSource>();
@@ -74,7 +76,8 @@ export function SoftwareSupportDialog({
 
   useEffect(() => {
     if (!open) return;
-    setView("detail");
+    setView(settingsOnly ? "settings" : "detail");
+    setPreferences(undefined);
     setRemoveTarget(undefined);
     setStatus(undefined);
     setLoadError("");
@@ -85,6 +88,7 @@ export function SoftwareSupportDialog({
         if (!active) return;
         setLoadError("");
         setStatus(value);
+        if (settingsOnly) setPreferences(value.preferences);
         if (value.configured) {
           return api.softwareSupport(app, true).then((refreshed) => {
             if (active)
@@ -104,7 +108,7 @@ export function SoftwareSupportDialog({
     return () => {
       active = false;
     };
-  }, [app, open]);
+  }, [app, open, settingsOnly]);
 
   useEffect(() => {
     if (!open || !downloading) return;
@@ -140,6 +144,10 @@ export function SoftwareSupportDialog({
     message.dismiss();
     try {
       await action();
+      if (settingsOnly && next === "detail") {
+        onClose();
+        return;
+      }
       if (next) setView(next);
       try {
         setStatus(await api.softwareSupport(app));
@@ -218,6 +226,7 @@ export function SoftwareSupportDialog({
 
   const back = () => {
     message.dismiss();
+    if (settingsOnly) return onClose();
     if (view === "history") returnToHistoryLink.current = true;
     setView(view === "confirm" && fromHistory ? "history" : "detail");
   };
@@ -247,7 +256,7 @@ export function SoftwareSupportDialog({
                 {!enabled
                   ? "插件已停用"
                   : status.pluginLoaded
-                    ? "插件已就绪"
+                    ? connection
                     : "请先打开软件，再重新连接。"}
               </p>
             </div>
@@ -371,6 +380,11 @@ export function SoftwareSupportDialog({
     ),
     settings: (
       <>
+        {settingsOnly && !preferences && (
+          <p className="muted" role="status">
+            {loadError || "正在读取连接设置…"}
+          </p>
+        )}
         {preferences &&
           (
             [
@@ -552,7 +566,7 @@ export function SoftwareSupportDialog({
     settings: (
       <>
         <Button type="button" onClick={back}>
-          返回
+          {settingsOnly ? "取消" : "返回"}
         </Button>
         <Button
           type="button"
@@ -629,7 +643,7 @@ export function SoftwareSupportDialog({
         titleIcon={
           <>
             {icon}
-            {view === "detail" && !busy && (
+            {view === "detail" && !busy && onRemove && (
               <PluginActions plugin={plugin} onRemove={onRemove} />
             )}
           </>

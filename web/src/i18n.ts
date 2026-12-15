@@ -599,7 +599,9 @@ const zh = {
 
   connection: {
     title: "软件连接",
-    pick: "选择软件",
+    addPlugin: "连接插件",
+    settings: "连接设置",
+    managePlugins: "管理插件",
     connect: "连接",
     disconnect: "断开连接",
     disconnecting: "断开中…",
@@ -1300,7 +1302,9 @@ const en: Dict = {
 
   connection: {
     title: "Software connections",
-    pick: "Select software",
+    addPlugin: "Connect a plugin",
+    settings: "Connection settings",
+    managePlugins: "Manage plugins",
     connect: "Connect",
     disconnect: "Disconnect",
     disconnecting: "Disconnecting…",

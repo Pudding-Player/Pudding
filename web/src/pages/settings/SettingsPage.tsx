@@ -40,6 +40,7 @@ type Section = "settings" | "models" | "bridge" | "sponsor" | "about";
 export function SettingsPage({
   bootstrap,
   section,
+  connectionTarget,
   onSection,
   reload,
   modelGuideRequested,
@@ -48,6 +49,7 @@ export function SettingsPage({
 }: {
   bootstrap: Bootstrap;
   section: Section;
+  connectionTarget?: { id: string } | undefined;
   onSection(section: Section | HelpOpen): void;
   reload(): Promise<void>;
   modelGuideRequested?: boolean;
@@ -145,7 +147,11 @@ export function SettingsPage({
                 onGuideClose={onModelGuideClose}
               />
             ) : section === "bridge" ? (
-              <BridgePage bootstrap={bootstrap} reload={reload} />
+              <BridgePage
+                bootstrap={bootstrap}
+                reload={reload}
+                target={connectionTarget}
+              />
             ) : section === "sponsor" ? (
               <SponsorNote />
             ) : section === "about" ? (

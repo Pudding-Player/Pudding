@@ -1,0 +1,173 @@
+/* 图标卡片从槽口上方落入。前沿固定在侧栏上，超出一排的卡片可以横向浏览。 */
+.connection-dock {
+  position: relative;
+  isolation: isolate;
+  container-type: inline-size;
+}
+.connection-dock::before,
+.connection-dock::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  border-radius: var(--radius);
+}
+.connection-dock::before {
+  bottom: 10px;
+  height: 12px;
+  background: color-mix(in srgb, var(--text) 16%, var(--sidebar));
+  box-shadow:
+    inset 0 2px 4px #0003,
+    inset 0 0 0 1px #0001;
+}
+.connection-dock::after {
+  bottom: 8px;
+  height: 7px;
+  z-index: 1;
+  border: 1px solid var(--border-strong);
+  background: linear-gradient(var(--surface), var(--well));
+  box-shadow:
+    0 2px 3px #0001,
+    inset 0 1px #ffffff24;
+}
+.connection-dock-track {
+  display: flex;
+  gap: 4px;
+  align-items: flex-end;
+  padding: 13px 5px 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: none;
+  scroll-padding-inline: 5px;
+}
+.connection-dock-slot {
+  flex: none;
+  position: relative;
+}
+.connection-dock-card,
+.connection-dock-add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius);
+  width: clamp(30px, 20cqi - 5.5px, 42px);
+  height: 44px;
+  padding: 0;
+  color: var(--secondary);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.connection-dock-card {
+  transform-origin: 50% 100%;
+  animation: dock-insert 480ms var(--ease-enter);
+}
+.connection-dock-card[data-connected="false"] {
+  pointer-events: none;
+  animation: dock-eject 220ms ease-in forwards;
+}
+.connection-dock-face,
+.connection-dock-add {
+  transition:
+    transform var(--motion-base) var(--ease-enter),
+    box-shadow var(--motion-base),
+    background-color var(--motion-base),
+    border-color var(--motion-base);
+}
+.connection-dock-face {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 3px 3px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-sizing: border-box;
+  background: linear-gradient(165deg, var(--surface), var(--hover));
+  box-shadow:
+    0 2px 5px #0002,
+    inset 0 1px #ffffff33;
+}
+.connection-dock-face img {
+  display: block;
+  width: 100%;
+  max-width: 30px;
+  aspect-ratio: 1;
+  border-radius: 6px;
+  object-fit: contain;
+}
+.connection-dock-face::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  width: 13px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 5px color-mix(in srgb, var(--accent) 55%, transparent);
+  transform: translateX(-50%);
+}
+.connection-dock-add {
+  gap: 6px;
+  height: 40px;
+  padding-bottom: 5px;
+  border: 1px dashed var(--border-strong);
+  background: var(--sidebar);
+  font-size: var(--font-label);
+}
+.connection-dock-add:has(span) {
+  width: auto;
+  padding-inline: 10px 14px;
+  animation: dock-insert var(--motion-slow) var(--ease-enter);
+}
+.connection-dock-card:focus-visible .connection-dock-face,
+.connection-dock-add:focus-visible {
+  transform: translateY(-5px);
+  border-color: var(--accent);
+}
+@media (hover: hover) {
+  .connection-dock-card:hover .connection-dock-face,
+  .connection-dock-add:hover {
+    transform: translateY(-5px);
+    background-color: var(--hover);
+    border-color: color-mix(in srgb, var(--accent) 60%, var(--border-strong));
+    box-shadow: 0 4px 8px #0002;
+  }
+}
+.connection-dock-card:active .connection-dock-face,
+.connection-dock-add:active {
+  transform: translateY(1px) scale(0.96);
+}
+@keyframes dock-insert {
+  0% {
+    opacity: 0;
+    transform: translateY(-16px) rotate(-8deg) scale(0.9);
+  }
+  54% {
+    opacity: 1;
+    transform: translateY(3px) rotate(2deg);
+  }
+  77% {
+    transform: translateY(-2px) rotate(-1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes dock-eject {
+  0% {
+    transform: none;
+  }
+  25% {
+    transform: translateY(2px);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-15px) rotate(7deg) scale(0.89);
+  }
+}
