@@ -22,7 +22,7 @@ const MAX_CATALOG: usize = 2 * 1024 * 1024;
 const MAX_ARCHIVE: u64 = 1024 * 1024 * 1024;
 const MAX_TREE: u64 = 4 * MAX_ARCHIVE;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Preferences {
     pub(crate) auto_connect: bool,
@@ -184,6 +184,28 @@ pub(crate) struct Support {
 }
 
 impl Support {
+    /// 偏好只依赖安装清单和本地文件。已有的独立 HTTP 插件默认随启用状态接入。
+    pub(crate) fn preferences(&self, app: &str, external: bool) -> Result<Preferences> {
+        Self::validate_app(app)?;
+        match fs::read(self.root.join(format!("{app}-preferences.json"))) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Preferences {
+                auto_connect: external,
+                ..Default::default()
+            }),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(crate) fn save_preferences(&self, app: &str, value: &Preferences) -> Result<()> {
+        Self::validate_app(app)?;
+        fs::create_dir_all(&self.root)?;
+        crate::config::atomic_write(
+            &self.root.join(format!("{app}-preferences.json")),
+            &serde_json::to_value(value)?,
+        )
+    }
+
     pub(crate) fn new(user: &Path) -> Self {
         Self {
             root: crate::data_directory::path(user).join("software-support"),

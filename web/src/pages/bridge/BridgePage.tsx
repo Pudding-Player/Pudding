@@ -38,7 +38,7 @@ export function BridgePage({
 }) {
   const t = useT();
   const [detail, setDetail] = useState<{ id: string; feature: Feature }>();
-  const candidates = connectionPlugins(bootstrap);
+  const candidates = connectionPlugins(bootstrap, true);
   const current = candidates.find((p) => p.manifest.id === detail?.id);
   const canShow = !!(
     current &&
@@ -138,12 +138,14 @@ function ConnectionRow({
     controls = [],
   } = plugin;
   const canConnect = controls.includes("connect");
+  const enabled = plugin.configuredEnabled ?? plugin.status === "enabled";
   const disconnect = connected && controls.includes("disconnect");
-  const external = plugin.softwareSupport && !canConnect;
-  const canConfigure = plugin.softwareSupport && canConnect;
+  const canConfigure = plugin.configurableConnection ?? plugin.softwareSupport;
+  const external = canConfigure && !(plugin.managedConnection ?? canConnect);
   const canRecover = hasFeature(plugin, "recovery");
   const canBrowse = hasFeature(plugin, "catalog");
-  const canAct = canConnect || disconnect || (external && !connected);
+  const canAct =
+    enabled && (canConnect || disconnect || (external && !connected));
   const busy = !!action;
   const buttonLabel =
     action === "connect"
@@ -186,10 +188,9 @@ function ConnectionRow({
         );
         if (result?.connected === true)
           throw new Error(t.connection.disconnectFailed);
-      } else if (external) {
-        await api.reloadExtensions();
       } else {
-        await api.connectSoftware(id);
+        const result = await api.connectSoftware(id);
+        if (result?.connected === false) message.error(t.connection.failed);
       }
       await reload();
     } catch (reason) {
@@ -221,11 +222,13 @@ function ConnectionRow({
           <strong>{name}</strong>
           <div className="bridge-connection-state" data-connected={connected}>
             <span>
-              {connected
-                ? t.nav.connected
-                : reason
-                  ? pluginError(reason, t.nav.disconnected)
-                  : t.nav.disconnected}
+              {!enabled
+                ? "插件已停用"
+                : connected
+                  ? t.nav.connected
+                  : reason
+                    ? pluginError(reason, t.nav.disconnected)
+                    : t.nav.disconnected}
             </span>
             {connected && version && (
               <span>
@@ -261,7 +264,7 @@ function ConnectionRow({
             </button>
           )}
           {canConfigure && (
-            <Button disabled={busy} onClick={() => setSettingsOpen(true)}>
+            <Button onClick={() => setSettingsOpen(true)}>
               {t.connection.settings}
             </Button>
           )}

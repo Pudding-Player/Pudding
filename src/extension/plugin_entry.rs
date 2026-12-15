@@ -46,6 +46,16 @@ pub(super) fn tool_prefix(plugin: &str) -> String {
 }
 
 impl PluginEntryManifest {
+    /// 在握手前即可识别独立软件插件的连接方式，不读取标头和环境变量。
+    pub(super) fn reports_http_status(&self) -> bool {
+        self.run.contains("://")
+            && self.tool_execution.get("status").is_some_and(|policy| {
+                policy.effect == super::ToolEffect::ReadOnly
+                    && !policy.effect_is_dynamic
+                    && policy.model_usage == super::ModelUsage::None
+            })
+    }
+
     pub(crate) fn tool_aliases(&self) -> &HashMap<String, String> {
         &self.tool_aliases
     }

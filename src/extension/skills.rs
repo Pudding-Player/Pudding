@@ -90,6 +90,11 @@ pub struct SkillRegistry {
 }
 
 impl SkillRegistry {
+    pub(crate) fn remove_provider(&mut self, id: &str) {
+        self.skills
+            .retain(|_, skill| skill.source.plugin() != Some(id));
+    }
+
     pub fn load(&mut self, directories: &[(PathBuf, SkillSource)]) -> Result<()> {
         for (directory, source) in directories {
             for path in discover(directory, 0)? {

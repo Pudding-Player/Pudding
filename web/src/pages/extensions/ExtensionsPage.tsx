@@ -2,7 +2,7 @@ import { pluginCopy, pluginError } from "../../ipc/plugin-display";
 import { ExtensionList, ExtensionRow } from "@pudding/ui";
 import { SearchField, EmptyState, FormField } from "@pudding/ui";
 import { Button, Dialog } from "@pudding/ui";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import "./ExtensionsPage.css";
 import { api, canPickImportDirectory } from "../../ipc/api";
 import { useMessage } from "@pudding/ui/overlay/Message";
@@ -167,26 +167,6 @@ export function ExtensionsPage({
       });
     }
   };
-  useEffect(() => {
-    let cancelled = false;
-    const scan = () => {
-      void api
-        .reloadExtensions()
-        .then(() => (cancelled ? undefined : reload()))
-        .catch((reason) => {
-          if (!cancelled) message.error(pluginError(reason));
-        });
-    };
-    scan();
-    const onVisible = () => {
-      if (document.visibilityState === "visible") scan();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      cancelled = true;
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [reload]);
   // 与宿主的加载顺序一致，同 ID 只使用先登记的插件。
   const pluginById = (id: string) =>
     bootstrap.plugins.find((plugin) => plugin.manifest.id === id);
@@ -351,6 +331,7 @@ export function ExtensionsPage({
         <SoftwareSupportDialog
           key={software.manifest.id}
           plugin={software}
+          connection={bootstrap.bridge.connections?.[software.manifest.id]}
           open={softwareOpen}
           onClose={() => setSoftwareOpen(false)}
           onRefresh={reload}

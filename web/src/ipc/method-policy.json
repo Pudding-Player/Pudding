@@ -69,6 +69,8 @@
   "skill.setEnabled": { "lan": true, "serialConfig": true },
   "extensions.reload": { "lan": true, "serialConfig": true },
   "softwareSupport.status": { "lan": true, "timeoutMs": 35000 },
+  "softwareSupport.sources": { "lan": true },
+  "softwareSupport.preferences": { "lan": true },
   "softwareSupport.refresh": { "lan": true, "timeoutMs": 45000 },
   "softwareSupport.download": { "lan": true },
   "softwareSupport.cancel": { "lan": true },

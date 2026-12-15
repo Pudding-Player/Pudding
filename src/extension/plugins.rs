@@ -214,6 +214,16 @@ pub fn read_manifest<T: DeserializeOwned>(directory: &Path) -> Result<Option<T>>
 }
 
 impl PluginManifest {
+    pub(crate) fn external_connection(&self) -> bool {
+        !self.supports_connection()
+            && self.schema_version == 2
+            && self
+                .entry
+                .as_ref()
+                .is_some_and(PluginEntryManifest::reports_http_status)
+            && crate::software_support::Support::validate_app(&self.id).is_ok()
+    }
+
     /// 只有同时提供 status 和 connect 的插件能管理软件连接。
     pub(crate) fn supports_connection(&self) -> bool {
         is_path_component(&self.id)
@@ -224,6 +234,7 @@ impl PluginManifest {
     /// 外置桥可以单独提供源码，不因此获得宿主的启动、重连或更新权限。
     pub(crate) fn supports_software(&self) -> bool {
         self.supports_connection()
+            || self.external_connection()
             || (self.official_source.is_some()
                 && self.unified_entry().is_ok()
                 && crate::software_support::Support::validate_app(&self.id).is_ok())
@@ -258,6 +269,8 @@ pub enum PluginState {
     Enabled,
     /// 配置里没启用，只读到了清单。
     Disabled,
+    /// 用户已启用，但设置为手动接入，本轮尚未连接。
+    Disconnected,
     /// 清单无效，或装载中途失败，改动已回滚。
     Failed,
 }
@@ -267,6 +280,7 @@ impl PluginState {
         match self {
             Self::Enabled => "enabled",
             Self::Disabled => "disabled",
+            Self::Disconnected => "disconnected",
             Self::Failed => "failed",
         }
     }
@@ -290,16 +304,17 @@ pub struct PluginStatus {
     pub icon: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct PluginManager {
     plugins: Vec<PluginStatus>,
     product_root: Option<PathBuf>,
     connection_overrides: HashMap<String, PathBuf>,
     /// 通过清单校验且用户已启用的软件。外部桥暂时离线时仍可查阅本地源码。
     pub(crate) source_plugins: HashMap<String, (String, Option<OfficialSource>)>,
-    mcp_clients: Vec<std::sync::Arc<McpClient>>,
+    mcp_clients: Vec<(String, std::sync::Arc<McpClient>)>,
+    external_directories: HashMap<String, PathBuf>,
     mcp_servers: HashMap<String, crate::extension::mcp_server::RegistryServer>,
-    adapters: Vec<std::sync::Arc<AdapterClient>>,
+    adapters: std::sync::Arc<Vec<std::sync::Arc<AdapterClient>>>,
     broker_specs: Vec<(String, Vec<PathBuf>)>,
     data_root: Option<PathBuf>,
     /// 各插件声明的控制工具，与给模型的工具清单分开保存。
@@ -337,14 +352,16 @@ impl PluginManager {
         config: &crate::config::PluginsConfig,
         tools: &mut ToolRegistry,
         skills: &mut SkillRegistry,
+        connect_external: impl Fn(&str) -> bool,
     ) -> Result<()> {
         self.product_root = config.product_root.clone();
-        self.load(
+        self.load_with_connections(
             &config.directories,
             &config.enabled,
             &config.disabled,
             tools,
             skills,
+            connect_external,
         )
     }
 
@@ -356,6 +373,18 @@ impl PluginManager {
         disabled: &[String],
         tools: &mut ToolRegistry,
         skills: &mut SkillRegistry,
+    ) -> Result<()> {
+        self.load_with_connections(directories, enabled, disabled, tools, skills, |_| true)
+    }
+
+    fn load_with_connections(
+        &mut self,
+        directories: &[PathBuf],
+        enabled: &[String],
+        disabled: &[String],
+        tools: &mut ToolRegistry,
+        skills: &mut SkillRegistry,
+        connect_external: impl Fn(&str) -> bool,
     ) -> Result<()> {
         let mut ids = HashSet::new();
         for root in directories {
@@ -433,6 +462,23 @@ impl PluginManager {
                     });
                     continue;
                 }
+                if manifest.external_connection() {
+                    self.external_directories
+                        .insert(manifest.id.clone(), directory.clone());
+                    if !connect_external(&manifest.id) {
+                        self.source_plugins.insert(
+                            manifest.id.clone(),
+                            (manifest.version.clone(), manifest.official_source.clone()),
+                        );
+                        self.plugins.push(PluginStatus {
+                            manifest,
+                            state: PluginState::Disconnected,
+                            error: None,
+                            icon,
+                        });
+                        continue;
+                    }
+                }
                 let mut next_tools = tools.clone();
                 let mut next_skills = skills.clone();
                 let client_count = self.mcp_clients.len();
@@ -454,7 +500,7 @@ impl PluginManager {
                     *skills = next_skills;
                 } else {
                     self.mcp_clients.truncate(client_count);
-                    self.adapters.truncate(adapter_count);
+                    std::sync::Arc::make_mut(&mut self.adapters).truncate(adapter_count);
                     self.broker_specs.truncate(broker_count);
                 }
                 let error = result.err().map(|error| error.to_string());
@@ -488,6 +534,47 @@ impl PluginManager {
                 });
             }
         }
+        Ok(())
+    }
+
+    /// 仅在候选快照中重建一个已启用的外部服务。握手或工具校验失败时丢弃候选快照。
+    pub(crate) fn reconnect_external(
+        &mut self,
+        id: &str,
+        tools: &mut ToolRegistry,
+        skills: &mut SkillRegistry,
+    ) -> Result<()> {
+        let directory = self
+            .external_directories
+            .get(id)
+            .cloned()
+            .ok_or_else(|| Error::Tool("请先启用插件，再连接软件。".into()))?;
+        let index = self
+            .plugins
+            .iter()
+            .position(|p| {
+                p.manifest.id == id
+                    && p.state != PluginState::Disabled
+                    && p.manifest.external_connection()
+            })
+            .ok_or_else(|| Error::Tool("此插件没有可用的外部连接。".into()))?;
+        let manifest = self.plugins[index].manifest.clone();
+        let runner = manifest.unified_entry()?;
+        if !matches!(&runner, Some(PluginEntry::Service { server, .. }) if server.transport==McpTransport::StreamableHttp)
+        {
+            return Err(Error::Config("插件入口不支持独立重连".into()));
+        }
+        tools.prepare_provider_refresh(id);
+        skills.remove_provider(id);
+        self.mcp_clients.retain(|(owner, _)| owner != id);
+        if self.plugins[index].state == PluginState::Enabled {
+            for name in manifest.controls.values() {
+                self.controls.take(name)?;
+            }
+        }
+        self.enable(&directory, &manifest, runner.as_ref(), tools, skills)?;
+        self.plugins[index].state = PluginState::Enabled;
+        self.plugins[index].error = None;
         Ok(())
     }
 
@@ -591,7 +678,7 @@ impl PluginManager {
             for tool in entry_tools {
                 tools.register_shared(tool)?;
             }
-            self.mcp_clients.push(client);
+            self.mcp_clients.push((manifest.id.clone(), client));
         }
         for adapter in &manifest.adapters {
             if adapter.id.trim().is_empty()
@@ -652,7 +739,7 @@ impl PluginManager {
                     .with_provider_version(Some(manifest.version.clone())),
                 )?;
             }
-            self.adapters.push(client);
+            std::sync::Arc::make_mut(&mut self.adapters).push(client);
             let roots = adapter
                 .resource_roots
                 .iter()
@@ -776,8 +863,11 @@ impl PluginManager {
 
 impl Drop for PluginManager {
     fn drop(&mut self) {
-        for adapter in &self.adapters {
-            let _ = adapter.shutdown();
+        // 单独恢复 HTTP 连接时，新旧工具表共享其他适配器，最后一个使用者退出时才关停。
+        if let Some(adapters) = std::sync::Arc::into_inner(std::mem::take(&mut self.adapters)) {
+            for adapter in adapters {
+                let _ = adapter.shutdown();
+            }
         }
     }
 }

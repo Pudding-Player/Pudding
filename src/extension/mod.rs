@@ -430,6 +430,15 @@ pub struct ToolRegistry {
 }
 
 impl ToolRegistry {
+    /// 只替换目标插件的工具。核心工具由宿主按新的插件快照重新登记。
+    pub(crate) fn prepare_provider_refresh(&mut self, id: &str) {
+        self.tools.retain(|_, tool| {
+            let def = tool.definition();
+            !def.source.starts_with("core:")
+                && providers::provider_of_tool(&def.name, &def.source).as_deref() != Some(id)
+        });
+    }
+
     pub fn tool(&self, name: &str) -> Option<Arc<dyn Tool>> {
         self.tools.get(name).cloned()
     }

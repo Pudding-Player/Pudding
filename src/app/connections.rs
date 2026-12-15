@@ -6,9 +6,94 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::{AppController, PluginState, ToolEffect};
-use crate::extension::ModelUsage;
+use crate::{Error, Result, extension::ModelUsage};
 
 impl AppController {
+    /// 连接设置不依赖握手、状态探测、源码目录或下载服务。
+    pub(super) fn connection_settings(
+        &self,
+        app: &str,
+        managed: bool,
+        external: bool,
+    ) -> Result<Value> {
+        let mut preferences = self.software_support.preferences(app, external)?;
+        let mut launch = false;
+        if managed && let Some(options) = self.connection_options(app) {
+            launch = options.start;
+            options.apply_defaults(&mut preferences);
+        }
+        Ok(json!({
+            "preferences":preferences,
+            "managedConnection":managed,
+            "supportsLaunch":launch,
+            "supportsClose":launch && self.provider_declares(app,"disconnect")
+        }))
+    }
+
+    /// 外部服务只重建目标插件。慢握手在锁外完成，期间停用、替换或取消重连均不会被覆盖。
+    pub(super) fn reconnect_external(&self, app: &str, automatic: bool) -> Result<Value> {
+        let (before, mut tools, mut skills) = {
+            let ext = self.extensions.read().unwrap();
+            (
+                ext.plugins.clone(),
+                (*ext.tools).clone(),
+                (*ext.skills).clone(),
+            )
+        };
+        let mut next = (*before).clone();
+        next.reconnect_external(app, &mut tools, &mut skills)
+            .map_err(|error| {
+                log::debug!("独立插件 {app} 重新连接失败：{error}");
+                Error::Tool("暂时无法连接，请确认软件和插件服务已打开。".into())
+            })?;
+        {
+            let _guard = self.config_edit.lock().unwrap();
+            if !Arc::ptr_eq(&before, &self.extensions.read().unwrap().plugins)
+                || !self.config.lock().unwrap().plugin_enabled(app)
+                || (automatic
+                    && (!self.software_support.preferences(app, true)?.reconnect
+                        || self.has_active_runs()))
+            {
+                return Err(Error::Conflict(
+                    "连接条件已变化，请重新查看插件状态。".into(),
+                ));
+            }
+            self.install_extensions(next, tools, skills)?;
+        }
+        Ok(self
+            .connection_snapshots(Some(app))
+            .remove(app)
+            .unwrap_or_else(|| json!({"connected":false})))
+    }
+
+    pub(super) fn retry_external_connections(&self) -> Vec<(String, Result<Value>)> {
+        let plugins = self.extensions.read().unwrap().plugins.clone();
+        let mut results = Vec::new();
+        for plugin in plugins.list() {
+            let app = &plugin.manifest.id;
+            if !matches!(plugin.state, PluginState::Enabled | PluginState::Failed)
+                || !plugin.manifest.external_connection()
+                || !self
+                    .software_support
+                    .preferences(app, true)
+                    .is_ok_and(|p| p.reconnect)
+            {
+                continue;
+            }
+            // 服务仍能正常回应（包括离线目录）时无需重建 MCP 连接。
+            if plugin.state == PluginState::Enabled
+                && !self
+                    .connection_snapshots(Some(app))
+                    .get(app)
+                    .is_some_and(|s| s["unreachable"] == true)
+            {
+                continue;
+            }
+            results.push((app.clone(), self.reconnect_external(app, true)));
+        }
+        results
+    }
+
     /// 优先用插件声明的控制入口。独立软件插件也可以只提供无参只读 status，
     /// 保留在原工具表中，不产生新的启动、断开或局域网控制权限。
     pub(super) fn connection_snapshots(&self, only: Option<&str>) -> Map<String, Value> {
@@ -26,7 +111,9 @@ impl AppController {
                 if let Some((controls, name)) = plugins.control(id, "status") {
                     (Arc::new(controls), name, false)
                 } else {
-                    if manifest.official_source.is_none() || manifest.entry.is_none() {
+                    if !manifest.external_connection()
+                        && (manifest.official_source.is_none() || manifest.entry.is_none())
+                    {
                         return None;
                     }
                     (tools.clone(), format!("plugin.{id}.status"), true)
@@ -51,11 +138,11 @@ impl AppController {
                 )
                 .await;
                 cancel.cancel();
-                let status = result
-                    .ok()
-                    .and_then(Result::ok)
-                    .and_then(|value| connection_info(&value, external))
-                    .unwrap_or_else(|| json!({"connected":false}));
+                let status = match result {
+                    Ok(Ok(value)) => connection_info(&value, external)
+                        .unwrap_or_else(|| json!({"connected":false})),
+                    _ => json!({"connected":false,"unreachable":true}),
+                };
                 (id.clone(), status)
             })
         });
@@ -73,6 +160,7 @@ impl AppController {
         for state in connections.values_mut() {
             connected |= state["connected"] == true;
             if let Some(fields) = state.as_object_mut() {
+                fields.remove("unreachable");
                 fields.remove("buildIdentity");
                 let endpoint = fields.remove("endpoint");
                 if base_url.is_none() {

@@ -230,6 +230,23 @@ export default function App() {
     });
   }, [bridgeVisible]);
 
+  // 外部插件在后台恢复后，拉取它重新注册的工具和技能。手动接入前不会有状态条目。
+  const restored = bootstrap?.plugins.find(
+    (plugin) =>
+      plugin.configurableConnection &&
+      !plugin.managedConnection &&
+      (plugin.status === "failed" || plugin.status === "disconnected") &&
+      Object.hasOwn(bootstrap.bridge.connections ?? {}, plugin.manifest.id) &&
+      !bootstrap.plugins.some(
+        (other) =>
+          other.manifest.id === plugin.manifest.id &&
+          other.status === "enabled",
+      ),
+  )?.manifest.id;
+  useEffect(() => {
+    if (restored) void reload();
+  }, [restored, reload]);
+
   useEffect(() => {
     void reload();
     restoreTheme();

@@ -183,7 +183,11 @@ impl AppController {
         }
         let scheduler = open_scheduler(&config_path, &config)?;
         plugins.provide_mcp("windows-scheduler", scheduler.server()?);
-        plugins.load_configured(&config.plugins, &mut tools, &mut skills)?;
+        plugins.load_configured(&config.plugins, &mut tools, &mut skills, |app| {
+            software_support
+                .preferences(app, true)
+                .is_ok_and(|prefs| prefs.auto_connect)
+        })?;
         scheduler.sync_default_actions(
             plugins
                 .list()
@@ -273,6 +277,8 @@ impl AppController {
         let _edit = ipc_policy::serial_config(method).then(|| self.config_edit.lock().unwrap());
         match method {
             "softwareSupport.status"
+            | "softwareSupport.sources"
+            | "softwareSupport.preferences"
             | "softwareSupport.refresh"
             | "softwareSupport.download"
             | "softwareSupport.cancel"
@@ -1370,7 +1376,7 @@ impl AppController {
         let app = required(params, "app")?;
         crate::software_support::Support::validate_app(app)?;
         // 下载与连接分开授权。未启用或暂时离线时，用户仍可管理源码。
-        let (plugin, source, managed, loaded) = {
+        let (plugin, source, managed, external, loaded) = {
             let extensions = self.extensions.read().unwrap();
             extensions
                 .plugins
@@ -1382,22 +1388,30 @@ impl AppController {
                         item.manifest.version.clone(),
                         item.manifest.official_source.clone(),
                         item.manifest.supports_connection(),
+                        item.manifest.external_connection(),
                         item.state == PluginState::Enabled,
                     )
                 })
         }
         .ok_or_else(|| Error::Tool("该软件的连接组件尚未安装。".into()))?;
-        if !managed
-            && matches!(
-                method,
-                "softwareSupport.connect"
-                    | "softwareSupport.savePreferences"
-                    | "softwareSupport.installConnection"
-            )
+        if (!managed && method == "softwareSupport.installConnection")
+            || (!managed
+                && !external
+                && matches!(
+                    method,
+                    "softwareSupport.connect"
+                        | "softwareSupport.preferences"
+                        | "softwareSupport.savePreferences"
+                ))
         {
             return Err(Error::Tool("此插件自行管理连接。".into()));
         }
         match method {
+            "softwareSupport.sources" => {
+                return self
+                    .software_support
+                    .view(app, &plugin, None, source.as_ref());
+            }
             "softwareSupport.refresh" => self.software_support.refresh()?,
             "softwareSupport.download" => self.software_support.download(
                 app,
@@ -1422,13 +1436,21 @@ impl AppController {
                 )?;
                 return Ok(json!({"removed":true}));
             }
+            // 设置页只读本机记录和已有的能力声明。运行中的状态查询和远端目录都不参与保存。
+            "softwareSupport.preferences" => {
+                return self.connection_settings(app, managed, external);
+            }
+            "softwareSupport.connect" if external => return self.reconnect_external(app, false),
             "softwareSupport.connect" => return self.connect_provider(app, true),
             "softwareSupport.savePreferences" => {
-                let prefs: crate::software_support::Preferences =
+                let mut prefs: crate::software_support::Preferences =
                     serde_json::from_value(params["preferences"].clone())?;
-                let prefs_path = self.software_preferences_path(app);
-                std::fs::create_dir_all(prefs_path.parent().unwrap())?;
-                crate::config::atomic_write(&prefs_path, &serde_json::to_value(&prefs)?)?;
+                if external {
+                    prefs.launch = false;
+                    prefs.close_launched = false;
+                    prefs.launch_silently = None;
+                }
+                self.software_support.save_preferences(app, &prefs)?;
                 return Ok(json!({"saved":true}));
             }
             _ => {}
@@ -1459,41 +1481,22 @@ impl AppController {
             .software_support
             .view(app, &plugin, host, source.as_ref())?;
         state["connected"] = json!(status.is_some());
-        state["managedConnection"] = json!(managed);
         state["pluginLoaded"] = json!(loaded);
         state["hostVersion"] = text("version").map_or(Value::Null, |version| json!(version));
-        let mut preferences = self.software_preferences(app)?;
-        if let Some(options) = self.connection_options(app) {
-            options.apply_defaults(&mut preferences);
-            state["supportsLaunch"] = json!(options.start);
-        } else {
-            state["supportsLaunch"] = json!(false);
+        let settings = self.connection_settings(app, managed, external)?;
+        for key in [
+            "managedConnection",
+            "supportsLaunch",
+            "supportsClose",
+            "preferences",
+        ] {
+            state[key] = settings[key].clone();
         }
-        state["preferences"] = serde_json::to_value(preferences)?;
         Ok(state)
     }
 
-    fn software_preferences_path(&self, app: &str) -> PathBuf {
-        crate::data_directory::path(&config_directory(&self.config_path))
-            .join("software-support")
-            .join(format!("{app}-preferences.json"))
-    }
-
     fn software_preferences(&self, app: &str) -> Result<crate::software_support::Preferences> {
-        match std::fs::read(self.software_preferences_path(app)) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                // 没有偏好文件就是尚未选择：全部保持关闭，不从别处推断。
-                Ok(crate::software_support::Preferences {
-                    auto_connect: false,
-                    launch: false,
-                    launch_silently: None,
-                    reconnect: false,
-                    close_launched: false,
-                })
-            }
-            Err(error) => Err(error.into()),
-        }
+        self.software_support.preferences(app, false)
     }
 
     /// 状态可见不代表允许 Pudding 发起连接。
@@ -1606,7 +1609,8 @@ impl AppController {
     /// 自动重连：只对已保存重连偏好、且提供方报告未连接的软件再次请求接入，
     /// 绝不主动拉起。
     pub fn auto_reconnect(&self) -> Vec<(String, Result<Value>)> {
-        self.connection_providers()
+        let mut results: Vec<_> = self
+            .connection_providers()
             .into_iter()
             .filter(|id| {
                 self.software_preferences(id)
@@ -1621,7 +1625,9 @@ impl AppController {
                 let result = self.connect_provider(&id, false);
                 (id, result)
             })
-            .collect()
+            .collect();
+        results.extend(self.retry_external_connections());
+        results
     }
 
     /// 急停：请求停止所有执行中与排队的运行。返回请求停止的数量。
@@ -1725,6 +1731,8 @@ impl AppController {
                     "bundled":bundled,
                     // 是否进入软件支持由清单声明决定，与启用状态无关。
                     "softwareSupport":plugin.manifest.supports_software(),
+                    "configurableConnection":plugin.manifest.supports_connection() || plugin.manifest.external_connection(),
+                    "managedConnection":plugin.manifest.supports_connection(),
                     // 已启用插件可由界面调用的控制操作名，稳定排序。
                     "controls":if plugin.state == PluginState::Enabled {
                         let mut keys = plugin.manifest.controls.keys().collect::<Vec<_>>();
@@ -1763,7 +1771,27 @@ impl AppController {
         self.scheduler
             .configure(config.plugin_enabled("windows-scheduler"))?;
         plugins.provide_mcp("windows-scheduler", self.scheduler.server()?);
-        plugins.load_configured(&config.plugins, &mut tools, &mut skills)?;
+        let previous = self.extensions.read().unwrap().plugins.clone();
+        plugins.load_configured(&config.plugins, &mut tools, &mut skills, |app| {
+            // 关闭下次启动时自动接入，不影响用户在本次会话里已手动建立的连接。
+            previous
+                .list()
+                .iter()
+                .any(|plugin| plugin.manifest.id == app && plugin.state == PluginState::Enabled)
+                || self
+                    .software_support
+                    .preferences(app, true)
+                    .is_ok_and(|prefs| prefs.auto_connect)
+        })?;
+        self.install_extensions(plugins, tools, skills)
+    }
+
+    fn install_extensions(
+        &self,
+        plugins: PluginManager,
+        mut tools: ToolRegistry,
+        skills: SkillRegistry,
+    ) -> Result<()> {
         self.scheduler.sync_default_actions(
             plugins
                 .list()

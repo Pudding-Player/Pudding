@@ -56,6 +56,9 @@ export interface PluginInfo {
   controls?: string[];
   /** 提供软件连接；没有这项的插件不参与连接入口。 */
   softwareSupport?: boolean;
+  /** 清单声明的能力。停用或未连接时依然可以编辑本机设置。 */
+  configurableConnection?: boolean;
+  managedConnection?: boolean;
   /** 插件提供了自己维护的版本源。 */
   hasVersionSource?: boolean;
   /** 由宿主校验后提供的插件图片（data URI）。 */
@@ -99,18 +102,24 @@ export interface SoftwareSource {
     message?: string;
   } | null;
 }
-export interface SoftwareSupportStatus {
-  sourceEnabled?: boolean;
+export interface SoftwareConnectionSettings {
   managedConnection?: boolean;
   supportsLaunch?: boolean;
-  pluginLoaded?: boolean;
+  supportsClose?: boolean;
+  preferences: SoftwarePreferences;
+}
+export interface SoftwareSources {
+  sourceEnabled?: boolean;
   configured: boolean;
   packages: SoftwareSource[];
-  connected: boolean;
-  hostVersion?: string | null;
-  preferences: SoftwarePreferences;
   connectionUpdate?: { version: string; bytes: number } | null;
   connectionPending?: boolean;
+}
+export interface SoftwareSupportStatus
+  extends SoftwareSources, SoftwareConnectionSettings {
+  pluginLoaded?: boolean;
+  connected: boolean;
+  hostVersion?: string | null;
 }
 export interface ConversationInfo {
   id: string;

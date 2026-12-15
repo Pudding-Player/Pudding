@@ -7,12 +7,18 @@ import { api } from "../../ipc/api";
 import { PluginActions } from "./PluginActions";
 import type {
   PluginInfo,
-  SoftwarePreferences,
+  PluginConnectionStatus,
+  SoftwareConnectionSettings,
   SoftwareSource,
-  SoftwareSupportStatus,
+  SoftwareSources,
 } from "../../ipc/types";
 import { pluginError, pluginCopy } from "../../ipc/plugin-display";
-import { PluginIcon, TrashIcon } from "@pudding/ui/icons";
+import {
+  ChevronIcon,
+  SettingsIcon,
+  PluginIcon,
+  TrashIcon,
+} from "@pudding/ui/icons";
 import "./SoftwareSupportDialog.css";
 
 function megabytes(bytes: number) {
@@ -21,6 +27,7 @@ function megabytes(bytes: number) {
 
 export function SoftwareSupportDialog({
   plugin,
+  connection,
   open = true,
   settingsOnly = false,
   onClose,
@@ -28,6 +35,7 @@ export function SoftwareSupportDialog({
   onRemove,
 }: {
   plugin: PluginInfo;
+  connection?: PluginConnectionStatus | undefined;
   open?: boolean;
   settingsOnly?: boolean;
   onClose(): void;
@@ -37,17 +45,28 @@ export function SoftwareSupportDialog({
   const product = plugin.manifest;
   const app = product.id;
   const enabled = plugin.configuredEnabled ?? plugin.status === "enabled";
-  const [status, setStatus] = useState<SoftwareSupportStatus>();
+  const configurable = plugin.configurableConnection ?? plugin.softwareSupport;
+  const managed =
+    plugin.managedConnection ?? plugin.controls?.includes("connect");
+  const connected = enabled && connection?.connected === true;
+  const [connecting, setConnecting] = useState(false);
+  const [status, setStatus] = useState<SoftwareSources>();
   const [view, setView] = useState<
     "detail" | "settings" | "history" | "confirm" | "update"
   >(settingsOnly ? "settings" : "detail");
   const [fromHistory, setFromHistory] = useState(false);
   const [selected, setSelected] = useState<SoftwareSource>();
   const [removeTarget, setRemoveTarget] = useState<SoftwareSource>();
-  const [preferences, setPreferences] = useState<SoftwarePreferences>();
+  const [settings, setSettings] = useState<SoftwareConnectionSettings>();
+  const preferences = settings?.preferences;
+  const [settingsError, setSettingsError] = useState("");
+  const [settingsAttempt, setSettingsAttempt] = useState(0);
+  const [saving, setSaving] = useState(false);
   const returnToHistoryLink = useRef(false);
   const historyLink = useRef<HTMLButtonElement>(null);
-  const [busy, setBusy] = useState(false);
+  const [sourceBusy, setSourceBusy] = useState(false);
+  const [savingAccess, setSavingAccess] = useState(false);
+  const [sourceRevision, setSourceRevision] = useState(0);
   const [loadError, setLoadError] = useState("");
   const message = useMessage();
   const current =
@@ -56,9 +75,6 @@ export function SoftwareSupportDialog({
   const showHistory = (status?.packages.length ?? 0) > (current ? 1 : 0);
   const hasSource = status?.packages.some((item) => item.installed);
   const sourceEnabled = status?.sourceEnabled !== false;
-  const downloading =
-    status?.packages.some((item) => item.download?.state === "downloading") ??
-    false;
   const icon = plugin.icon ? (
     <img className="software-icon" alt="" src={plugin.icon} />
   ) : (
@@ -77,88 +93,106 @@ export function SoftwareSupportDialog({
   useEffect(() => {
     if (!open) return;
     setView(settingsOnly ? "settings" : "detail");
-    setPreferences(undefined);
     setRemoveTarget(undefined);
     setStatus(undefined);
     setLoadError("");
+    setSettings(undefined);
+    setSettingsError("");
+  }, [app, open, settingsOnly]);
+
+  useEffect(() => {
+    if (!open || view !== "settings") return;
     let active = true;
+    setSettings(undefined);
+    setSettingsError("");
     api
-      .softwareSupport(app)
+      .softwareConnectionSettings(app)
       .then((value) => {
-        if (!active) return;
-        setLoadError("");
-        setStatus(value);
-        if (settingsOnly) setPreferences(value.preferences);
-        if (value.configured) {
-          return api.softwareSupport(app, true).then((refreshed) => {
-            if (active)
-              setStatus((previous) =>
-                previous?.packages.some(
-                  (source) => source.download?.state === "downloading",
-                )
-                  ? previous
-                  : refreshed,
-              );
-          });
-        }
+        if (active) setSettings(value);
       })
       .catch((reason) => {
-        if (active) setLoadError(pluginError(reason));
+        if (active) setSettingsError(pluginError(reason, "无法读取本机设置。"));
       });
     return () => {
       active = false;
     };
-  }, [app, open, settingsOnly]);
+  }, [app, open, view, settingsAttempt]);
 
+  // 本机源码清单直接可读。签名目录和构建匹配只在后台补充，不能覆盖设置草稿。
   useEffect(() => {
-    if (!open || !downloading) return;
+    if (!open || settingsOnly) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
-    const tick = async () => {
+    async function readSources(refresh: boolean) {
       try {
-        const value = await api.softwareSupport(app);
-        if (active) {
-          setLoadError("");
-          setStatus(value);
+        const local = await api.softwareSources(app);
+        if (!active) return;
+        setStatus(local);
+        setLoadError("");
+        if (
+          local.packages.some((item) => item.download?.state === "downloading")
+        ) {
+          timer = setTimeout(() => void readSources(false), 950);
+          return;
+        }
+        if (local.configured && (refresh || (managed && connected))) {
+          const updated = await api.softwareSupport(app, refresh);
+          if (active) setStatus(updated);
         }
       } catch (reason) {
-        if (active) setLoadError(pluginError(reason));
-      } finally {
-        if (active) timer = setTimeout(tick, 950);
+        if (active) setLoadError(pluginError(reason, "无法读取源码信息。"));
       }
-    };
-    timer = setTimeout(tick, 950);
+    }
+    void readSources(true);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [app, downloading, open]);
+  }, [app, open, settingsOnly, sourceRevision, connected, managed]);
 
-  async function act(
+  async function sourceActionRequest(
     action: () => Promise<unknown>,
     next?: typeof view,
-    fallback?: string,
   ) {
-    if (busy) return;
-    setBusy(true);
+    if (sourceBusy) return;
+    setSourceBusy(true);
     message.dismiss();
+    if (next) setView(next);
     try {
       await action();
-      if (settingsOnly && next === "detail") {
-        onClose();
-        return;
-      }
-      if (next) setView(next);
-      try {
-        setStatus(await api.softwareSupport(app));
-        setLoadError("");
-      } catch (reason) {
-        setLoadError(pluginError(reason));
-      }
+      setSourceRevision((value) => value + 1);
     } catch (reason) {
-      message.error(pluginError(reason, fallback));
+      message.error(pluginError(reason));
     } finally {
-      setBusy(false);
+      setSourceBusy(false);
+    }
+  }
+
+  async function saveSettings() {
+    if (saving || !preferences) return;
+    setSaving(true);
+    try {
+      await api.saveSoftwarePreferences(app, preferences);
+      if (settingsOnly) onClose();
+      else setView("detail");
+    } catch (reason) {
+      message.error(pluginError(reason, "无法保存本机设置。"));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function setSourceAccess(enabled: boolean) {
+    if (savingAccess) return;
+    setSavingAccess(true);
+    try {
+      await api.setSourceEnabled(app, enabled);
+      setStatus((value) => value && { ...value, sourceEnabled: enabled });
+      setSourceRevision((value) => value + 1);
+    } catch (reason) {
+      message.error(pluginError(reason, "无法保存源码查阅权限。"));
+    } finally {
+      setSavingAccess(false);
     }
   }
 
@@ -172,7 +206,7 @@ export function SoftwareSupportDialog({
             className="software-source-delete"
             aria-label={`删除 ${item.version} 源码`}
             title="删除本地源码"
-            disabled={busy}
+            disabled={sourceBusy}
             onClick={() => setRemoveTarget(item)}
           >
             <TrashIcon className="button-icon" />
@@ -182,8 +216,12 @@ export function SoftwareSupportDialog({
     if (item.download?.state === "downloading") {
       return (
         <Button
-          disabled={busy}
-          onClick={() => void act(() => api.cancelSoftwareSource(app, item.id))}
+          disabled={sourceBusy}
+          onClick={() =>
+            void sourceActionRequest(() =>
+              api.cancelSoftwareSource(app, item.id),
+            )
+          }
         >
           取消下载
         </Button>
@@ -192,7 +230,7 @@ export function SoftwareSupportDialog({
     return (
       <Button
         variant={history ? "secondary" : "primary"}
-        disabled={busy}
+        disabled={sourceBusy}
         onClick={() => {
           setSelected(item);
           setFromHistory(history);
@@ -230,86 +268,77 @@ export function SoftwareSupportDialog({
     if (view === "history") returnToHistoryLink.current = true;
     setView(view === "confirm" && fromHistory ? "history" : "detail");
   };
-  const connection = status?.connected ? "已连接" : "未连接";
-  const connect = () =>
-    act(
-      async () => {
-        await api.connectSoftware(app);
-        await onRefresh();
-      },
-      "detail",
-      "连接失败，请确认软件已打开后重试。",
-    );
-  const openSettings = () => {
-    setPreferences(status?.preferences);
-    message.dismiss();
-    setView("settings");
-  };
+  async function connect() {
+    if (connecting || !enabled) return;
+    setConnecting(true);
+    try {
+      const result = await api.connectSoftware(app);
+      if (result?.connected === false)
+        message.error("连接失败，请确认软件已打开后重试。");
+      await onRefresh();
+    } catch (reason) {
+      message.error(pluginError(reason, "连接失败，请确认软件已打开后重试。"));
+    } finally {
+      setConnecting(false);
+    }
+  }
   const content = {
     detail: (
       <>
-        {status?.managedConnection === false ? (
-          <section className="software-row" aria-labelledby={`${app}-bridge`}>
-            <div>
-              <h3 id={`${app}-bridge`}>插件连接</h3>
-              <p className="muted">
-                {!enabled
-                  ? "插件已停用"
-                  : status.pluginLoaded
-                    ? connection
-                    : "请先打开软件，再重新连接。"}
-              </p>
-            </div>
-            {enabled && (
-              <Button
-                disabled={busy}
-                onClick={() =>
-                  void act(async () => {
-                    await api.reloadExtensions();
-                    await onRefresh();
-                  })
-                }
-              >
-                重新连接
-              </Button>
-            )}
-          </section>
-        ) : (
+        {configurable && (
+          <button
+            type="button"
+            className="software-settings-entry"
+            onClick={() => {
+              message.dismiss();
+              setSettings(undefined);
+              setSettingsError("");
+              setView("settings");
+            }}
+          >
+            <SettingsIcon className="button-icon" />
+            <strong>插件设置</strong>
+            <ChevronIcon className="button-icon" />
+          </button>
+        )}
+        {configurable && (
           <section
             className="software-row"
             aria-labelledby={`${app}-connection`}
           >
             <div>
               <div className="software-title">
-                <h3 id={`${app}-connection`}>软件连接</h3>
-                {status?.hostVersion && (
-                  <span className="tag">{status.hostVersion}</span>
+                <h3 id={`${app}-connection`}>
+                  {managed ? "软件连接" : "插件连接"}
+                </h3>
+                {connected && connection?.version && (
+                  <span className="tag">{connection.version}</span>
                 )}
               </div>
               <p className="muted">
-                {status
-                  ? connection
-                  : loadError
-                    ? "连接状态读取失败"
-                    : "正在检查连接…"}
+                {!enabled ? "插件已停用" : connected ? "已连接" : "未连接"}
               </p>
             </div>
-            <div className="software-actions">
-              <Button
-                disabled={busy || !enabled}
-                onClick={() => void connect()}
-              >
-                {status?.connected ? "重新连接" : "连接"}
+            {enabled && (
+              <Button disabled={connecting} onClick={() => void connect()}>
+                {connecting
+                  ? "连接中…"
+                  : connected || !managed
+                    ? "重新连接"
+                    : "连接"}
               </Button>
-              <Button
-                variant="primary"
-                disabled={!status || busy}
-                onClick={openSettings}
-              >
-                连接设置
-              </Button>
-            </div>
+            )}
           </section>
+        )}
+        {loadError && !status && (
+          <div className="software-row">
+            <p className="muted" role="status">
+              {loadError}
+            </p>
+            <Button onClick={() => setSourceRevision((value) => value + 1)}>
+              重试
+            </Button>
+          </div>
         )}
         {(current || showHistory) && (
           <section
@@ -345,20 +374,18 @@ export function SoftwareSupportDialog({
                       ? "启用插件后，AI 可查阅已下载的源码。"
                       : current?.installed || current?.updateAvailable
                         ? "源码已下载，可用于核对接口和排查报错。"
-                        : "下载后，AI 可查阅源码，了解功能用法、核对接口或排查报错。"}
+                        : "下载后，AI 可查阅源码，核对接口和排查报错。"}
                 </p>
               </div>
               <div className="software-actions">
-                {(hasSource || !sourceEnabled) && (
+                {status && (
                   <div className="software-source-access">
                     <span>允许 AI 查阅</span>
                     <Switch
                       label="允许 AI 查阅源码"
                       checked={sourceEnabled}
-                      disabled={busy}
-                      onChange={(checked) =>
-                        void act(() => api.setSourceEnabled(app, checked))
-                      }
+                      disabled={savingAccess}
+                      onChange={(checked) => void setSourceAccess(checked)}
                     />
                   </div>
                 )}
@@ -376,16 +403,42 @@ export function SoftwareSupportDialog({
             )}
           </section>
         )}
+        {status?.connectionPending ? (
+          <p>插件更新已下载，重新启动 Pudding 后生效。</p>
+        ) : (
+          status?.connectionUpdate && (
+            <div className="software-row software-update">
+              <strong>插件有可用更新</strong>
+              <Button
+                disabled={sourceBusy}
+                onClick={() => {
+                  message.dismiss();
+                  setView("update");
+                }}
+              >
+                查看更新
+              </Button>
+            </div>
+          )
+        )}
       </>
     ),
     settings: (
       <>
-        {settingsOnly && !preferences && (
-          <p className="muted" role="status">
-            {loadError || "正在读取连接设置…"}
-          </p>
+        {!preferences && (
+          <div className="software-row">
+            <p className="muted" role="status">
+              {settingsError || "正在读取本机设置…"}
+            </p>
+            {settingsError && (
+              <Button onClick={() => setSettingsAttempt((value) => value + 1)}>
+                重试
+              </Button>
+            )}
+          </div>
         )}
-        {preferences &&
+        {settings &&
+          preferences &&
           (
             [
               {
@@ -394,7 +447,9 @@ export function SoftwareSupportDialog({
                   {
                     id: "autoConnect",
                     label: "自动连接",
-                    note: "打开 Pudding 时尝试连接此软件。",
+                    note: managed
+                      ? "打开 Pudding 时尝试连接此软件。"
+                      : "尝试连接已运行的插件服务。",
                   },
                 ],
               },
@@ -419,7 +474,9 @@ export function SoftwareSupportDialog({
                   {
                     id: "reconnect",
                     label: "自动重连",
-                    note: "软件重新可用时恢复连接。",
+                    note: managed
+                      ? "软件重新可用时恢复连接。"
+                      : "插件服务恢复后重新连接。",
                   },
                 ],
               },
@@ -437,8 +494,9 @@ export function SoftwareSupportDialog({
           )
             .filter(
               (group) =>
-                group.fields[0].id !== "launch" ||
-                status?.supportsLaunch !== false,
+                (group.fields[0].id !== "launch" || settings.supportsLaunch) &&
+                (group.fields[0].id !== "closeLaunched" ||
+                  settings.supportsClose),
             )
             .map((group) => (
               <section key={group.title} className="software-preferences">
@@ -459,35 +517,20 @@ export function SoftwareSupportDialog({
                         label={label}
                         checked={preferences[id] === true}
                         disabled={
-                          busy ||
+                          saving ||
                           (id === "launchSilently" && !preferences.launch)
                         }
                         onChange={(checked) =>
-                          setPreferences({ ...preferences, [id]: checked })
+                          setSettings({
+                            ...settings,
+                            preferences: { ...preferences, [id]: checked },
+                          })
                         }
                       />
                     </div>
                   ))}
               </section>
             ))}
-        {status?.connectionPending ? (
-          <p>插件更新已下载，重新启动 Pudding 后生效。</p>
-        ) : (
-          status?.connectionUpdate && (
-            <div className="software-row software-update">
-              <strong>插件有可用更新</strong>
-              <Button
-                disabled={busy}
-                onClick={() => {
-                  message.dismiss();
-                  setView("update");
-                }}
-              >
-                查看更新
-              </Button>
-            </div>
-          )
-        )}
       </>
     ),
     update: (
@@ -565,20 +608,14 @@ export function SoftwareSupportDialog({
     detail: null,
     settings: (
       <>
-        <Button type="button" onClick={back}>
+        <Button type="button" disabled={saving} onClick={back}>
           {settingsOnly ? "取消" : "返回"}
         </Button>
         <Button
           type="button"
           variant="primary"
-          disabled={busy || !preferences}
-          onClick={() =>
-            preferences &&
-            void act(
-              () => api.saveSoftwarePreferences(app, preferences),
-              "detail",
-            )
-          }
+          disabled={saving || !preferences}
+          onClick={() => void saveSettings()}
         >
           保存
         </Button>
@@ -586,17 +623,20 @@ export function SoftwareSupportDialog({
     ),
     update: (
       <>
-        <Button disabled={busy} onClick={() => setView("settings")}>
-          返回设置
+        <Button disabled={sourceBusy} onClick={() => setView("detail")}>
+          返回
         </Button>
         <Button
           variant="primary"
-          disabled={busy || !status?.connectionUpdate}
+          disabled={sourceBusy || !status?.connectionUpdate}
           onClick={() =>
-            void act(() => api.updateSoftwareConnection(app), "settings")
+            void sourceActionRequest(
+              () => api.updateSoftwareConnection(app),
+              "detail",
+            )
           }
         >
-          {busy ? "正在下载…" : "下载更新"}
+          {sourceBusy ? "正在下载…" : "下载更新"}
         </Button>
       </>
     ),
@@ -606,10 +646,10 @@ export function SoftwareSupportDialog({
         <Button onClick={back}>返回</Button>
         <Button
           variant="primary"
-          disabled={busy || !selected}
+          disabled={sourceBusy || !selected}
           onClick={() =>
             selected &&
-            void act(
+            void sourceActionRequest(
               () => api.downloadSoftwareSource(app, selected.id),
               fromHistory ? "history" : "detail",
             )
@@ -622,15 +662,15 @@ export function SoftwareSupportDialog({
   };
   const title = {
     detail: product.name,
-    settings: product.name + " 连接设置",
+    settings: product.name + (settingsOnly ? " 连接设置" : " 插件设置"),
     update: product.name + " 连接更新",
     history: product.name + " 源码版本",
     confirm: "下载软件源码",
   };
   const close = () => {
-    if (busy) return;
+    if (saving) return;
     if (view === "detail") onClose();
-    else if (view === "update") setView("settings");
+    else if (view === "update") setView("detail");
     else back();
   };
   return (
@@ -643,7 +683,7 @@ export function SoftwareSupportDialog({
         titleIcon={
           <>
             {icon}
-            {view === "detail" && !busy && onRemove && (
+            {view === "detail" && onRemove && (
               <PluginActions plugin={plugin} onRemove={onRemove} />
             )}
           </>
@@ -653,7 +693,7 @@ export function SoftwareSupportDialog({
             ? pluginCopy(product.description)
             : undefined
         }
-        dismissible={!busy}
+        dismissible={!saving}
         onClose={close}
         footer={footer[view]}
       >
@@ -665,13 +705,13 @@ export function SoftwareSupportDialog({
         open={open && !!removeTarget}
         title="删除本地源码"
         confirmLabel="删除源码"
-        busy={busy}
+        busy={sourceBusy}
         busyLabel="正在删除…"
         onClose={() => setRemoveTarget(undefined)}
         onConfirm={() => {
           if (!removeTarget) return;
           const id = removeTarget.id;
-          void act(async () => {
+          void sourceActionRequest(async () => {
             await api.removeSoftwareSource(app, id);
             setRemoveTarget(undefined);
           });

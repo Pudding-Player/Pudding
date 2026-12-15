@@ -4,19 +4,23 @@ import type { Bootstrap } from "./types";
 
 type ConnectionSource = Pick<Bootstrap, "plugins" | "bridge">;
 
-/** 插槽和设置共用同一份软件列表，外部软件可以只报告状态。 */
-export function connectionPlugins({ plugins, bridge }: ConnectionSource) {
+/** 设置保留已停用插件的入口。插槽只接收已启用的插件。 */
+export function connectionPlugins(
+  { plugins, bridge }: ConnectionSource,
+  includeDisabled = false,
+) {
   const seen = new Set<string>();
   return plugins.filter((plugin) => {
     const id = plugin.manifest.id;
     if (
-      plugin.configuredEnabled === false ||
-      plugin.status === "disabled" ||
+      ((!includeDisabled || !plugin.configurableConnection) &&
+        (plugin.configuredEnabled === false || plugin.status === "disabled")) ||
       seen.has(id)
     )
       return false;
     if (
       !plugin.controls?.includes("status") &&
+      !plugin.configurableConnection &&
       !Object.hasOwn(bridge.connections ?? {}, id) &&
       !(plugin.softwareSupport && plugin.status === "failed") &&
       !(plugin.host && !bridge.connections)
@@ -28,7 +32,7 @@ export function connectionPlugins({ plugins, bridge }: ConnectionSource) {
 }
 
 export function hostPluginEnabled(bootstrap: ConnectionSource) {
-  return connectionPlugins(bootstrap).length > 0;
+  return connectionPlugins(bootstrap, true).length > 0;
 }
 
 /** 只有不提供逐项状态的旧宿主才允许单一软件回退到总开关。 */
@@ -37,7 +41,12 @@ export function pluginConnected(
   plugin: Bootstrap["plugins"][number],
   count: number,
 ) {
-  if (!bridge.enabled || bridge.error || plugin.status === "failed")
+  if (
+    !bridge.enabled ||
+    bridge.error ||
+    plugin.status !== "enabled" ||
+    plugin.configuredEnabled === false
+  )
     return false;
   return bridge.connections
     ? bridge.connections[plugin.manifest.id]?.connected === true

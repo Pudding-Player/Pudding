@@ -20,6 +20,8 @@ import type {
   MemoryEntry,
   MemoryExperience,
   SoftwarePreferences,
+  SoftwareConnectionSettings,
+  SoftwareSources,
   SoftwareSupportStatus,
   PluginRelease,
 } from "./types";
@@ -440,12 +442,17 @@ export const api = {
   checkPluginVersion: (id: string) =>
     invoke<PluginRelease | null>("plugin.checkVersion", { id }),
   reloadExtensions: () => invoke("extensions.reload"),
+  softwareSources: (app: string) =>
+    invoke<SoftwareSources>("softwareSupport.sources", { app }),
+  softwareConnectionSettings: (app: string) =>
+    invoke<SoftwareConnectionSettings>("softwareSupport.preferences", { app }),
   softwareSupport: (app: string, refresh = false) =>
     invoke<SoftwareSupportStatus>(
       refresh ? "softwareSupport.refresh" : "softwareSupport.status",
       { app },
     ),
-  connectSoftware: (app: string) => invoke("softwareSupport.connect", { app }),
+  connectSoftware: (app: string) =>
+    invoke<{ connected?: boolean }>("softwareSupport.connect", { app }),
   saveSoftwarePreferences: (app: string, preferences: SoftwarePreferences) =>
     invoke("softwareSupport.savePreferences", { app, preferences }),
   downloadSoftwareSource: (app: string, id: string) =>
