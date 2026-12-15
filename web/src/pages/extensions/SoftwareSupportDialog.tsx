@@ -13,12 +13,7 @@ import type {
   SoftwareSources,
 } from "../../ipc/types";
 import { pluginError, pluginCopy } from "../../ipc/plugin-display";
-import {
-  ChevronIcon,
-  SettingsIcon,
-  PluginIcon,
-  TrashIcon,
-} from "@pudding/ui/icons";
+import { PluginIcon, TrashIcon } from "@pudding/ui/icons";
 import "./SoftwareSupportDialog.css";
 
 function megabytes(bytes: number) {
@@ -54,6 +49,7 @@ export function SoftwareSupportDialog({
   const [view, setView] = useState<
     "detail" | "settings" | "history" | "confirm" | "update"
   >(settingsOnly ? "settings" : "detail");
+  const editingSettings = view === "settings" || view === "update";
   const [fromHistory, setFromHistory] = useState(false);
   const [selected, setSelected] = useState<SoftwareSource>();
   const [removeTarget, setRemoveTarget] = useState<SoftwareSource>();
@@ -101,7 +97,7 @@ export function SoftwareSupportDialog({
   }, [app, open, settingsOnly]);
 
   useEffect(() => {
-    if (!open || view !== "settings") return;
+    if (!open || !editingSettings) return;
     let active = true;
     setSettings(undefined);
     setSettingsError("");
@@ -116,7 +112,7 @@ export function SoftwareSupportDialog({
     return () => {
       active = false;
     };
-  }, [app, open, view, settingsAttempt]);
+  }, [app, open, editingSettings, settingsAttempt]);
 
   // 本机源码清单直接可读。签名目录和构建匹配只在后台补充，不能覆盖设置草稿。
   useEffect(() => {
@@ -286,31 +282,13 @@ export function SoftwareSupportDialog({
     detail: (
       <>
         {configurable && (
-          <button
-            type="button"
-            className="software-settings-entry"
-            onClick={() => {
-              message.dismiss();
-              setSettings(undefined);
-              setSettingsError("");
-              setView("settings");
-            }}
-          >
-            <SettingsIcon className="button-icon" />
-            <strong>插件设置</strong>
-            <ChevronIcon className="button-icon" />
-          </button>
-        )}
-        {configurable && (
           <section
             className="software-row"
             aria-labelledby={`${app}-connection`}
           >
             <div>
               <div className="software-title">
-                <h3 id={`${app}-connection`}>
-                  {managed ? "软件连接" : "插件连接"}
-                </h3>
+                <h3 id={`${app}-connection`}>软件连接</h3>
                 {connected && connection?.version && (
                   <span className="tag">{connection.version}</span>
                 )}
@@ -319,15 +297,25 @@ export function SoftwareSupportDialog({
                 {!enabled ? "插件已停用" : connected ? "已连接" : "未连接"}
               </p>
             </div>
-            {enabled && (
-              <Button disabled={connecting} onClick={() => void connect()}>
-                {connecting
-                  ? "连接中…"
-                  : connected || !managed
-                    ? "重新连接"
-                    : "连接"}
+            <div className="software-actions">
+              <Button
+                disabled={connecting || !enabled}
+                onClick={() => void connect()}
+              >
+                {connecting ? "连接中…" : connected ? "重新连接" : "连接"}
               </Button>
-            )}
+              <Button
+                variant="primary"
+                onClick={() => {
+                  message.dismiss();
+                  setSettings(undefined);
+                  setSettingsError("");
+                  setView("settings");
+                }}
+              >
+                连接设置
+              </Button>
+            </div>
           </section>
         )}
         {loadError && !status && (
@@ -403,24 +391,6 @@ export function SoftwareSupportDialog({
             )}
           </section>
         )}
-        {status?.connectionPending ? (
-          <p>插件更新已下载，重新启动 Pudding 后生效。</p>
-        ) : (
-          status?.connectionUpdate && (
-            <div className="software-row software-update">
-              <strong>插件有可用更新</strong>
-              <Button
-                disabled={sourceBusy}
-                onClick={() => {
-                  message.dismiss();
-                  setView("update");
-                }}
-              >
-                查看更新
-              </Button>
-            </div>
-          )
-        )}
       </>
     ),
     settings: (
@@ -447,9 +417,7 @@ export function SoftwareSupportDialog({
                   {
                     id: "autoConnect",
                     label: "自动连接",
-                    note: managed
-                      ? "打开 Pudding 时尝试连接此软件。"
-                      : "尝试连接已运行的插件服务。",
+                    note: "打开 Pudding 时尝试连接此软件。",
                   },
                 ],
               },
@@ -459,7 +427,10 @@ export function SoftwareSupportDialog({
                   {
                     id: "launch",
                     label: "软件未运行时启动",
-                    note: "手动连接和自动连接都使用此设置。",
+                    note:
+                      !managed && !settings.supportsLaunch
+                        ? "此插件暂不支持启动软件，设置会保留。"
+                        : "手动连接和自动连接都使用此设置。",
                   },
                   {
                     id: "launchSilently",
@@ -474,9 +445,7 @@ export function SoftwareSupportDialog({
                   {
                     id: "reconnect",
                     label: "自动重连",
-                    note: managed
-                      ? "软件重新可用时恢复连接。"
-                      : "插件服务恢复后重新连接。",
+                    note: "软件重新可用时恢复连接。",
                   },
                 ],
               },
@@ -486,51 +455,59 @@ export function SoftwareSupportDialog({
                   {
                     id: "closeLaunched",
                     label: "关闭由 Pudding 启动的软件",
-                    note: "手动打开的软件继续运行。",
+                    note:
+                      !managed && !settings.supportsClose
+                        ? "此插件暂不支持关闭软件，设置会保留。"
+                        : "手动打开的软件继续运行。",
                   },
                 ],
               },
             ] as const
-          )
-            .filter(
-              (group) =>
-                (group.fields[0].id !== "launch" || settings.supportsLaunch) &&
-                (group.fields[0].id !== "closeLaunched" ||
-                  settings.supportsClose),
+          ).map((group) => (
+            <section key={group.title} className="software-preferences">
+              <h3>{group.title}</h3>
+              {group.fields.map(({ id, label, note }) => (
+                <div className="software-row" key={id}>
+                  <div>
+                    <strong>{label}</strong>
+                    <p className="muted">{note}</p>
+                  </div>
+                  <Switch
+                    label={label}
+                    checked={preferences[id] === true}
+                    disabled={
+                      saving || (id === "launchSilently" && !preferences.launch)
+                    }
+                    onChange={(checked) =>
+                      setSettings({
+                        ...settings,
+                        preferences: { ...preferences, [id]: checked },
+                      })
+                    }
+                  />
+                </div>
+              ))}
+            </section>
+          ))}
+        {managed &&
+          (status?.connectionPending ? (
+            <p>插件更新已下载，重新启动 Pudding 后生效。</p>
+          ) : (
+            status?.connectionUpdate && (
+              <div className="software-row software-update">
+                <strong>插件有可用更新</strong>
+                <Button
+                  disabled={sourceBusy || saving}
+                  onClick={() => {
+                    message.dismiss();
+                    setView("update");
+                  }}
+                >
+                  查看更新
+                </Button>
+              </div>
             )
-            .map((group) => (
-              <section key={group.title} className="software-preferences">
-                <h3>{group.title}</h3>
-                {group.fields
-                  .filter(
-                    ({ id }) =>
-                      id !== "launchSilently" ||
-                      typeof preferences.launchSilently === "boolean",
-                  )
-                  .map(({ id, label, note }) => (
-                    <div className="software-row" key={id}>
-                      <div>
-                        <strong>{label}</strong>
-                        <p className="muted">{note}</p>
-                      </div>
-                      <Switch
-                        label={label}
-                        checked={preferences[id] === true}
-                        disabled={
-                          saving ||
-                          (id === "launchSilently" && !preferences.launch)
-                        }
-                        onChange={(checked) =>
-                          setSettings({
-                            ...settings,
-                            preferences: { ...preferences, [id]: checked },
-                          })
-                        }
-                      />
-                    </div>
-                  ))}
-              </section>
-            ))}
+          ))}
       </>
     ),
     update: (
@@ -623,16 +600,14 @@ export function SoftwareSupportDialog({
     ),
     update: (
       <>
-        <Button disabled={sourceBusy} onClick={() => setView("detail")}>
-          返回
-        </Button>
+        <Button onClick={() => setView("settings")}>返回设置</Button>
         <Button
           variant="primary"
           disabled={sourceBusy || !status?.connectionUpdate}
           onClick={() =>
             void sourceActionRequest(
               () => api.updateSoftwareConnection(app),
-              "detail",
+              "settings",
             )
           }
         >
@@ -662,7 +637,7 @@ export function SoftwareSupportDialog({
   };
   const title = {
     detail: product.name,
-    settings: product.name + (settingsOnly ? " 连接设置" : " 插件设置"),
+    settings: product.name + " 连接设置",
     update: product.name + " 连接更新",
     history: product.name + " 源码版本",
     confirm: "下载软件源码",
@@ -670,7 +645,7 @@ export function SoftwareSupportDialog({
   const close = () => {
     if (saving) return;
     if (view === "detail") onClose();
-    else if (view === "update") setView("detail");
+    else if (view === "update") setView("settings");
     else back();
   };
   return (

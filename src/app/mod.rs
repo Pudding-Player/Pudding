@@ -1443,13 +1443,9 @@ impl AppController {
             "softwareSupport.connect" if external => return self.reconnect_external(app, false),
             "softwareSupport.connect" => return self.connect_provider(app, true),
             "softwareSupport.savePreferences" => {
-                let mut prefs: crate::software_support::Preferences =
+                // 先按软件保存完整偏好，只有执行时才按提供方实际声明的能力传参。
+                let prefs: crate::software_support::Preferences =
                     serde_json::from_value(params["preferences"].clone())?;
-                if external {
-                    prefs.launch = false;
-                    prefs.close_launched = false;
-                    prefs.launch_silently = None;
-                }
                 self.software_support.save_preferences(app, &prefs)?;
                 return Ok(json!({"saved":true}));
             }

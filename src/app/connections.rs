@@ -17,11 +17,12 @@ impl AppController {
         external: bool,
     ) -> Result<Value> {
         let mut preferences = self.software_support.preferences(app, external)?;
-        let mut launch = false;
-        if managed && let Some(options) = self.connection_options(app) {
-            launch = options.start;
-            options.apply_defaults(&mut preferences);
-        }
+        let options = managed.then(|| self.connection_options(app)).flatten();
+        let launch = options.as_ref().is_some_and(|options| options.start);
+        // 未加载或暂不支持后台启动时，也保留用户选项。已有记录优先于提供方的默认值。
+        preferences
+            .launch_silently
+            .get_or_insert_with(|| options.and_then(|options| options.silent).unwrap_or(false));
         Ok(json!({
             "preferences":preferences,
             "managedConnection":managed,

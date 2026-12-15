@@ -22,50 +22,8 @@
   flex: none;
 }
 
-.software-settings-entry {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 10px;
-  margin-inline: -10px;
-  border: 0;
-  border-radius: var(--radius);
-  background: transparent;
-  color: var(--text);
-  font-size: var(--font-item);
-  transition:
-    background var(--motion-fast),
-    transform var(--motion-fast);
-}
-
-.software-settings-entry:is(:hover, :focus-visible, :active) {
-  background: var(--hover);
-}
-
-.software-settings-entry:active {
-  transform: scale(0.99);
-}
-
-.software-settings-entry .button-icon {
-  flex: 0 0 20px;
-  height: 20px;
-  width: 20px;
-}
-
-.software-settings-entry .button-icon:last-child {
-  margin-left: auto;
-  color: var(--muted);
-  transform: rotate(180deg);
-  transition: transform var(--motion-fast);
-}
-
-.software-settings-entry:is(:hover, :focus-visible) .button-icon:last-child {
-  transform: translateX(3px) rotate(180deg);
-}
-
-.software-settings-entry + .software-row {
-  border-top: 1px solid var(--border);
-  padding-top: 16px;
+.sd-dialog.software-dialog:has(.software-preferences) {
+  max-height: 100%;
 }
 
 .software-dialog .sd-dialog-head .software-icon {
@@ -93,7 +51,6 @@
   color: var(--muted);
   font-size: var(--font-body);
   overflow-wrap: anywhere;
-  text-wrap: balance;
 }
 
 .software-row,
