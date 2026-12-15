@@ -1,0 +1,28 @@
+{
+  "id": "bgi",
+  "version": "0.1.5",
+  "releaseUrl": "https://cnb.cool/pudding-player/Pudding/-/releases/tag/bgi-v0.1.5",
+  "downloadUrl": "https://cnb.cool/pudding-player/Pudding/-/releases/download/bgi-v0.1.5/bgi-0.1.5-win-x64.zip",
+  "notes": [
+    "通过 CNB 检查和下载独立连接插件，保留现有连接设置。"
+  ],
+  "name": "BetterGI",
+  "platform": "win-x64",
+  "revision": "9fb74e688f03fdbdbeb611a8759045057c8d36b3",
+  "versionUrl": "https://cnb.cool/pudding-player/Pudding/-/git/raw/main/.github/updates/plugins/bgi.json",
+  "officialSource": {
+    "repository": "babalae/better-genshin-impact",
+    "version": "main",
+    "revision": "9bec4e1df2eab637ccb5f9808cc1900c9192d809",
+    "publishedAt": "2026-12-11",
+    "bytes": 11284681,
+    "sha256": "2f2e61e9a7384e611084c2166db16b8f382fe37ab97f64c97138d0378106d609",
+    "urls": [
+      "https://cnb.cool/pudding-player/Pudding/-/releases/download/bgi-v0.1.5/bgi-0.1.5-source.tar.gz",
+      "https://codeload.github.com/babalae/better-genshin-impact/tar.gz/9bec4e1df2eab637ccb5f9808cc1900c9192d809"
+    ]
+  },
+  "size": 4711443,
+  "sha256": "2f1ee74df22217fe2cb9e315d2dedac9d2faa16c84ad7b10775b42fb4e622aae",
+  "bundled": true
+}

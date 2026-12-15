@@ -1,0 +1,29 @@
+{
+  "id": "zzz",
+  "version": "0.6.0",
+  "releaseUrl": "https://cnb.cool/pudding-player/Pudding/-/releases/tag/zzz-v0.6.0",
+  "downloadUrl": "https://cnb.cool/pudding-player/Pudding/-/releases/download/zzz-v0.6.0/zzz-0.6.0-win-x64.zip",
+  "notes": [
+    "按实际轮换次序预览各实例已启用的应用，标出尚未加载的实例。",
+    "按实例和应用查询已加载的运行记录。"
+  ],
+  "name": "绝区零一条龙",
+  "platform": "win-x64",
+  "revision": "8e4ea21ee4a71099bd59ea61e4af82deefd153ed",
+  "versionUrl": "https://cnb.cool/pudding-player/Pudding/-/git/raw/main/.github/updates/plugins/zzz.json",
+  "officialSource": {
+    "repository": "OneDragon-Anything/ZenlessZoneZero-OneDragon",
+    "version": "v2.6.2",
+    "revision": "919db6c22235841bb5e4ab60018b345285ab16db",
+    "publishedAt": "2026-12-05",
+    "bytes": 21611935,
+    "sha256": "0cb21e92c8a364be413af773a7bcbae349a6e0378aebdcb1db026ed144467a76",
+    "urls": [
+      "https://cnb.cool/pudding-player/Pudding/-/releases/download/zzz-v0.6.0/zzz-0.6.0-source.tar.gz",
+      "https://codeload.github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon/tar.gz/919db6c22235841bb5e4ab60018b345285ab16db"
+    ]
+  },
+  "size": 557752,
+  "sha256": "396ec9c149eafe30fa65191ff02946a104abff8ec4f6b802525e044cc795c94c",
+  "bundled": false
+}

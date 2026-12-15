@@ -1,0 +1,29 @@
+{
+  "id": "maaend",
+  "version": "0.4.0",
+  "releaseUrl": "https://cnb.cool/pudding-player/Pudding/-/releases/tag/maaend-v0.4.0",
+  "downloadUrl": "https://cnb.cool/pudding-player/Pudding/-/releases/download/maaend-v0.4.0/maaend-0.4.0-win-x64.zip",
+  "notes": [
+    "在空闲实例中添加或移除单个任务，保留其他同名条目。",
+    "添加任务时按默认选择初始化嵌套选项，保存后核对变更。"
+  ],
+  "name": "MaaEnd",
+  "platform": "win-x64",
+  "revision": "6ba8c8f15d3d592b1286dd60d67edf19f416b6d7",
+  "versionUrl": "https://cnb.cool/pudding-player/Pudding/-/git/raw/main/.github/updates/plugins/maaend.json",
+  "officialSource": {
+    "repository": "MaaEnd/MaaEnd",
+    "version": "v3.5.0",
+    "revision": "d2fe94cd162f96b6f50efe13645365071cfa39b4",
+    "publishedAt": "2026-12-11",
+    "bytes": 47153216,
+    "sha256": "27beaf49a964b80c6334470a709e19a92a9374e0ab34f4c6758e08159a89db11",
+    "urls": [
+      "https://cnb.cool/pudding-player/Pudding/-/releases/download/maaend-v0.4.0/maaend-0.4.0-source.tar.gz",
+      "https://codeload.github.com/MaaEnd/MaaEnd/tar.gz/d2fe94cd162f96b6f50efe13645365071cfa39b4"
+    ]
+  },
+  "size": 525007,
+  "sha256": "4847a8710fbeb6db3883e3121de5a7897b11bb3098e69d5b8ebf8e7825b304a1",
+  "bundled": false
+}
