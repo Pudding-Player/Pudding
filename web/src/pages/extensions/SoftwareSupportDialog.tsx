@@ -43,6 +43,7 @@ export function SoftwareSupportDialog({
   const configurable = plugin.configurableConnection ?? plugin.softwareSupport;
   const managed =
     plugin.managedConnection ?? plugin.controls?.includes("connect");
+  const knownCapabilities = !managed || plugin.status === "enabled";
   const connected = enabled && connection?.connected === true;
   const [connecting, setConnecting] = useState(false);
   const [status, setStatus] = useState<SoftwareSources>();
@@ -428,7 +429,7 @@ export function SoftwareSupportDialog({
                     id: "launch",
                     label: "软件未运行时启动",
                     note:
-                      !managed && !settings.supportsLaunch
+                      knownCapabilities && settings.supportsLaunch === false
                         ? "此插件暂不支持启动软件，设置会保留。"
                         : "手动连接和自动连接都使用此设置。",
                   },
@@ -456,7 +457,7 @@ export function SoftwareSupportDialog({
                     id: "closeLaunched",
                     label: "关闭由 Pudding 启动的软件",
                     note:
-                      !managed && !settings.supportsClose
+                      knownCapabilities && settings.supportsClose === false
                         ? "此插件暂不支持关闭软件，设置会保留。"
                         : "手动打开的软件继续运行。",
                   },

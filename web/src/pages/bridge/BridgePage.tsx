@@ -5,7 +5,12 @@ import { pluginConnected, connectionPlugins } from "../../ipc/providers";
 import { pluginError } from "../../ipc/plugin-display";
 import type { Bootstrap, PluginInfo } from "../../ipc/types";
 import { useMessage } from "@pudding/ui/overlay/Message";
-import { BridgeIcon, PluginIcon, HistoryIcon } from "@pudding/ui/icons";
+import {
+  BridgeIcon,
+  ChevronIcon,
+  HistoryIcon,
+  PluginIcon,
+} from "@pudding/ui/icons";
 import { BridgeRecovery } from "../../components/bridge/BridgeRecovery";
 import { BridgeApiExplorer } from "../../components/bridge/BridgeApiExplorer";
 import { SoftwareSupportDialog } from "../extensions/SoftwareSupportDialog";
@@ -38,6 +43,7 @@ export function BridgePage({
 }) {
   const t = useT();
   const [detail, setDetail] = useState<{ id: string; feature: Feature }>();
+  const [focus, setFocus] = useState(target);
   const candidates = connectionPlugins(bootstrap, true);
   const current = candidates.find((p) => p.manifest.id === detail?.id);
   const canShow = !!(
@@ -47,8 +53,11 @@ export function BridgePage({
     (detail.feature === "recovery" ||
       pluginConnected(bootstrap.bridge, current, candidates.length))
   );
-  // 再点同一张图标也能从功能子页返回列表，状态轮询不抢走用户的滚动位置。
-  useLayoutEffect(() => setDetail(undefined), [target]);
+  // 点击插槽时定位到对应软件。从功能子页返回时，定位到刚才操作的软件。
+  useLayoutEffect(() => {
+    setDetail(undefined);
+    setFocus(target);
+  }, [target]);
   useLayoutEffect(() => {
     if (!canShow) setDetail(undefined);
   }, [canShow]);
@@ -74,44 +83,44 @@ export function BridgePage({
 
   return (
     <MotionSwitch viewKey="connections" kind="panel">
-      <div className="page-sheet bridge-page">
-        <h2>{t.connection.title}</h2>
-        {candidates.length ? (
-          <ul className="bridge-connections" aria-label={t.connection.title}>
-            {candidates.map((plugin) => {
-              const id = plugin.manifest.id;
-              return (
-                <ConnectionRow
-                  key={id}
-                  plugin={plugin}
-                  connected={pluginConnected(
-                    bootstrap.bridge,
-                    plugin,
-                    candidates.length,
-                  )}
-                  version={bootstrap.bridge.connections?.[id]?.version}
-                  reason={
-                    bootstrap.bridge.connections?.[id]?.reason ??
-                    (candidates.length === 1
-                      ? bootstrap.bridge.error
-                      : undefined)
-                  }
-                  target={target?.id === id ? target : undefined}
-                  onFeature={(feature) => setDetail({ id, feature })}
-                  reload={reload}
-                />
-              );
-            })}
-          </ul>
-        ) : (
-          <p className="muted">{t.connection.none}</p>
-        )}
+      <div
+        className="page-sheet bridge-page"
+        role="group"
+        aria-label={t.connection.title}
+      >
+        {candidates.map((plugin) => {
+          const id = plugin.manifest.id;
+          const status = bootstrap.bridge.connections?.[id];
+          return (
+            <SoftwareConnection
+              key={id}
+              plugin={plugin}
+              connected={pluginConnected(
+                bootstrap.bridge,
+                plugin,
+                candidates.length,
+              )}
+              version={status?.version}
+              reason={
+                status?.reason ??
+                (candidates.length === 1 ? bootstrap.bridge.error : undefined)
+              }
+              target={focus?.id === id ? focus : undefined}
+              onFeature={(feature) => {
+                setFocus({ id });
+                setDetail({ id, feature });
+              }}
+              reload={reload}
+            />
+          );
+        })}
+        {!candidates.length && <p className="muted">{t.connection.none}</p>}
       </div>
     </MotionSwitch>
   );
 }
 
-function ConnectionRow({
+function SoftwareConnection({
   plugin,
   connected,
   version,
@@ -130,7 +139,8 @@ function ConnectionRow({
 }) {
   const t = useT();
   const message = useMessage();
-  const row = useRef<HTMLLIElement>(null);
+  const section = useRef<HTMLElement>(null);
+  const card = useRef<HTMLDivElement>(null);
   const [action, setAction] = useState<"connect" | "disconnect">();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const {
@@ -154,21 +164,21 @@ function ConnectionRow({
         ? t.connection.disconnecting
         : disconnect
           ? t.connection.disconnect
-          : connected || external
+          : connected
             ? t.bridge.reconnect
             : t.connection.connect;
   useEffect(() => {
-    const node = row.current;
+    const node = section.current;
     if (!target || !node) return;
     const frame = requestAnimationFrame(() => {
       node.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      node.animate(
+      card.current?.animate(
         [
           {
             backgroundColor:
               "color-mix(in srgb, var(--accent) 17%, var(--surface))",
           },
-          { backgroundColor: "transparent" },
+          { backgroundColor: "var(--surface)" },
         ],
         { duration: 1300, easing: "ease-out" },
       );
@@ -194,7 +204,7 @@ function ConnectionRow({
       }
       await reload();
     } catch (reason) {
-      if (row.current)
+      if (section.current)
         message.error(
           pluginError(
             reason,
@@ -206,40 +216,63 @@ function ConnectionRow({
     }
   };
   return (
-    <li
-      ref={row}
-      className="bridge-connection-row"
+    <section
+      ref={section}
+      className="bridge-overview"
       data-provider={id}
       aria-label={name}
     >
-      <div className="bridge-connection-identity">
-        {plugin.icon ? (
-          <img src={plugin.icon} alt="" />
-        ) : (
-          <PluginIcon className="button-icon" />
-        )}
-        <div>
-          <strong>{name}</strong>
+      <header data-motion="panel">
+        <h2>
+          {plugin.icon ? (
+            <img src={plugin.icon} alt="" />
+          ) : (
+            <PluginIcon className="button-icon" />
+          )}
+          {name}
+        </h2>
+      </header>
+      <div ref={card} className="bridge-connection-card" data-motion="panel">
+        <div className="bridge-connection-row">
           <div className="bridge-connection-state" data-connected={connected}>
             <span>
               {!enabled
-                ? "插件已停用"
+                ? t.extensions.disabled
                 : connected
                   ? t.nav.connected
                   : reason
                     ? pluginError(reason, t.nav.disconnected)
                     : t.nav.disconnected}
             </span>
-            {connected && version && (
-              <span>
-                {t.details.version} {version}
-              </span>
-            )}
           </div>
+          {(canConfigure || canAct) && (
+            <div className="bridge-connection-actions">
+              {canConfigure && (
+                <Button onClick={() => setSettingsOpen(true)}>
+                  {t.connection.settings}
+                </Button>
+              )}
+              {canAct && (
+                <Button
+                  variant="primary"
+                  disabled={busy}
+                  onClick={() => void act()}
+                >
+                  {buttonLabel}
+                </Button>
+              )}
+            </div>
+          )}
         </div>
+        {connected && version && (
+          <div className="bridge-endpoint">
+            <span>{t.details.version}</span>
+            <code>{version}</code>
+          </div>
+        )}
       </div>
-      {(canRecover || canBrowse || canAct || canConfigure) && (
-        <div className="bridge-connection-actions">
+      {(canRecover || canBrowse) && (
+        <div className="bridge-feature-grid" data-motion="panel">
           {canRecover && (
             <button
               type="button"
@@ -247,8 +280,11 @@ function ConnectionRow({
               disabled={busy}
               onClick={() => onFeature("recovery")}
             >
-              <HistoryIcon className="button-icon" />
-              {t.bridge.recoveryHeading}
+              <HistoryIcon />
+              <span>
+                <strong>{t.bridge.recoveryHeading}</strong>
+              </span>
+              <ChevronIcon />
             </button>
           )}
           {canBrowse && (
@@ -256,26 +292,15 @@ function ConnectionRow({
               type="button"
               className="bridge-feature"
               disabled={!connected || busy}
-              title={connected ? undefined : t.bridge.connectToView}
               onClick={() => onFeature("catalog")}
             >
-              <BridgeIcon className="button-icon" />
-              {t.bridge.methodCatalog}
+              <BridgeIcon />
+              <span>
+                <strong>{t.bridge.methodCatalog}</strong>
+                {!connected && <small>{t.bridge.connectToView}</small>}
+              </span>
+              <ChevronIcon />
             </button>
-          )}
-          {canConfigure && (
-            <Button onClick={() => setSettingsOpen(true)}>
-              {t.connection.settings}
-            </Button>
-          )}
-          {canAct && (
-            <Button
-              variant={disconnect ? "secondary" : "primary"}
-              disabled={busy}
-              onClick={() => void act()}
-            >
-              {buttonLabel}
-            </Button>
           )}
         </div>
       )}
@@ -288,6 +313,6 @@ function ConnectionRow({
           onRefresh={reload}
         />
       )}
-    </li>
+    </section>
   );
 }

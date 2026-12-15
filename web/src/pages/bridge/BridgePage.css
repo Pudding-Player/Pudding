@@ -1,134 +1,181 @@
-.bridge-page {
+.page-sheet.bridge-page {
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
-  gap: 18px;
+  gap: 32px;
   container-type: inline-size;
 }
-.bridge-page h2 {
+
+.bridge-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 22px;
+  scroll-margin-block: 20px;
+}
+
+.bridge-overview h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   margin: 0;
   font-size: 22px;
   font-weight: 650;
-}
-.bridge-connections {
-  min-width: 0;
-  padding: 0;
-  margin: 0;
-  list-style: none;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow: clip;
-}
-.bridge-connection-row {
-  display: flex;
-  align-items: center;
-  gap: 14px 20px;
-  flex-wrap: wrap;
-  padding: 18px 20px;
-  scroll-margin-block: 18px;
-}
-.bridge-connection-row + .bridge-connection-row {
-  border-top: 1px solid var(--border);
-}
-.bridge-connection-identity {
-  flex: 1 1 185px;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 14px;
   overflow-wrap: anywhere;
 }
-.bridge-connection-identity > img,
-.bridge-connection-identity > .button-icon {
+
+.bridge-overview h2 :is(img, .button-icon) {
   flex: none;
-  width: 38px;
-  height: 38px;
+  width: 32px;
+  height: 32px;
   object-fit: contain;
+}
+
+.bridge-connection-card,
+.bridge-feature {
+  border: 1px solid var(--border);
   border-radius: var(--radius);
+  background: var(--surface);
 }
-.bridge-connection-identity strong {
-  display: block;
-  font-size: var(--font-item);
-  font-weight: 600;
+
+.bridge-connection-card {
+  overflow: hidden;
 }
-.bridge-connection-state {
+
+.bridge-connection-row,
+.bridge-endpoint {
   display: flex;
   align-items: center;
-  gap: 4px 12px;
+  justify-content: space-between;
   flex-wrap: wrap;
-  margin-top: 4px;
+  gap: 12px 16px;
+  padding: 16px;
+}
+
+.bridge-connection-state {
+  min-width: 0;
   font-size: var(--font-body);
-  color: var(--muted);
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
-.bridge-connection-state span:first-child {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.bridge-connection-state span:first-child::before {
-  content: "";
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--border-strong);
-  transition: background var(--motion-base) var(--ease-enter);
-}
-.bridge-connection-state[data-connected="true"] span:first-child::before {
-  background: var(--accent);
-}
+
 .bridge-connection-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
   flex-wrap: wrap;
+  gap: 8px;
   margin-inline-start: auto;
 }
-.bridge-feature {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: var(--control-height);
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--radius);
-  background: transparent;
+
+.bridge-endpoint {
+  background: var(--subtle);
+  border-top: 1px solid var(--border);
+  gap: 6px 16px;
+}
+
+.bridge-endpoint span {
+  color: var(--muted);
+  font-size: var(--font-meta);
+}
+
+.bridge-endpoint code {
   color: var(--secondary);
-  font-size: var(--font-body);
+  font:
+    var(--font-meta)/1.6 "Cascadia Code",
+    Consolas,
+    monospace;
+  overflow-wrap: anywhere;
+}
+
+.bridge-feature-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.bridge-feature {
+  display: grid;
+  grid-template-columns: 21px minmax(0, 1fr) 20px;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  text-align: left;
+  color: var(--text);
   transition:
     background var(--motion-fast),
     color var(--motion-fast),
     transform var(--motion-fast);
 }
+
+.bridge-feature:only-child {
+  grid-column: 1 / -1;
+}
+
 .bridge-feature:is(:hover, :focus-visible):enabled {
   background: var(--hover);
-  color: var(--text);
 }
+
 .bridge-feature:active:enabled {
-  transform: scale(0.96);
+  transform: scale(0.985);
 }
+
 .bridge-feature:disabled {
   cursor: default;
-  opacity: 0.55;
+  opacity: 1;
+  color: var(--muted);
+  background: var(--subtle);
 }
-@container (max-width:520px) {
-  .bridge-connection-row {
-    padding: 16px 20px;
-  }
-  .bridge-connection-actions:has(.bridge-feature) {
-    width: 100%;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .bridge-connection-actions:has(.bridge-feature) > button {
-    padding-inline: 6px;
-    white-space: normal;
-  }
+
+.bridge-feature > svg {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.6;
 }
-@container (max-width:260px) {
-  .bridge-connection-actions:has(.bridge-feature) {
+
+.bridge-feature > svg:first-child {
+  width: 21px;
+  height: 21px;
+}
+
+.bridge-feature:enabled > svg:first-child {
+  stroke: var(--secondary);
+}
+
+.bridge-feature > svg:last-child {
+  width: 20px;
+  height: 20px;
+  transform: rotate(180deg);
+  transition: transform var(--motion-fast);
+}
+
+.bridge-feature:is(:hover, :focus-visible):enabled > svg:last-child {
+  transform: translateX(3px) rotate(180deg);
+}
+
+.bridge-feature > span {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bridge-feature strong {
+  font-size: var(--font-item);
+  font-weight: 600;
+}
+
+.bridge-feature small {
+  color: var(--muted);
+  font-size: var(--font-body);
+  line-height: 1.5;
+}
+
+@container (max-width: 520px) {
+  .bridge-overview {
+    gap: 14px;
+  }
+  .bridge-feature-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
