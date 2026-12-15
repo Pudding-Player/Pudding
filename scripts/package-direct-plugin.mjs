@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const [id, ...extra] = process.argv.slice(2);
@@ -22,6 +23,34 @@ const bridge = json(join(root, "scripts/bridges.lock.json")).bridges.find(
   (entry) => entry.id === id && entry.bundled === false,
 );
 if (!bridge) throw new Error("需要指定独立插件 ID");
+if (bridge.provider) {
+  // 正式提供者使用唯一的组包清单，不再把连接及执行策略改写成只读。
+  const powershell = join(
+    process.env.SystemRoot || "C:\\Windows",
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
+  const output = execFileSync(
+    powershell,
+    [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      join(root, "scripts/package-adapters.ps1"),
+      "-Action",
+      "Build",
+      "-Plugin",
+      id,
+    ],
+    { cwd: root, env: process.env, encoding: "utf8", windowsHide: true },
+  );
+  process.stdout.write(output);
+  console.log(join(root, "dist/plugins", id));
+  process.exit(0);
+}
 const repo = join(root, bridge.path);
 const source = join(repo, "plugins", id);
 const local = join(source, "direct");
@@ -54,6 +83,32 @@ if (!profile.useBridgeContracts) {
       throw new Error("直连查询仅允许固定的只读策略");
     policy[name] = p;
     if (aliases[name]) toolAliases[name] = aliases[name];
+  }
+}
+// 管理入口只给设置页用。模型的 API 工具独立登记，以便按契约发现和校验。
+if (profile.catalog === true) {
+  controls.catalog = "connection.catalog";
+  controls.describe = "connection.describe";
+  const hints = {
+    "api.search": "搜索宿主公开的实时接口、方法和操作参数",
+    "api.describe": "读取指定宿主方法的来源、参数契约和可调用条件",
+    "api.read": "用方法 ID 和已核对的参数读取只读结果",
+  };
+  for (const [name, hint] of Object.entries(hints)) {
+    const original = policies[name];
+    if (
+      original &&
+      (original.effect !== "readOnly" || original.effectIsDynamic)
+    )
+      throw new Error("不能用查询入口替换有副作用的方法");
+    policy[name] = {
+      ...status,
+      exposure: "onDemand",
+      maxResultChars: 32000,
+      searchHint: manifest.name + " " + hint,
+      searchProvider: name === "api.search",
+    };
+    toolAliases[name] = id + "." + name;
   }
 }
 manifest.controls = {};

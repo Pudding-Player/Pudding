@@ -1,0 +1,763 @@
+// 原生宿主提供者公共生成输入；软件身份和能力差异由桥仓 profile.json 声明。
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{self, BufRead, Read, Write},
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Mutex, OnceLock},
+    thread,
+    time::{Duration, Instant},
+};
+
+type Result<T> = std::result::Result<T, String>;
+const PROTOCOL: &str = "2025-11-25";
+const POLICY: &str = "2026-12-15.3";
+const TOOLS: &str = include_str!("../../bridge/tools.json");
+const MANIFEST: &str = include_str!("../../.pudding-plugin/manifest.json");
+fn profile() -> &'static Value {
+    static PROFILE: OnceLock<Value> = OnceLock::new();
+    PROFILE.get_or_init(|| {
+        serde_json::from_str(include_str!("../profile.json")).expect("提供者身份配置无效")
+    })
+}
+fn profile_text(key: &str) -> &'static str {
+    profile()[key].as_str().expect("缺少提供者身份字段")
+}
+const CONFIG: &str = "bridge.config.json";
+const MAX_INPUT: u64 = 256 * 1024;
+
+fn pace_request() {
+    // 原生控制面每秒最多接收 30 个连接；目录调用会组合数次读取，需留出界面轮询余量。
+    static NEXT_REQUEST: OnceLock<Mutex<Instant>> = OnceLock::new();
+    let mut next = NEXT_REQUEST
+        .get_or_init(|| Mutex::new(Instant::now()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(wait) = next.checked_duration_since(Instant::now()) {
+        thread::sleep(wait);
+    }
+    *next = Instant::now() + Duration::from_millis(100);
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Connection {
+    port: u16,
+    token: String,
+    target_pid: u32,
+}
+
+fn data_dir() -> Result<PathBuf> {
+    let dir =
+        PathBuf::from(std::env::var_os("PUDDING_PLUGIN_DATA_DIR").ok_or("插件数据目录未设置。")?);
+    if !dir.is_absolute() {
+        return Err("插件数据目录必须是绝对路径。".into());
+    }
+    Ok(dir)
+}
+
+fn load() -> Result<Connection> {
+    let path = data_dir()?.join(CONFIG);
+    let bytes = fs::read(&path).map_err(|_| "打开宿主图形界面后，点击「连接」。")?;
+    if bytes.len() > 16384 {
+        return Err("宿主连接配置过大，请重新连接。".into());
+    }
+    let connection: Connection =
+        serde_json::from_slice(&bytes).map_err(|_| "宿主连接配置无效，请重新连接。")?;
+    if connection.port == 0
+        || connection.target_pid == 0
+        || connection.token.len() < 32
+        || connection.token.len() > 256
+        || !connection.token.bytes().all(|c| (33..=126).contains(&c))
+    {
+        return Err("宿主连接配置无效，请重新连接。".into());
+    }
+    Ok(connection)
+}
+
+impl Connection {
+    fn request(&self, path: &str, args: &Value, timeout: Duration) -> Result<Value> {
+        pace_request();
+        let agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(timeout))
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+        let mut response = agent
+            .post(format!("http://127.0.0.1:{}{path}", self.port))
+            .header("X-Pudding-Token", &self.token)
+            .send_json(args)
+            .map_err(|_| "宿主本机请求暂未得到响应，请先读取连接状态后再继续。")?;
+        let code = response.status().as_u16();
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(32 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|_| "宿主没有返回完整结果；写操作请先核实现场，不要重复提交。")?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| "宿主返回的桥协议无效。")?;
+        if code != 200 {
+            // 宿主错误来自受控桥；再次屏蔽连接凭据。
+            return Err(value.to_string().replace(&self.token, "***"));
+        }
+        Ok(value)
+    }
+
+    fn status(&self) -> Result<Value> {
+        {
+            let mut value = self.request("/status", &json!({}), Duration::from_secs(10))?;
+            if value.get("catalogVersion").is_none() {
+                value["catalogVersion"] = value["catalogHash"].clone();
+            }
+            Ok(value)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn window_matches(pid: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId,
+    };
+    if profile()["windowTitles"]
+        .as_array()
+        .is_none_or(|items| items.is_empty())
+    {
+        return true;
+    }
+    struct Scan {
+        pid: u32,
+        matched: bool,
+    }
+    unsafe extern "system" fn visit(
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        data: isize,
+    ) -> i32 {
+        let scan = unsafe { &mut *(data as *mut Scan) };
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid == scan.pid {
+            let mut text = [0u16; 1024];
+            let n = unsafe { GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32) };
+            let title = String::from_utf16_lossy(&text[..n.max(0) as usize]);
+            scan.matched = profile()["windowTitles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item.as_str().is_some_and(|pattern| title.contains(pattern)));
+            if scan.matched {
+                return 0;
+            }
+        }
+        1
+    }
+    let mut scan = Scan {
+        pid,
+        matched: false,
+    };
+    unsafe { EnumWindows(Some(visit), &mut scan as *mut Scan as isize) };
+    scan.matched
+}
+#[cfg(not(windows))]
+fn window_matches(_pid: u32) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn targets() -> Result<Vec<u32>> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW,
+            PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPMODULE,
+            TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
+        },
+    };
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err("无法读取宿主进程目录。".into());
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = Vec::new();
+        let mut next = Process32FirstW(snapshot, &mut entry);
+        while next != 0 {
+            let count = entry
+                .szExeFile
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..count]);
+            // 固定为宿主 GUI；不选择 CLI、Python 或其他进程。
+            if profile()["processNames"]
+                .as_array()
+                .expect("processNames")
+                .iter()
+                .any(|item| {
+                    item.as_str()
+                        .is_some_and(|expected| name.eq_ignore_ascii_case(expected))
+                })
+                && window_matches(entry.th32ProcessID)
+            {
+                let modules = CreateToolhelp32Snapshot(
+                    TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32,
+                    entry.th32ProcessID,
+                );
+                if modules != INVALID_HANDLE_VALUE {
+                    let mut module: MODULEENTRY32W = std::mem::zeroed();
+                    module.dwSize = std::mem::size_of::<MODULEENTRY32W>() as u32;
+                    let mut loaded = Module32FirstW(modules, &mut module);
+                    let (mut python, mut qt) = (false, false);
+                    while loaded != 0 {
+                        let count = module
+                            .szModule
+                            .iter()
+                            .position(|c| *c == 0)
+                            .unwrap_or(module.szModule.len());
+                        let name = String::from_utf16_lossy(&module.szModule[..count])
+                            .to_ascii_lowercase();
+                        python |= name.starts_with("python3") && name.ends_with(".dll");
+                        qt |= name == "qt6widgets.dll";
+                        loaded = Module32NextW(modules, &mut module);
+                    }
+                    CloseHandle(modules);
+                    if python && qt {
+                        found.push(entry.th32ProcessID);
+                    }
+                }
+            }
+            next = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+        Ok(found)
+    }
+}
+
+#[cfg(not(windows))]
+fn targets() -> Result<Vec<u32>> {
+    Err("宿主图形界面连接仅支持 Windows。".into())
+}
+
+fn no_link(path: &Path) -> Result<()> {
+    for parent in path.ancestors() {
+        if let Ok(meta) = fs::symlink_metadata(parent) {
+            if meta.file_type().is_symlink() {
+                return Err("插件运行目录包含重定向链接，未写入或运行文件。".into());
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if meta.file_attributes() & 0x400 != 0 {
+                    return Err("插件运行目录包含重定向链接。".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn image_tag() -> Result<String> {
+    let path = std::env::current_exe()
+        .map_err(|_| "无法定位插件提供者。")?
+        .parent()
+        .ok_or("无法定位插件目录。")?
+        .join("bridge")
+        .join(profile_text("dll"));
+    let bytes = fs::read(path).map_err(|_| "插件缺少当前版本的本体桥。")?;
+    Ok(format!("{:x}", Sha256::digest(bytes))[..16].to_string())
+}
+
+fn connect(args: &Value) -> Result<Value> {
+    if let Ok(connection) = load()
+        && let Ok(status) = connection.status()
+    {
+        if status["policyRevision"] == POLICY && status["nativeImage"] == image_tag()? {
+            return Ok(
+                json!({"connected":true,"targetPid":connection.target_pid,"version":status["hostVersion"],"status":status}),
+            );
+        }
+        connection.request(
+            profile_text("stopPath"),
+            &json!({}),
+            Duration::from_secs(10),
+        )?;
+        for _ in 0..20 {
+            if connection.status().is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let candidates = targets()?;
+    let selected = args.get("pid").and_then(Value::as_u64);
+    let pid =
+        if let Some(selected) = selected {
+            let selected = u32::try_from(selected).map_err(|_| "进程编号无效。")?;
+            if !candidates.contains(&selected) {
+                return Err("指定进程不是已就绪的宿主图形界面，或当前权限无法读取。".into());
+            }
+            selected
+        } else {
+            match candidates.as_slice() {
+                [pid] => *pid,
+                [] => return Err(
+                    "未找到可连接的宿主图形界面。请打开宿主，并使 Pudding 与宿主的运行权限一致。"
+                        .into(),
+                ),
+                _ => {
+                    return Err(format!("有多个宿主图形界面，请用 pid 选择：{candidates:?}"));
+                }
+            }
+        };
+    let root = data_dir()?;
+    no_link(&root)?;
+    fs::create_dir_all(&root).map_err(|_| "无法创建插件数据目录。")?;
+    let base_port = profile()["port"].as_u64().expect("port") as u16;
+    let port = (base_port..base_port + 64)
+        .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .ok_or("没有可用的宿主本机连接端口。")?;
+    let connection = Connection {
+        port,
+        token: format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        ),
+        target_pid: pid,
+    };
+    let source = std::env::current_exe()
+        .map_err(|_| "无法定位插件提供者。")?
+        .parent()
+        .ok_or("无法定位插件目录。")?
+        .join("bridge");
+    let dll = fs::read(source.join(profile_text("dll")))
+        .map_err(|_| "插件缺少宿主桥 DLL，请重新导入完整交付目录。")?;
+    let fingerprint = format!("{:x}", Sha256::digest(&dll));
+    // DLL 随宿主常驻；按内容存放运行文件，避免覆盖被现有 GUI 锁定的版本。
+    let runtime = root.join("runtime").join(&fingerprint[..16]);
+    no_link(&runtime)?;
+    fs::create_dir_all(&runtime).map_err(|_| "无法创建宿主桥运行目录。")?;
+    for name in [profile_text("dll"), profile_text("injector")] {
+        let target = runtime.join(name);
+        no_link(&target)?;
+        let bytes = fs::read(source.join(name)).map_err(|_| "宿主插件文件不完整。")?;
+        if fs::read(&target).ok().as_ref() != Some(&bytes) {
+            fs::write(&target, bytes).map_err(|_| "无法准备宿主桥运行文件。")?;
+        }
+    }
+    // 提交前持久化连接证据；即使注入器超时，也可再次只读核实而不盲目重注入。
+    no_link(&root.join(CONFIG))?;
+    fs::write(
+        root.join(CONFIG),
+        serde_json::to_vec_pretty(&connection).map_err(|_| "连接配置序列化失败。")?,
+    )
+    .map_err(|_| "无法保存宿主连接配置。")?;
+    let mut command = Command::new(runtime.join(profile_text("injector")));
+    command
+        .args(["--pid", &pid.to_string(), "--port", &port.to_string()])
+        .env(profile_text("tokenEnvironment"), &connection.token)
+        .current_dir(&runtime)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|_| "无法启动随插件提供的宿主连接程序。")?;
+    let deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        if let Some(code) = child.try_wait().map_err(|_| "无法核对连接程序状态。")? {
+            if !code.success() && connection.status().is_err() {
+                return Err(format!(
+                    "宿主连接程序返回 {}。请检查两者权限与 GUI 就绪状态。",
+                    code.code().unwrap_or(-1)
+                ));
+            }
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("连接请求超时，宿主结果未知。请先检查连接状态，勿重复提交。".into());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let status = connection.status()?;
+    if status["policyRevision"] != POLICY || status["nativeImage"] != image_tag()? {
+        return Err("宿主仍载有旧桥，请重新打开宿主后连接。".into());
+    }
+    Ok(json!({"connected":true,"targetPid":pid,"version":status["hostVersion"],"status":status}))
+}
+
+fn connection_status() -> Value {
+    match load().and_then(|connection| connection.status().map(|status| (connection, status))) {
+        Ok((_, status))
+            if status["policyRevision"] != POLICY
+                || image_tag().is_ok_and(|image| status["nativeImage"] != image) =>
+        {
+            json!({"connected":false,"reloadRequired":true,"message":"插件有新的本体桥，点击连接即可在当前宿主中重新挂接。"})
+        }
+        Ok((connection, status)) => {
+            json!({"connected":true,"targetPid":connection.target_pid,"version":status["hostVersion"],"status":status})
+        }
+        Err(message) => json!({"connected":false,"message":message}),
+    }
+}
+
+fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    json!({"name":name,"title":description,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
+}
+
+fn tools() -> Value {
+    let mut tools: Vec<Value> = serde_json::from_str(TOOLS).expect("已提交的工具契约必须有效");
+    for tool in &mut tools {
+        tool.as_object_mut().expect("工具对象").remove("path");
+    }
+    let search = json!({"query":{"type":"string","maxLength":256},"group":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}});
+    let detail = json!({"methodId":{"type":"string","minLength":1,"maxLength":512}});
+    let read = json!({"methodId":{"type":"string","minLength":1,"maxLength":512},"arguments":{"type":"object"}});
+    let invoke = json!({"methodId":{"type":"string","minLength":1,"maxLength":512},"catalogVersion":{"type":"string","minLength":1},"arguments":{"type":"object"}});
+    tools.extend([
+        tool("connection.status", "查看宿主连接状态", json!({}), &[]),
+        tool(
+            "connection.connect",
+            "连接已经运行的宿主图形界面",
+            json!({"pid":{"type":"integer","minimum":1}}),
+            &[],
+        ),
+        tool(
+            "connection.disconnect",
+            "断开宿主桥，保留宿主程序",
+            json!({}),
+            &[],
+        ),
+        tool("api.search", "检索宿主当前宿主接口与全部设置", search, &[]),
+        tool(
+            "api.describe",
+            "查看宿主运行时方法契约",
+            detail,
+            &["methodId"],
+        ),
+        tool(
+            "api.read",
+            "按运行时契约读取宿主设置或状态",
+            read,
+            &["methodId"],
+        ),
+        tool(
+            "api.invoke",
+            "按当前目录和修订执行设置修改或宿主动作",
+            invoke,
+            &["methodId", "catalogVersion", "arguments"],
+        ),
+    ]);
+    json!({"tools":tools})
+}
+
+fn catalog(connection: &Connection) -> Result<(Value, Vec<Value>)> {
+    let status = connection.status()?;
+    let snapshot = if profile()["settingCatalog"] == true {
+        connection.request("/config/describe", &json!({}), Duration::from_secs(15))?
+    } else {
+        json!({"fields":[],"revision":""})
+    };
+    let fields = snapshot["fields"]
+        .as_array()
+        .ok_or("宿主没有返回动态设置目录。")?;
+    let version = status["catalogVersion"]
+        .as_str()
+        .ok_or("桥未返回目录版本。")?;
+    let mut methods = Vec::new();
+    for field in fields {
+        let key = field["key"].as_str().ok_or("设置字段缺少名称。")?;
+        for op in ["get", "set"] {
+            let write = op == "set";
+            let properties = if write {
+                json!({"value":field["valueSchema"],"revision":{"type":"string","description":"当前配置 revision；先读后写"}})
+            } else {
+                json!({})
+            };
+            methods.push(json!({"methodId":format!("setting.{key}.{op}"),"displayName":field["description"],"group":"settings","summary":field["description"],
+                "effect":if write {"configurationWrite"} else {"readOnly"},"callable":!write || field["writable"] == true,
+                "unavailableReason":if write {field.get("writeRestriction").cloned().unwrap_or(Value::Null)} else {Value::Null},
+                "catalogVersion":version,"inputSchema":{"type":"object","properties":properties,"required":if write {json!(["value","revision"])} else {json!([])},"additionalProperties":false},
+                "executionMode":"inline","setting":field,"revision":snapshot["revision"],"documentationSource":"runtime:cfg.config+module.settings_registry"}));
+        }
+    }
+    let bridge_tools: Vec<Value> = serde_json::from_str(TOOLS).map_err(|_| "工具契约无效。")?;
+    let manifest: Value = serde_json::from_str(MANIFEST).map_err(|_| "插件策略无效。")?;
+    for tool in bridge_tools {
+        let name = tool["name"].as_str().ok_or("工具缺少名称。")?;
+        let effect = manifest["entry"]["toolExecution"][name]["effect"]
+            .as_str()
+            .unwrap_or("hostCommand");
+        methods.push(json!({"methodId":format!("{}.{name}", profile_text("id")),"displayName":tool["title"],"group":if name.starts_with("task.") {"tasks"} else {"catalog"},"summary":tool["description"],
+            "effect":effect,"callable":true,"catalogVersion":version,"inputSchema":tool["inputSchema"],"tool":name,"executionMode":"inline"}));
+    }
+    let tasks = if profile()["taskCatalog"] == true {
+        connection.request("/tasks/search", &json!({}), Duration::from_secs(12))?
+    } else {
+        json!({"tasks":[]})
+    };
+    for task in tasks["tasks"].as_array().ok_or("宿主未返回任务目录。")? {
+        let id = task["id"].as_str().ok_or("宿主任务缺少编号。")?;
+        methods.push(json!({"methodId":format!("task.{id}.start"),"displayName":task["label"],"group":"tasks","summary":task["description"],
+            "effect":"gameWrite","callable":task["startable"] == true,"unavailableReason":if task["startable"] == true {Value::Null} else {json!("当前宿主后端不支持此任务")},
+            "catalogVersion":version,"inputSchema":{"type":"object","properties":{},"additionalProperties":false},"tool":"task.start","taskId":id,"executionMode":"inline"}));
+    }
+    let runtime = connection.request("/runtime/catalog", &json!({}), Duration::from_secs(35))?;
+    for item in runtime["methods"]
+        .as_array()
+        .ok_or("宿主未返回本体接口目录。")?
+    {
+        let mut method = item.clone();
+        method["runtimeCatalogVersion"] = runtime["catalogVersion"].clone();
+        methods.push(method);
+    }
+    // 值版本与对象、方法签名版本分开；目录不依赖现成 MCP 的能力范围。
+    let contracts: Vec<_> = methods.iter().map(|method| json!({"methodId":method["methodId"],"inputSchema":method["inputSchema"],"callable":method["callable"],"effect":method["effect"],"methodVersion":method["methodVersion"]})).collect();
+    let api_version = format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&(version, contracts)).map_err(|_| "目录版本计算失败。")?
+        )
+    );
+    for method in &mut methods {
+        method["catalogVersion"] = json!(api_version);
+    }
+    Ok((status, methods))
+}
+
+fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
+    let (status, methods) = catalog(connection)?;
+    if name == "api.search" {
+        let query = args["query"].as_str().unwrap_or("").to_lowercase();
+        let group = args["group"].as_str().unwrap_or("");
+        let filtered: Vec<_> = methods
+            .into_iter()
+            .filter(|method| {
+                (group.is_empty() || method["group"] == group)
+                    && format!(
+                        "{} {} {}",
+                        method["methodId"], method["displayName"], method["summary"]
+                    )
+                    .to_lowercase()
+                    .contains(&query)
+            })
+            .collect();
+        let offset = args["offset"].as_u64().unwrap_or(0).min(100000) as usize;
+        let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
+        let items: Vec<_> = filtered
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|method| {
+                let mut item = method.clone();
+                item.as_object_mut().unwrap().remove("setting");
+                item.as_object_mut().unwrap().remove("inputSchema");
+                item
+            })
+            .collect();
+        let version = filtered
+            .first()
+            .map(|method| method["catalogVersion"].clone())
+            .unwrap_or_else(|| status["catalogVersion"].clone());
+        return Ok(
+            json!({"items":items,"total":filtered.len(),"offset":offset,"limit":limit,"catalogVersion":version}),
+        );
+    }
+    let id = args["methodId"]
+        .as_str()
+        .ok_or("请提供目录中的 methodId。")?;
+    let method = methods
+        .into_iter()
+        .find(|method| method["methodId"] == id)
+        .ok_or("当前宿主目录中不存在此方法。")?;
+    if name == "api.describe" {
+        if id.starts_with("runtime.") {
+            let mut description = connection.request(
+                "/runtime/describe",
+                &json!({"methodId":id}),
+                Duration::from_secs(35),
+            )?;
+            description["runtimeCatalogVersion"] = description["catalogVersion"].clone();
+            description["catalogVersion"] = method["catalogVersion"].clone();
+            return Ok(description);
+        }
+        return Ok(method);
+    }
+    let read = method["effect"] == "readOnly";
+    if name == "api.read" && !read {
+        return Err("该方法会修改宿主，请使用 api.invoke。".into());
+    }
+    if name == "api.invoke" && args["catalogVersion"] != method["catalogVersion"] {
+        return Err("宿主目录已变化，请重新检索和读取契约。".into());
+    }
+    if method["callable"] != true {
+        return Err(method["unavailableReason"]
+            .as_str()
+            .unwrap_or("当前方法不可调用。")
+            .into());
+    }
+    let mut parameters = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let parameters = parameters.as_object_mut().ok_or("arguments 必须是对象。")?;
+    if id.starts_with("runtime.") {
+        return connection.request("/runtime/invoke", &json!({"methodId":id,"catalogVersion":method["runtimeCatalogVersion"],"arguments":parameters}), Duration::from_secs(35));
+    }
+    if id.starts_with("setting.") {
+        let key = method["setting"]["key"]
+            .as_str()
+            .ok_or("设置契约缺少字段名。")?;
+        if read {
+            if !parameters.is_empty() {
+                return Err("设置读取不接受额外参数。".into());
+            }
+            return connection.request(
+                "/config/read",
+                &json!({"keys":[key]}),
+                Duration::from_secs(15),
+            );
+        }
+        if parameters.len() != 2
+            || !parameters.contains_key("value")
+            || !parameters.contains_key("revision")
+        {
+            return Err("设置修改必须提供 value 与读取时的 revision。".into());
+        }
+        return connection.request("/config/write", &json!({"key":key,"value":parameters["value"],"revision":parameters["revision"],"instanceId":status["instanceId"],"catalogVersion":status["catalogVersion"]}), Duration::from_secs(20));
+    }
+    let tool_name = method["tool"].as_str().ok_or("方法缺少宿主调用映射。")?;
+    if let Some(task) = method.get("taskId") {
+        if !parameters.is_empty() {
+            return Err("内置任务使用已保存配置，不接受额外参数。".into());
+        }
+        parameters.insert("taskId".into(), task.clone());
+    }
+    if !read
+        && method["inputSchema"]["properties"]
+            .get("instanceId")
+            .is_some()
+    {
+        parameters.insert("instanceId".into(), status["instanceId"].clone());
+        parameters.insert("catalogVersion".into(), status["catalogVersion"].clone());
+    }
+    bridge_call(connection, tool_name, &Value::Object(parameters.clone()))
+}
+
+fn bridge_call(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
+    let tools: Vec<Value> = serde_json::from_str(TOOLS).map_err(|_| "工具契约无效。")?;
+    let tool = tools
+        .into_iter()
+        .find(|tool| tool["name"] == name)
+        .ok_or("未知宿主工具。")?;
+    let path = tool["path"].as_str().ok_or("工具契约缺少路径。")?;
+    connection.request(path, args, Duration::from_secs(25))
+}
+
+fn call(params: &Value) -> Result<Value> {
+    let name = params["name"].as_str().ok_or("工具名称无效。")?;
+    let args = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if !args.is_object() {
+        return Err("工具参数必须是对象。".into());
+    }
+    match name {
+        "connection.status" => Ok(connection_status()),
+        "connection.connect" => connect(&args),
+        "connection.disconnect" => {
+            let connection = match load() {
+                Ok(c) => c,
+                Err(_) => return Ok(json!({"connected":false})),
+            };
+            if connection.status().is_err() {
+                return Ok(json!({"connected":false}));
+            }
+            connection.request(
+                profile_text("stopPath"),
+                &json!({}),
+                Duration::from_secs(10),
+            )?;
+            for _ in 0..10 {
+                if connection.status().is_err() {
+                    return Ok(json!({"connected":false}));
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err("断开请求已发送，监听停止结果仍待核实。".into())
+        }
+        "api.search" | "api.describe" | "api.read" | "api.invoke" => api(&load()?, name, &args),
+        _ => bridge_call(&load()?, name, &args),
+    }
+}
+
+fn error(id: &Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}
+
+fn reply(request: Value) -> Option<Value> {
+    let id = request.get("id")?;
+    let result = match request["method"].as_str() {
+        Some("initialize") => {
+            let version = match request["params"]["protocolVersion"].as_str() {
+                Some(v @ ("2025-11-25" | "2025-06-18" | "2025-03-26" | "2024-11-05")) => v,
+                _ => PROTOCOL,
+            };
+            json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":env!("CARGO_PKG_NAME"),"version":env!("CARGO_PKG_VERSION")}})
+        }
+        Some("ping") => json!({}),
+        Some("tools/list") => tools(),
+        Some("tools/call") => match call(&request["params"]) {
+            Ok(value) => {
+                json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":false})
+            }
+            Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+        },
+        _ => return Some(error(id, -32601, "不支持该 MCP 方法。")),
+    };
+    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+
+fn main() -> io::Result<()> {
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        let size = input
+            .by_ref()
+            .take(MAX_INPUT + 1)
+            .read_until(b'\n', &mut buffer)?;
+        if size == 0 {
+            return Ok(());
+        }
+        let response = if size as u64 > MAX_INPUT {
+            if !buffer.ends_with(b"\n") {
+                input.skip_until(b'\n')?;
+            }
+            Some(error(&Value::Null, -32600, "请求过长。"))
+        } else {
+            match serde_json::from_slice(&buffer) {
+                Ok(value) => reply(value),
+                Err(_) => Some(error(&Value::Null, -32700, "请求不是合法 JSON。")),
+            }
+        };
+        if let Some(response) = response {
+            serde_json::to_writer(&mut output, &response)?;
+            output.write_all(b"\n")?;
+            output.flush()?;
+        }
+    }
+}

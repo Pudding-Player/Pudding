@@ -15,9 +15,11 @@ template<class PyObject> class PythonView {
     using Size = intptr_t;
     void (*inc)(Obj) = nullptr; void (*dec)(Obj) = nullptr;
     Obj (*type)(Obj) = nullptr; Obj (*attr)(Obj, const char*) = nullptr;
+    int (*setAttr)(Obj, const char*, Obj) = nullptr;
     Obj (*genericDict)(Obj, void*) = nullptr; Obj (*moduleDict)(Obj) = nullptr;
     Obj (*dictCopy)(Obj) = nullptr; Obj (*dictKeys)(Obj) = nullptr;
     Obj (*dictGet)(Obj, const char*) = nullptr; int (*dictSet)(Obj, Obj, Obj) = nullptr;
+    Obj (*dictItem)(Obj, Obj) = nullptr;
     Size (*listSize)(Obj) = nullptr; Obj (*listGet)(Obj, Size) = nullptr;
     Size (*tupleSize)(Obj) = nullptr; Obj (*tupleGet)(Obj, Size) = nullptr;
     const char* (*utf8)(Obj) = nullptr; void (*clear)() = nullptr;
@@ -26,7 +28,9 @@ template<class PyObject> class PythonView {
     long long (*asLong)(Obj) = nullptr;
     double (*asDouble)(Obj) = nullptr; int (*truth)(Obj) = nullptr;
     Obj (*newString)(const char*) = nullptr; Obj (*newLong)(long long) = nullptr;
+    Obj (*newSizedString)(const char*, Size) = nullptr;
     Obj (*newDouble)(double) = nullptr; Obj (*newBool)(long) = nullptr;
+    Obj (*stringValue)(Obj) = nullptr; Obj (*bigInteger)(const char*, char**, int) = nullptr;
     Obj (*newList)(Size) = nullptr; int (*appendList)(Obj, Obj) = nullptr;
     Obj (*newDict)() = nullptr; int (*setString)(Obj, const char*, Obj) = nullptr;
     Obj (*newTuple)(Size) = nullptr; int (*setTuple)(Obj, Size, Obj) = nullptr;
@@ -270,12 +274,18 @@ template<class PyObject> class PythonView {
     }
 public:
     using Guard = std::function<std::string(const Object&, const Object&)>;
+    using ObjectResolver = std::function<Obj(const std::string&)>;
+    using ObjectSaver = std::function<std::string(Obj)>;
+    using ApiVisitor = std::function<void(Obj, const Object&, const Object&)>;
+    bool ApiSensitive(const std::string& name) const { return Sensitive(name); }
     explicit PythonView(HMODULE module, std::vector<std::string> ownedPrefixes = {}) : prefixes(std::move(ownedPrefixes)) {
 #define PD_BIND(field, symbol) field = reinterpret_cast<decltype(field)>(::GetProcAddress(module, symbol))
         PD_BIND(inc, "Py_IncRef"); PD_BIND(dec, "Py_DecRef"); PD_BIND(type, "PyObject_Type");
         PD_BIND(attr, "PyObject_GetAttrString"); PD_BIND(genericDict, "PyObject_GenericGetDict");
+        PD_BIND(setAttr, "PyObject_SetAttrString");
         PD_BIND(moduleDict, "PyModule_GetDict"); PD_BIND(dictCopy, "PyDict_Copy");
         PD_BIND(dictKeys, "PyDict_Keys"); PD_BIND(dictGet, "PyDict_GetItemString"); PD_BIND(dictSet, "PyDict_SetItem");
+        PD_BIND(dictItem, "PyDict_GetItem");
         PD_BIND(listSize, "PyList_Size"); PD_BIND(listGet, "PyList_GetItem");
         PD_BIND(tupleSize, "PyTuple_Size"); PD_BIND(tupleGet, "PyTuple_GetItem");
         PD_BIND(utf8, "PyUnicode_AsUTF8"); PD_BIND(clear, "PyErr_Clear"); PD_BIND(callNoArgs, "PyObject_CallNoArgs");
@@ -283,7 +293,9 @@ public:
         PD_BIND(functionCode, "PyFunction_GetCode"); PD_BIND(asLong, "PyLong_AsLongLong");
         PD_BIND(asDouble, "PyFloat_AsDouble"); PD_BIND(truth, "PyObject_IsTrue");
         PD_BIND(newString, "PyUnicode_FromString"); PD_BIND(newLong, "PyLong_FromLongLong");
+        PD_BIND(newSizedString, "PyUnicode_FromStringAndSize");
         PD_BIND(newDouble, "PyFloat_FromDouble"); PD_BIND(newBool, "PyBool_FromLong");
+        PD_BIND(stringValue, "PyObject_Str"); PD_BIND(bigInteger, "PyLong_FromString");
         PD_BIND(newList, "PyList_New"); PD_BIND(appendList, "PyList_Append"); PD_BIND(newDict, "PyDict_New");
         PD_BIND(setString, "PyDict_SetItemString"); PD_BIND(newTuple, "PyTuple_New"); PD_BIND(setTuple, "PyTuple_SetItem");
         PD_BIND(call, "PyObject_Call"); PD_BIND(newMethod, "PyMethod_New");
@@ -296,6 +308,285 @@ public:
     bool ActionReady() const {
         return Ready() && utf8Size && occurred && asDouble && truth && newString && newLong && newDouble && newBool && newList && appendList &&
             newDict && setString && newTuple && setTuple && call && newMethod && boolType && longType && floatType && none && !prefixes.empty();
+    }
+    // 普通宿主接口目录。只检查当前对象字典和 Python 函数元数据，不执行 getter 或创建业务对象。
+    bool ApiOwned(Obj object) {
+        if (Is(object, typeType) || Is(object, functionType)) {
+            auto name = Own(attr(object, "__module__"));
+            if (!name) { clear(); return false; }
+            return OwnedModule(String(name.get()));
+        }
+        return Owned(object);
+    }
+    Ref ApiCallable(Obj owner, const std::string& name) {
+        auto dictionary = Dictionary(owner);
+        auto value = dictionary ? dictGet(dictionary.get(), name.c_str()) : nullptr;
+        if (!value) return Own(nullptr);
+        if (Is(value, functionType)) {
+            if (!ApiOwned(value)) return Own(nullptr);
+            return !Is(owner, typeType) && BindSelf(owner, value, name) ? Own(newMethod(value, owner)) : Own((inc(value), value));
+        }
+        if (Is(value, typeType) && ApiOwned(value)) return Own((inc(value), value));
+        auto kind = TypeName(value);
+        if (kind == "staticmethod" || kind == "classmethod") {
+            auto function = Own(attr(value, "__func__"));
+            if (!function || !Is(function.get(), functionType) || !ApiOwned(function.get())) { clear(); return Own(nullptr); }
+            if (kind == "staticmethod") return function;
+            auto klass = Is(owner, typeType) ? Own((inc(owner), owner)) : Own(type(owner));
+            return Own(newMethod(function.get(), klass.get()));
+        }
+        return Own(nullptr);
+    }
+    Object ApiContract(Obj owner, const std::string& name) {
+        auto dictionary = Dictionary(owner);
+        auto raw = dictionary ? dictGet(dictionary.get(), name.c_str()) : nullptr;
+        auto callable = ApiCallable(owner, name);
+        Object result;
+        if (!raw || !callable) return result;
+        bool constructor = Is(raw, typeType);
+        bool bound = !constructor && !Is(owner, typeType) && Is(raw, functionType) && BindSelf(owner, raw, name);
+        Ref function = Own(nullptr);
+        if (constructor) {
+            auto members = ClassDict(raw);
+            auto init = members ? dictGet(members.get(), "__init__") : nullptr;
+            if (init && Is(init, functionType)) function = Own((inc(init), init));
+            bound = true;
+        } else if (Is(raw, functionType)) function = Own((inc(raw), raw));
+        else {
+            function = Own(attr(raw, "__func__"));
+            if (!function) clear();
+            bound = TypeName(raw) == "classmethod";
+        }
+        result = function && Is(function.get(), functionType) ? Member(name, function.get()) : Object{};
+        Text(result, L"name", name); Text(result, L"kind", constructor ? "constructor" : "method");
+        Text(result, L"effect", "hostCommand"); Flag(result, L"callable", true);
+        Text(result, L"contractFingerprint", Fingerprint(owner, raw, name));
+        Object schema, properties; Array required, parameters;
+        Text(schema, L"type", "object"); Flag(schema, L"additionalProperties", false);
+        auto declared = result.GetNamedArray(L"parameters", Array{});
+        Obj code = function && Is(function.get(), functionType) ? functionCode(function.get()) : nullptr;
+        auto positionalOnly = code ? Own(attr(code, "co_posonlyargcount")) : Own(nullptr);
+        auto flags = code ? Own(attr(code, "co_flags")) : Own(nullptr);
+        auto variables = code ? Own(attr(code, "co_varnames")) : Own(nullptr);
+        auto annotations = function ? Own(attr(function.get(), "__annotations__")) : Own(nullptr);
+        if (!annotations) clear();
+        auto positionalCount = positionalOnly ? asLong(positionalOnly.get()) : 0;
+        auto codeFlags = flags ? asLong(flags.get()) : 0;
+        Flag(result,L"coroutine",(codeFlags & 128) != 0);
+        for (uint32_t i = bound ? 1u : 0u; i < declared.Size(); ++i) {
+            auto parameter = declared.GetObjectAt(i); auto parameterName = Text(parameter, L"name");
+            Object field;
+            auto annotation = annotations && Is(annotations.get(), dictType) ? dictGet(annotations.get(), parameterName.c_str()) : nullptr;
+            std::string typeName = annotation ? (Is(annotation, stringType) ? String(annotation) : Is(annotation, typeType) ? String(Own(attr(annotation, "__name__")).get()) : "") : "";
+            if (!typeName.empty()) Text(field, L"x-python-annotation", typeName);
+            if (i < positionalCount) Flag(parameter, L"positionalOnly", true);
+            Text(field, L"description", "宿主真实参数；复杂对象使用本会话返回的 {$object: objectId} 引用。");
+            properties.Insert(winrt::to_hstring(parameterName), field);
+            if (parameter.GetNamedBoolean(L"required", false)) required.Append(Value::CreateStringValue(winrt::to_hstring(parameterName)));
+            parameters.Append(parameter);
+        }
+        auto extraIndex = declared.Size();
+        for (auto flag : {4LL, 8LL}) if ((codeFlags & flag) && variables && extraIndex < static_cast<uint32_t>(tupleSize(variables.get()))) {
+            auto parameterName = String(tupleGet(variables.get(), extraIndex++));
+            Object field, parameter; Text(field, L"type", flag == 4 ? "array" : "object");
+            Text(parameter, L"name", parameterName); Text(parameter, L"kind", flag == 4 ? "varargs" : "kwargs");
+            Flag(parameter, L"required", false); properties.Insert(winrt::to_hstring(parameterName), field); parameters.Append(parameter);
+        }
+        if (!code) {
+            properties.Insert(L"args", Object::Parse(L"{\"type\":\"array\"}"));
+            properties.Insert(L"kwargs", Object::Parse(L"{\"type\":\"object\"}"));
+            Flag(result, L"rawArguments", true);
+        }
+        schema.Insert(L"properties", properties); schema.Insert(L"required", required);
+        result.Insert(L"inputSchema", schema); result.Insert(L"parameters", parameters);
+        return result;
+    }
+    Object ApiField(Obj owner, const std::string& name, Obj value) {
+        Object contract;
+        auto kind = TypeName(value);
+        if (Is(value, functionType) || Is(value, typeType) || kind == "method_descriptor" || kind == "builtin_function_or_method" || kind == "staticmethod" || kind == "classmethod") return contract;
+        Text(contract, L"name", name); Text(contract, L"kind", "field");
+        Text(contract, L"valueType", kind); Text(contract, L"effect", "readOnly"); Flag(contract,L"sensitive",Sensitive(name));
+        Flag(contract, L"writable", true);
+        if (kind == "property") {
+            auto getter = Own(attr(value, "fget")); auto setter = Own(attr(value, "fset"));
+            if (!getter || getter.get() == none || !ApiOwned(getter.get())) { clear(); return Object{}; }
+            Text(contract, L"effect", "hostCommand");
+            Flag(contract, L"writable", setter && setter.get() != none && ApiOwned(setter.get()));
+        }
+        std::ostringstream fingerprint; fingerprint << owner << ':' << name << ':' << kind;
+        if (kind == "property") fingerprint << ':' << value;
+        Text(contract, L"contractFingerprint", fingerprint.str());
+        return contract;
+    }
+    Obj ReadApiField(Obj owner, const std::string& name) {
+        auto value = attr(owner, name.c_str());
+        if (!value) { clear(); throw std::runtime_error("宿主字段读取失败"); }
+        return value;
+    }
+    std::string ApiValueFingerprint(Obj value, unsigned depth = 0) {
+        if (Scalar(value)) return winrt::to_string(ApiScalar(value).Stringify());
+        if (depth < 12 && Is(value, dictType)) {
+            auto keys = Own(dictKeys(value)); std::string text = "{";
+            for (Size i = 0; keys && i < listSize(keys.get()); ++i) { auto key = listGet(keys.get(), i); text += ApiValueFingerprint(key,depth+1) + ":" + ApiValueFingerprint(dictItem(value,key), depth + 1) + ";"; }
+            return text + "}";
+        }
+        if (depth < 12 && TypeName(value) == "list") {
+            std::string text = "["; for (Size i = 0; i < listSize(value); ++i) text += ApiValueFingerprint(listGet(value, i), depth + 1) + ";"; return text + "]";
+        }
+        std::ostringstream text; text << value; return text.str();
+    }
+    void WriteApiField(Obj owner, const std::string& name, json::IJsonValue value, const ObjectResolver& resolve) {
+        auto current = Own(ReadApiField(owner, name));
+        auto replacement = ApiArgument(value, resolve);
+        if (Is(current.get(), floatType) && value.ValueType() == json::JsonValueType::Number) replacement = Own(newDouble(value.GetNumber()));
+        if (!setAttr || setAttr(owner, name.c_str(), replacement.get()) < 0) { clear(); throw std::runtime_error("宿主字段写入失败"); }
+    }
+    void VisitApi(Obj root, const Object& selector, const ApiVisitor& visitor,
+                  std::map<Obj, bool>& visited, unsigned depth = 0) {
+        if (!root || !ApiOwned(root) || visited.contains(root) || depth > 12) return;
+        visited[root] = true;
+        auto dictionary = Dictionary(root); if (!dictionary) return;
+        auto keys = Own(dictKeys(dictionary.get())); if (!keys) { clear(); return; }
+        std::vector<std::string> names;
+        for (Size i = 0; i < listSize(keys.get()); ++i) {
+            auto name = String(listGet(keys.get(), i));
+            if (!name.empty() && !name.starts_with("__")) names.push_back(name);
+        }
+        std::sort(names.begin(), names.end());
+        for (const auto& name : names) {
+            auto value = dictGet(dictionary.get(), name.c_str());
+            auto kind = TypeName(value);
+            if (Is(value, functionType) || Is(value, typeType) || kind == "staticmethod" || kind == "classmethod") {
+                auto contract = ApiContract(root, name);
+                if (contract.Size()) visitor(root, selector, contract);
+            } else {
+                auto field = ApiField(root, name, value);
+                if (field.Size()) visitor(root, selector, field);
+            }
+            if (!value || Is(value, functionType) || Is(value, dictType) || Is(value, moduleType) || !ApiOwned(value)) continue;
+            auto child = Object::Parse(selector.Stringify());
+            auto path = child.GetNamedArray(L"path", Array{}); path.Append(Value::CreateStringValue(winrt::to_hstring(name)));
+            child.Insert(L"path", path); VisitApi(value, child, visitor, visited, depth + 1);
+        }
+    }
+    Ref ApiArgument(json::IJsonValue value, const ObjectResolver& resolve, unsigned depth = 0) {
+        if (depth > 12) throw std::invalid_argument("参数结构过深");
+        if (value.ValueType() == json::JsonValueType::Object) {
+            auto object = value.GetObject();
+            if(object.Size()==1 && object.HasKey(L"$tuple")) {
+                auto array=object.GetNamedArray(L"$tuple");auto tuple=Own(newTuple(array.Size()));
+                for(uint32_t i=0;i<array.Size();++i){auto next=ApiArgument(array.GetAt(i),resolve,depth+1);if(!next||setTuple(tuple.get(),i,next.release())<0)throw std::invalid_argument("元组参数无效");}return tuple;
+            }
+            if(object.Size()==1 && object.HasKey(L"$mapping")) {
+                auto result=Own(newDict());for(auto pair:object.GetNamedArray(L"$mapping")){auto items=pair.GetArray();if(items.Size()!=2)throw std::invalid_argument("映射参数无效");auto key=ApiArgument(items.GetAt(0),resolve,depth+1),next=ApiArgument(items.GetAt(1),resolve,depth+1);if(!key||!next||dictSet(result.get(),key.get(),next.get())<0)throw std::invalid_argument("映射参数无效");}return result;
+            }
+            if (object.Size() == 1 && object.HasKey(L"$integer")) {
+                auto text=Text(object,L"$integer");
+                if (text.empty() || text.find_first_not_of("-0123456789")!=std::string::npos || !bigInteger) throw std::invalid_argument("整数参数无效");
+                auto number=Own(bigInteger(text.c_str(),nullptr,10));if(!number){clear();throw std::invalid_argument("整数参数无效");}return number;
+            }
+            if (object.Size() == 1 && object.HasKey(L"$object")) {
+                auto found = resolve(Text(object, L"$object"));
+                if (!found) throw std::invalid_argument("宿主对象引用已失效");
+                return Own((inc(found), found));
+            }
+            auto result = Own(newDict());
+            for (auto entry : object) {
+                auto next = ApiArgument(entry.Value(), resolve, depth + 1);
+                if (!next || setString(result.get(), winrt::to_string(entry.Key()).c_str(), next.get()) < 0) throw std::invalid_argument("参数字典转换失败");
+            }
+            return result;
+        }
+        if (value.ValueType() == json::JsonValueType::Array) {
+            auto result = Own(newList(0));
+            for (auto item : value.GetArray()) {
+                auto next = ApiArgument(item, resolve, depth + 1);
+                if (!next || appendList(result.get(), next.get()) < 0) throw std::invalid_argument("参数列表转换失败");
+            }
+            return result;
+        }
+        if(value.ValueType()==json::JsonValueType::String){auto text=winrt::to_string(value.GetString());return Own(newSizedString?newSizedString(text.data(),static_cast<Size>(text.size())):newString(text.c_str()));}
+        return FromJson(value);
+    }
+    Obj CallApi(Obj owner, const std::string& name, const Object& arguments, const ObjectResolver& resolve) {
+        auto contract = ApiContract(owner, name); auto callable = ApiCallable(owner, name);
+        if (!callable || !contract.Size()) throw std::invalid_argument("宿主方法已变化");
+        Array positional; Object keywords;
+        if (contract.GetNamedBoolean(L"rawArguments", false)) {
+            positional = arguments.GetNamedArray(L"args", Array{}); keywords = arguments.GetNamedObject(L"kwargs", Object{});
+        } else {
+            auto schema = contract.GetNamedObject(L"inputSchema");
+            auto properties = schema.GetNamedObject(L"properties");
+            for (auto entry : arguments) if (!properties.HasKey(entry.Key())) throw std::invalid_argument("参数不在当前方法签名内");
+            for (auto required : schema.GetNamedArray(L"required")) if (!arguments.HasKey(required.GetString())) throw std::invalid_argument("缺少宿主方法的必填参数");
+            for (auto entry : contract.GetNamedArray(L"parameters")) {
+                auto parameter = entry.GetObject(); auto key = winrt::to_hstring(Text(parameter, L"name"));
+                if (!arguments.HasKey(key)) continue;
+                auto value = arguments.Lookup(key); auto kind = Text(parameter, L"kind");
+                if (kind == "varargs") for (auto item : value.GetArray()) positional.Append(item);
+                else if (kind == "kwargs") for (auto item : value.GetObject()) keywords.Insert(item.Key(), item.Value());
+                else if (parameter.GetNamedBoolean(L"positionalOnly", false)) positional.Append(value);
+                else keywords.Insert(key, value);
+            }
+        }
+        auto tuple = Own(newTuple(positional.Size())); auto named = ApiArgument(keywords, resolve);
+        for (uint32_t i = 0; i < positional.Size(); ++i) {
+            auto value = ApiArgument(positional.GetAt(i), resolve);
+            if (!value || setTuple(tuple.get(), i, value.release()) < 0) throw std::invalid_argument("位置参数转换失败");
+        }
+        auto result = call(callable.get(), tuple.get(), named.get());
+        if (!result) { clear(); throw std::runtime_error("宿主方法抛出异常；调用结果需核实，不能自动重放"); }
+        return result;
+    }
+    Obj CallObject(Obj callable,const Array& positional,const Object& keywords,const ObjectResolver& resolve) {
+        auto tuple=Own(newTuple(positional.Size())),named=ApiArgument(keywords,resolve);
+        for(uint32_t i=0;i<positional.Size();++i){auto value=ApiArgument(positional.GetAt(i),resolve);if(!value||setTuple(tuple.get(),i,value.release())<0)throw std::invalid_argument("对象参数转换失败");}
+        auto result=call(callable,tuple.get(),named.get());if(!result){clear();throw std::runtime_error("宿主对象调用失败");}return result;
+    }
+    Obj AwaitObject(Obj coroutine,Obj loop,Obj modules) {
+        auto asyncio=dictGet(modules,"asyncio");if(!asyncio||!Is(asyncio,moduleType))throw std::invalid_argument("宿主尚未加载 asyncio");
+        auto dictionary=moduleDict(asyncio);auto current=Own(nullptr);
+        if(!loop){auto getter=dictGet(dictionary,"get_running_loop");current=Own(getter?callNoArgs(getter):nullptr);if(!current){clear();throw std::invalid_argument("请提供宿主现存事件循环对象引用");}loop=current.get();}
+        auto runner=dictGet(dictionary,"run_coroutine_threadsafe");auto tuple=Own(newTuple(2));inc(coroutine);inc(loop);setTuple(tuple.get(),0,coroutine);setTuple(tuple.get(),1,loop);
+        auto future=runner?call(runner,tuple.get(),nullptr):nullptr;if(!future){clear();throw std::runtime_error("未能把协程提交到宿主事件循环");}return future;
+    }
+    Object PollObject(Obj future,const ObjectSaver& save) {
+        auto done=Own(attr(future,"done"));auto ready=Own(done?callNoArgs(done.get()):nullptr);Object out;
+        if(!ready){clear();return Error("future_unavailable","异步调用对象已不可用");}
+        if(!truth(ready.get())){Text(out,L"state","running");return out;}
+        auto getter=Own(attr(future,"result"));auto result=Own(getter?callNoArgs(getter.get()):nullptr);
+        if(!result){clear();Text(out,L"state","failed");Text(out,L"error","宿主异步调用未成功，请读取宿主日志核实。");return out;}
+        Text(out,L"state","completed");out.Insert(L"result",ApiResult(result.get(),save));return out;
+    }
+    json::IJsonValue ApiScalar(Obj object) {
+        if(Is(object,stringType))return Value::CreateStringValue(winrt::to_hstring(String(object)));
+        if(Is(object,longType)) {
+            auto number=asLong(object);bool overflow=occurred()!=nullptr;if(overflow)clear();
+            if(overflow||number < -9007199254740991LL||number > 9007199254740991LL){auto text=Own(stringValue(object));Object value;Text(value,L"$integer",String(text.get()));return value;}
+        }
+        return ScalarValue(object);
+    }
+    json::IJsonValue ApiResult(Obj object, const ObjectSaver& save, unsigned depth = 0) {
+        if (Scalar(object)) return ApiScalar(object);
+        if (depth < 12 && Is(object, dictType)) {
+            Object result; auto keys = Own(dictKeys(object));
+            bool named=true;for(Size i=0;keys&&i<listSize(keys.get());++i)if(!Is(listGet(keys.get(),i),stringType))named=false;
+            if(!named){Array pairs;for(Size i=0;keys&&i<listSize(keys.get());++i){auto key=listGet(keys.get(),i);Array pair;pair.Append(ApiResult(key,save,depth+1));pair.Append(ApiResult(dictItem(object,key),save,depth+1));pairs.Append(pair);}Object mapped;mapped.Insert(L"$mapping",pairs);return mapped;}
+            for (Size i = 0; keys && i < listSize(keys.get()); ++i) {
+                auto key = String(listGet(keys.get(), i)); if (key.empty()) continue;
+                if (Sensitive(key)) { Object masked; Flag(masked, L"redacted", true); result.Insert(winrt::to_hstring(key), masked); }
+                else result.Insert(winrt::to_hstring(key), ApiResult(dictGet(object, key.c_str()), save, depth + 1));
+            }
+            return result;
+        }
+        if (depth < 12 && TypeName(object) == "list") {
+            Array result; for (Size i = 0; i < listSize(object); ++i) result.Append(ApiResult(listGet(object, i), save, depth + 1)); return result;
+        }
+        if (depth < 12 && TypeName(object) == "tuple") {
+            Array result; for (Size i = 0; i < tupleSize(object); ++i) result.Append(ApiResult(tupleGet(object, i), save, depth + 1)); Object tuple;tuple.Insert(L"$tuple",result);return tuple;
+        }
+        Object result; Text(result, L"$object", save(object)); Text(result, L"pythonType", TypeName(object)); return result;
     }
     // 只定位现存唯一实例；不构造对象。重命名或迁移后的宿主类可据现场模块元数据指定。
     auto Root(const std::string& target, Obj modules, Obj known = nullptr) {

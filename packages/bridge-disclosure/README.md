@@ -1,5 +1,9 @@
 # 原生桥渐进式披露
 
+本体接口的普通接入不以旧业务工具或宿主既有 MCP 为边界。`python_runtime.hpp` 与 `python_view.hpp` 在现有解释器内按宿主自有命名空间枚举对象、字段、内部方法及构造器，保留真实参数、值版本和对象引用。对象调用与异步调度按本次用户范围执行；元数据查询不执行业务 getter、不创建业务对象。
+
+`native-provider.rs` 是两个 Python 桥的公共 stdio 提供者生成输入，软件身份在各桥 `provider/profile.json` 中维护。生成器同步 `provider/src/generated.rs`，独立仓库编译只依赖已提交的生成文件。运行文件按内容放置并拥有独立控制通道，支持在现有 GUI 中更新本插件桥。
+
 这里维护三套原生适配插件共用的披露协议、缺口凭据、动作预览和 Python 动态成员实现。构建入口运行 `scripts/generate-adapter-disclosure.mjs`，从本目录及各插件的工具清单生成 `bridge/generated/`。生成文件纳入版本管理，独立搬出插件后不需要主仓库或 Node；不要在三套生成文件中分别修补同一实现。仓库内构建会重新生成，`node scripts/generate-adapter-disclosure.mjs --check` 检查是否同步。
 
 正常链路为：工具发现 → 原有业务目录 → 单项详情／配置 → 当前对象与版本校验 → 授权动作 → 本次结果。状态或其他有效只读证据按主程序既有规则披露业务后续工具，发现不扩大执行权限。
