@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { request as httpsRequest } from "node:https";
 import { cnbRepo, githubRepo, syncMain, syncTag } from "./sync-cnb.mjs";
 import { pathToFileURL } from "node:url";
 import {
@@ -21,7 +22,7 @@ async function request(url, options = {}, optional = false) {
   const response = await fetch(url, {
     ...options,
     headers: { "Cache-Control": "no-cache", ...options.headers },
-    signal: AbortSignal.timeout(180000),
+    signal: options.signal ?? AbortSignal.timeout(180000),
   });
   if (optional && response.status === 404) return null;
   if (!response.ok)
@@ -71,7 +72,9 @@ async function cnb(path, method = "GET", body, optional = false) {
   return text ? JSON.parse(text) : {};
 }
 async function bytes(url, maximum = 256 * 1024 * 1024) {
-  const response = await request(url);
+  const response = await request(url, {
+    signal: AbortSignal.timeout(maximum >= 8 * 1024 * 1024 ? 1200000 : 180000),
+  });
   const chunks = [];
   let size = 0;
   for await (const chunk of response.body) {
@@ -213,6 +216,37 @@ async function githubManifest(manifest, content) {
   await verifyPublic(githubIndex(manifest.channel), content);
 }
 
+// 跨区上传按无进展时长超时，避免把持续发送中的大附件按 3 分钟总时限切断。
+function putPluginAsset(url, data) {
+  return new Promise((resolve, reject) => {
+    const upload = httpsRequest(
+      url,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Length": data.length,
+          "Content-Type": "application/octet-stream",
+        },
+        signal: AbortSignal.timeout(30 * 60 * 1000),
+      },
+      (response) => {
+        response.on("error", reject);
+        response.on("end", () => {
+          if (response.statusCode >= 200 && response.statusCode < 300)
+            resolve();
+          else reject(Error("CNB 存储返回 HTTP " + response.statusCode));
+        });
+        response.resume();
+      },
+    );
+    upload.on("error", reject);
+    upload.setTimeout(180000, () =>
+      upload.destroy(Error("CNB 传输长时间无响应")),
+    );
+    upload.end(data);
+  });
+}
+
 async function cnbAsset(id, file, overwrite = true) {
   let failure;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -233,11 +267,13 @@ async function cnbAsset(id, file, overwrite = true) {
         )
       )
         throw Error("CNB 上传地址不属于受信存储");
-      await request(url.href, {
-        method: "PUT",
-        headers: { "Content-Type": "application/octet-stream" },
-        body: file.content,
-      });
+      if (!overwrite) await putPluginAsset(url, file.content);
+      else
+        await request(url.href, {
+          method: "PUT",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: file.content,
+        });
       await cnb(upload.verify_url, "POST");
       return;
     } catch (error) {

@@ -9,6 +9,10 @@ on:
         options: [all, bgi, march7th, zzz, maaend]
         default: all
         required: true
+      package_run:
+        description: "仅续接同一插件锁定版本时填写原工作流运行 ID"
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -23,7 +27,7 @@ env:
 
 jobs:
   package:
-    if: github.repository == 'Pudding-Player/Pudding' && github.ref == 'refs/heads/main'
+    if: github.repository == 'Pudding-Player/Pudding' && github.ref == 'refs/heads/main' && inputs.package_run == ''
     runs-on: windows-2022
     timeout-minutes: 40
     env:
@@ -63,10 +67,12 @@ jobs:
 
   publish:
     needs: package
+    if: ${{ !cancelled() && github.repository == 'Pudding-Player/Pudding' && github.ref == 'refs/heads/main' && (needs.package.result == 'success' || inputs.package_run != '') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     permissions:
       contents: write
+      actions: read
     env:
       TEMP: ${{ github.workspace }}/target/tmp
       TMP: ${{ github.workspace }}/target/tmp
@@ -80,9 +86,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: 续接前验证原构建归属、提交和锁定版本
+        if: inputs.package_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_RUN: ${{ inputs.package_run }}
+        run: |
+          set -euo pipefail
+          [[ "$PACKAGE_RUN" =~ ^[0-9]+$ ]]
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN")
+          jq -e --arg repo "$GITHUB_REPOSITORY" '.event=="workflow_dispatch" and .path==".github/workflows/release-bridges.yml" and .head_branch=="main" and .head_repository.full_name==$repo and .status=="completed"' <<< "$run"
+          sha=$(jq -r .head_sha <<< "$run")
+          git merge-base --is-ancestor "$sha" HEAD
+          git diff --exit-code "$sha" HEAD -- scripts/bridges.lock.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN/jobs?filter=all" | jq -e 'any(.jobs[]; .name=="package" and .conclusion=="success")'
       - uses: actions/download-artifact@v4
         with:
           name: plugin-packages
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.package_run || github.run_id }}
           path: target/.tmp/bridge-distribution/
       - name: 上传独立插件和对应源码附件并匿名回读，再同步更新索引
         env:

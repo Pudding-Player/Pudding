@@ -82,7 +82,7 @@ GitHub Actions 需要配置 `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`CLOUD
 1. 在对应桥仓同步修改清单和 `version.json`，更新版本、下载地址、适配资料与简短说明。外置提供程序的 Cargo 版本和锁文件同时更新。推送后运行 `pnpm run bridges:lock`，审阅主仓固定提交。
 2. 本地执行 `pnpm run bridges:build` 和 `scripts/package-adapters.ps1 -Action Build -IncludeBundled`，再用 `-Action Check` 核对 `dist/plugins/<ID>/` 下的文件与 SHA-256。省略 `-IncludeBundled` 时默认只组装三个单独导入的插件。本机目录标记 `published:false`。
 3. 主仓推送通过检查后，在 `main` 手动启动 `release-bridges`，选择单个 ID 或 `all`。Windows 从锁定提交构建，插件包只收录交付清单中的文件。发布作业在 CNB 主仓创建 `<ID>-v<插件版本>` 标签，标签指向记录桥版本的主仓提交，发布索引另存桥仓完整提交。
-4. 每个标签分别提供插件 ZIP、原始上游源码 tar.gz、各自的 SHA-256 文件和 `version.json`。插件包不包含第三方程序、第三方源码或用户数据。全部附件匿名回读核对后，一次提交所选插件索引，再同步 CNB 并回读。既有标签和附件不覆盖，后续更新使用新插件版本。上传中断可重跑原工作流失败的作业，复用该次构建的附件。
+4. 每个标签分别提供插件 ZIP、原始上游源码 tar.gz、各自的 SHA-256 文件和 `version.json`。插件包不包含第三方程序、第三方源码或用户数据。全部附件匿名回读核对后，一次提交所选插件索引，再同步 CNB 并回读。既有标签和附件不覆盖，后续更新使用新插件版本。上传中断可重跑失败作业。若分发脚本已修订，在原构建产物保留期内填写 `package_run` 续接原运行 ID。工作流要求同一主仓、同一手动工作流、原构建成功、原提交仍在主分支历史中且桥锁定清单不变。
 5. 插件分发不发布 Windows 主程序，不切换 `stable` 或 `test`，不设置主程序 Latest。插件详情中的「检查更新」读取所选插件的版本清单。「查看新版」打开 CNB 发布页。独立插件先停用，再导入新版目录。随包的 BetterGI 使用发布页说明更新。
 
 ## Windows 自签名

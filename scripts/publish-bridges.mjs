@@ -156,8 +156,11 @@ async function publish(item) {
     });
   if (!release.id || release.tag_name !== tag || release.prerelease)
     throw Error(tag + " 发布记录异常");
-  const existing = new Set((release.assets || []).map((a) => a.name));
+  const existing = new Set(
+    (Array.isArray(release.assets) ? release.assets : []).map((a) => a.name),
+  );
   async function send(name, data) {
+    console.log(name + " 核对附件 " + data.length + " 字节");
     if (!existing.has(name)) {
       try {
         await cnbAsset(release.id, { name, content: data }, false);
@@ -261,7 +264,13 @@ if (publishing) {
     updates.push(item);
   }
   syncMain();
-  for (const item of updates) await publish(item);
+  const jobs = await Promise.allSettled(updates.map(publish));
+  for (const [i, job] of jobs.entries()) {
+    if (job.status === "rejected") {
+      console.error(updates[i].tag + " 分发失败");
+      throw job.reason;
+    }
+  }
   await promote(updates.map((item) => item.meta));
   syncMain();
   for (const { meta } of packages) {
