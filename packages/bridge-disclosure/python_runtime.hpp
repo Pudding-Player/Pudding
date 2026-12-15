@@ -127,16 +127,24 @@ public:
         bool expired=std::chrono::steady_clock::now()-built_>std::chrono::seconds(30);
         if(dirty_||dictSize_(modules_())!=moduleCount_||args.GetNamedBoolean(L"refresh",false)||(route=="/runtime/catalog"&&expired))Build(view, roots);
         if (route == "/runtime/catalog") {
-            if(cachedCatalog_)return cachedCatalog_;
-            Object result; Array methods;
-            for (const auto& [id, binding] : bindings_) {
-                Object entry = Object::Parse(binding.contract.Stringify());
-                for (auto key : {L"inputSchema", L"parameters", L"documentation", L"selector"}) if (entry.HasKey(key)) entry.Remove(key);
-                methods.Append(entry);
+            if(!cachedCatalog_){
+                Object result; Array methods;
+                for (const auto& [id, binding] : bindings_) {
+                    Object entry = Object::Parse(binding.contract.Stringify());
+                    for (auto key : {L"inputSchema", L"parameters", L"documentation", L"selector"}) if (entry.HasKey(key)) entry.Remove(key);
+                    methods.Append(entry);
+                }
+                result.Insert(L"methods", methods); Text(result, L"catalogVersion", version_);
+                result.Insert(L"total", Value::CreateNumberValue(static_cast<double>(methods.Size())));
+                Flag(result,L"usesExistingObjectsOnly",true);Flag(result,L"mcpIndependent",true);cachedCatalog_=result;
             }
-            result.Insert(L"methods", methods); Text(result, L"catalogVersion", version_);
-            result.Insert(L"total", Value::CreateNumberValue(static_cast<double>(methods.Size())));
-            Flag(result, L"usesExistingObjectsOnly", true); Flag(result, L"mcpIndependent", true);cachedCatalog_=result; return result;
+            if(args.GetNamedBoolean(L"all",false))return cachedCatalog_;
+            auto query=Text(args,L"query");std::transform(query.begin(),query.end(),query.begin(),[](unsigned char value){return static_cast<char>(std::tolower(value));});
+            auto offset=Page(args,L"offset",0,1000000),limit=Page(args,L"limit",100,1000);if(!limit)limit=1;
+            Object result;Array page;unsigned total=0;
+            for(auto value:cachedCatalog_.GetNamedArray(L"methods")){auto entry=value.GetObject();if(!query.empty()){auto text=Text(entry,L"methodId")+" "+Text(entry,L"displayName")+" "+Text(entry,L"summary");std::transform(text.begin(),text.end(),text.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});if(text.find(query)==std::string::npos)continue;}if(total++<static_cast<unsigned>(offset)||page.Size()>=static_cast<unsigned>(limit))continue;page.Append(entry);}
+            result.Insert(L"methods",page);result.Insert(L"total",Value::CreateNumberValue(total));result.Insert(L"offset",Value::CreateNumberValue(offset));result.Insert(L"limit",Value::CreateNumberValue(limit));
+            result.Insert(L"nextOffset",offset+page.Size()<total?Value::CreateNumberValue(offset+page.Size()):Value::CreateNullValue());Text(result,L"catalogVersion",version_);Flag(result,L"mcpIndependent",true);return result;
         }
         auto found = bindings_.find(Text(args, L"methodId"));
         if (found == bindings_.end()) return Error("not_found", "当前宿主本体中没有此接口");

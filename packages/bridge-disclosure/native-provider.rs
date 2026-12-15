@@ -98,7 +98,7 @@ impl Connection {
         let bytes = response
             .body_mut()
             .with_config()
-            .limit(32 * 1024 * 1024)
+            .limit(64 * 1024 * 1024)
             .read_to_vec()
             .map_err(|_| "宿主没有返回完整结果；写操作请先核实现场，不要重复提交。")?;
         let value: Value = serde_json::from_slice(&bytes).map_err(|_| "宿主返回的桥协议无效。")?;
@@ -564,15 +564,6 @@ fn catalog(connection: &Connection) -> Result<(Value, Vec<Value>)> {
             "effect":"gameWrite","callable":task["startable"] == true,"unavailableReason":if task["startable"] == true {Value::Null} else {json!("当前宿主后端不支持此任务")},
             "catalogVersion":version,"inputSchema":{"type":"object","properties":{},"additionalProperties":false},"tool":"task.start","taskId":id,"executionMode":"inline"}));
     }
-    let runtime = connection.request("/runtime/catalog", &json!({}), Duration::from_secs(35))?;
-    for item in runtime["methods"]
-        .as_array()
-        .ok_or("宿主未返回本体接口目录。")?
-    {
-        let mut method = item.clone();
-        method["runtimeCatalogVersion"] = runtime["catalogVersion"].clone();
-        methods.push(method);
-    }
     // 值版本与对象、方法签名版本分开；目录不依赖现成 MCP 的能力范围。
     let contracts: Vec<_> = methods.iter().map(|method| json!({"methodId":method["methodId"],"inputSchema":method["inputSchema"],"callable":method["callable"],"effect":method["effect"],"methodVersion":method["methodVersion"]})).collect();
     let api_version = format!(
@@ -588,6 +579,32 @@ fn catalog(connection: &Connection) -> Result<(Value, Vec<Value>)> {
 }
 
 fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
+    if name != "api.search"
+        && args["methodId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("runtime."))
+    {
+        let id = args["methodId"].as_str().unwrap();
+        let description = connection.request(
+            "/runtime/describe",
+            &json!({"methodId":id}),
+            Duration::from_secs(35),
+        )?;
+        if name == "api.describe" {
+            return Ok(description);
+        }
+        if name == "api.read" && description["effect"] != "readOnly" {
+            return Err("该本体接口会改变状态，请使用 api.invoke。".into());
+        }
+        if name == "api.invoke" && args["catalogVersion"] != description["catalogVersion"] {
+            return Err("本体对象或方法已变化，请重新读取契约。".into());
+        }
+        let arguments = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        if !arguments.is_object() {
+            return Err("arguments 必须是对象。".into());
+        }
+        return connection.request("/runtime/invoke",&json!({"methodId":id,"catalogVersion":description["catalogVersion"],"arguments":arguments}),Duration::from_secs(35));
+    }
     let (status, methods) = catalog(connection)?;
     if name == "api.search" {
         let query = args["query"].as_str().unwrap_or("").to_lowercase();
@@ -606,7 +623,7 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
             .collect();
         let offset = args["offset"].as_u64().unwrap_or(0).min(100000) as usize;
         let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
-        let items: Vec<_> = filtered
+        let mut items: Vec<_> = filtered
             .iter()
             .skip(offset)
             .take(limit)
@@ -621,8 +638,34 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
             .first()
             .map(|method| method["catalogVersion"].clone())
             .unwrap_or_else(|| status["catalogVersion"].clone());
+        let mut total = filtered.len();
+        let mut runtime_version = Value::Null;
+        if group.is_empty() || group == "runtime" {
+            let remaining = limit - items.len();
+            let runtime_offset = offset.saturating_sub(filtered.len());
+            let page=connection.request("/runtime/catalog",&json!({"query":args["query"].as_str().unwrap_or(""),"offset":runtime_offset,"limit":remaining.max(1)}),Duration::from_secs(35))?;
+            runtime_version = page["catalogVersion"].clone();
+            total += page["total"].as_u64().ok_or("本体目录缺少分页总数。")? as usize;
+            if remaining > 0 {
+                for entry in page["methods"]
+                    .as_array()
+                    .ok_or("本体目录缺少分页结果。")?
+                    .iter()
+                    .take(remaining)
+                {
+                    let mut item = entry.clone();
+                    item["catalogVersion"] = runtime_version.clone();
+                    items.push(item);
+                }
+            }
+        }
+        let exposed_version = if group == "runtime" {
+            runtime_version.clone()
+        } else {
+            version
+        };
         return Ok(
-            json!({"items":items,"total":filtered.len(),"offset":offset,"limit":limit,"catalogVersion":version}),
+            json!({"items":items,"total":total,"offset":offset,"limit":limit,"nextOffset":(offset+limit<total).then_some(offset+limit),"catalogVersion":exposed_version,"runtimeCatalogVersion":runtime_version}),
         );
     }
     let id = args["methodId"]
