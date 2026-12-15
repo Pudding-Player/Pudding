@@ -78,7 +78,7 @@ function Assert-VersionMetadata([string]$Path, $Manifest) {
     }
 }
 
-function Assert-Package([string]$Directory, [string]$Id) {
+function Assert-Package([string]$Directory, [string]$Id, [bool]$Upgrade = $false) {
     Assert-NoLink $Directory
     $metadataPath = Join-Path $Directory 'bridge-package.json'
     Assert-NoLink $metadataPath
@@ -115,6 +115,10 @@ function Assert-Package([string]$Directory, [string]$Id) {
         Assert-VersionMetadata (Join-Path $Directory 'version.json') $manifest
     }
     $expectedBinaries = @($binaries[$Id])
+    if ($Upgrade) {
+        # 先按旧包自己的完整清单核验，允许本次增加提供者；最终包仍按当前锁文件核验。
+        $expectedBinaries = @($metadata.files | Where-Object { $_.path -match '\.(exe|dll)$' } | ForEach-Object { $_.path })
+    }
     if (-not $expectedBinaries.Count) { throw "Unknown adapter package: $Id" }
     foreach ($name in $expectedBinaries) {
         $path = Join-Path $Directory $name
@@ -140,7 +144,7 @@ foreach ($id in $Plugin) {
     $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-AdapterManifest $manifest $id $manifestPath
     $directory = Join-Path $output $id
-    if (Test-Path -LiteralPath $directory) { Assert-Package $directory $id }
+    if (Test-Path -LiteralPath $directory) { Assert-Package $directory $id $true }
     $files = @{}
     $files[$pluginManifestPath] = $manifestPath
     $pluginIconPath = Get-PuddingPluginIcon $source
@@ -160,6 +164,12 @@ foreach ($id in $Plugin) {
         $delivery = Get-Content -LiteralPath $deliveryPath -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($delivery.files -isnot [array]) { throw "Invalid plugin asset list: $deliveryPath" }
         $assets = $delivery.files
+        if ($item.PSObject.Properties['provider']) {
+            $template = Join-Path $root "$($item.path)/$($item.provider.template)"
+            Assert-NoLink $template
+            if (-not (Test-Path -LiteralPath $template -PathType Leaf)) { throw "Missing provider template: $template" }
+            $files['bridge/bridge.config.example.json'] = $template
+        }
     }
     foreach ($asset in $assets) {
         if ($asset -isnot [string] -or $files.ContainsKey($asset)) { throw "Invalid or duplicate plugin asset: $asset" }
@@ -183,6 +193,11 @@ foreach ($id in $Plugin) {
         $nativeSource = Get-ChildItem -LiteralPath (Join-Path $source 'bridge') -Recurse -File |
             Where-Object { $_.Extension -in @('.cpp', '.hpp', '.h', '.rc', '.cmd') } |
             Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if ($item.PSObject.Properties['provider'] -and $name -eq $item.provider.executable) {
+            $nativeSource = Get-ChildItem -LiteralPath (Join-Path $source 'provider') -Recurse -File |
+                Where-Object { $_.Extension -in @('.rs', '.toml', '.lock', '.cmd') } |
+                Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        }
         if ($nativeSource -and (Get-Item -LiteralPath $path).LastWriteTimeUtc -lt $nativeSource.LastWriteTimeUtc) {
             throw "Native payload predates source; rebuild adapter before packaging: $path"
         }

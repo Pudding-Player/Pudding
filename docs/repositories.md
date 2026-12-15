@@ -9,7 +9,7 @@ Pudding 主仓维护主程序、Android 工程、通用插件与组装入口。W
 | Pudding | 工程根目录 | 主程序、Android UI、通用插件、公共协议生成器与安装组装 |
 | Pudding-UI | packages/ui/ | React 组件、图标、动效及独立 Moduloom 预览 |
 | Pudding-BGI-Bridge | `bridges/bgi/` | `bgi-bridge/`、`plugins/bgi/`（提供者源码 `provider/`、原生件 `bridge/`） |
-| Pudding-March7th-Bridge | `bridges/march7th/` | `plugins/march7th/` |
+| Pudding-March7th-Bridge | `bridges/march7th/` | `plugins/march7th/`（原生桥 `bridge/`、stdio 连接提供者 `provider/`） |
 | Pudding-ZZZ-Bridge | `bridges/zzz/` | `plugins/zzz/` |
 | Pudding-MAAEnd-Bridge | `bridges/maaend/` | `plugins/maaend/` |
 

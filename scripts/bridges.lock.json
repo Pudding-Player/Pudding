@@ -30,10 +30,19 @@
       "id": "march7th",
       "repository": "https://github.com/Pudding-Player/Pudding-March7th-Bridge.git",
       "path": "bridges/march7th",
-      "revision": "e40add2998c34b0a6bc6da5a70e2ff9a09971333",
+      "revision": "7afe510f6eb9ad8073c53da0d26cf02f5de21eb8",
       "bundled": false,
-      "binaries": ["march7th_bridge.dll", "march7th_injector.exe"],
-      "enabled": true
+      "binaries": [
+        "march7th_bridge.dll",
+        "march7th_injector.exe",
+        "pudding-march7th-provider.exe"
+      ],
+      "enabled": true,
+      "provider": {
+        "build": "plugins/march7th/provider/build.cmd",
+        "executable": "pudding-march7th-provider.exe",
+        "template": "plugins/march7th/bridge/bridge.config.example.json"
+      }
     },
     {
       "id": "zzz",

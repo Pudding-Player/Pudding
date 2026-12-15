@@ -1,5 +1,5 @@
 // 生成独立桥仓自包含的 MCP 工具表和渐进披露目录。
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -28,7 +28,19 @@ function cppJson(value) {
 const plugins = selected
   ? [selected]
   : bridgeLock.bridges
-      .filter((bridge) => bridge.enabled !== false && !bridge.provider)
+      .filter(
+        (bridge) =>
+          bridge.enabled !== false &&
+          existsSync(
+            resolve(
+              root,
+              bridge.path,
+              "plugins",
+              bridge.id,
+              "bridge/delivery.json",
+            ),
+          ),
+      )
       .map((bridge) => bridge.id);
 
 for (const id of plugins) {
@@ -43,6 +55,7 @@ for (const id of plugins) {
     readFileSync(resolve(base, "bridge/delivery.json"), "utf8"),
   );
   const execution = manifest.entry?.toolExecution;
+  const providerTools = delivery.providerTools ?? [];
   if (
     manifest.schemaVersion !== 2 ||
     manifest.id !== id ||
@@ -50,7 +63,14 @@ for (const id of plugins) {
     !manifest.entry.run.trim() ||
     !execution ||
     !Array.isArray(tools) ||
-    tools.length !== Object.keys(execution).length ||
+    !Array.isArray(providerTools) ||
+    new Set(providerTools).size !== providerTools.length ||
+    tools.length + providerTools.length !== Object.keys(execution).length ||
+    providerTools.some(
+      (name) =>
+        !Object.hasOwn(execution, name) ||
+        tools.some((tool) => tool.name === name),
+    ) ||
     !Array.isArray(delivery.headers) ||
     !Array.isArray(delivery.fallbackTools) ||
     delivery.fallbackTools.some((name) => !Object.hasOwn(execution, name)) ||
