@@ -379,7 +379,9 @@ function verify() {
     if (locked && (current.dirty || current.revision !== bridge.revision))
       throw Error(`Bridge does not match locked source: ${bridge.id}`);
     const paths = new Set(
-      bridge.binaries.map((name) => `target/bridge/${bridge.id}/${name}`),
+      bridge.binaries.map((name) =>
+        relative(root, resolve(output(bridge), name)).replaceAll("\\", "/"),
+      ),
     );
     for (const entry of built.files) {
       if (!paths.delete(entry.path))
