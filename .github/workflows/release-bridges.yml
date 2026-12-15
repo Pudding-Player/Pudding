@@ -106,8 +106,13 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.package_run || github.run_id }}
           path: target/.tmp/bridge-distribution/
-      - name: 上传独立插件和对应源码附件并匿名回读，再同步更新索引
+      - name: 上传独立插件并匿名回读，再同步更新索引
         env:
           GH_TOKEN: ${{ github.token }}
           CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}
         run: node scripts/publish-bridges.mjs --publish
+      - name: 为已发布插件同步上游源码镜像并回读校验
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}
+        run: node scripts/publish-bridges.mjs --sources

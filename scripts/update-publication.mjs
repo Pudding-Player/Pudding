@@ -217,7 +217,7 @@ async function githubManifest(manifest, content) {
 }
 
 // 跨区上传按无进展时长超时，避免把持续发送中的大附件按 3 分钟总时限切断。
-function putPluginAsset(url, data) {
+function putPluginAsset(url, data, name) {
   return new Promise((resolve, reject) => {
     const upload = httpsRequest(
       url,
@@ -240,10 +240,25 @@ function putPluginAsset(url, data) {
       },
     );
     upload.on("error", reject);
-    upload.setTimeout(180000, () =>
+    upload.setTimeout(300000, () =>
       upload.destroy(Error("CNB 传输长时间无响应")),
     );
-    upload.end(data);
+    // 大缓冲区一次写入时 TLS 层可能长时间没有写完成通知，按背压逐块提交。
+    let offset = 0;
+    const block = 64 * 1024;
+    function writeNext(error) {
+      if (error || upload.destroyed) return;
+      if (offset === data.length) return upload.end();
+      const end = Math.min(offset + block, data.length);
+      const part = data.subarray(offset, end);
+      offset = end;
+      upload.write(part, (err) => {
+        if (!err && offset % (128 * block) === 0)
+          console.log(name + " 已发送 " + offset + " / " + data.length);
+        writeNext(err);
+      });
+    }
+    writeNext();
   });
 }
 
@@ -267,7 +282,7 @@ async function cnbAsset(id, file, overwrite = true) {
         )
       )
         throw Error("CNB 上传地址不属于受信存储");
-      if (!overwrite) await putPluginAsset(url, file.content);
+      if (!overwrite) await putPluginAsset(url, file.content, file.name);
       else
         await request(url.href, {
           method: "PUT",

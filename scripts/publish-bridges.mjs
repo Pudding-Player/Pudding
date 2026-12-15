@@ -21,9 +21,10 @@ const base = "https://cnb.cool/" + cnbRepo + "/-/";
 const encode = (value) => Buffer.from(JSON.stringify(value, null, 2) + "\n");
 const indexPath = (id) => ".github/updates/plugins/" + id + ".json";
 const selected = process.env.PLUGIN_ID || "all";
-const publishing = process.argv[2] === "--publish";
+const sourceOnly = process.argv[2] === "--sources";
+const publishing = process.argv[2] === "--publish" || sourceOnly;
 if (!publishing && process.argv[2] !== "--check")
-  throw Error("请选择 --check 或 --publish");
+  throw Error("请选择 --check、--publish 或 --sources");
 if (
   publishing &&
   (process.env.GITHUB_ACTIONS !== "true" ||
@@ -146,6 +147,7 @@ async function publish(item) {
   const { id, version, revision } = meta;
   syncPluginTag(id, version, revision);
   let release = await cnb("/releases/tags/" + tag, "GET", undefined, true);
+  if (sourceOnly && !release) throw Error(tag + " 缺少已发布的插件");
   if (!release)
     release = await cnb("/releases", "POST", {
       tag_name: tag,
@@ -176,15 +178,11 @@ async function publish(item) {
     }
     await verifyPublic(folder + name, data);
   }
-  for (const [name, data] of [
-    [zip, content],
-    [tar, source],
-  ]) {
-    await send(name, data);
-    await send(name + ".sha256", Buffer.from(sha(data) + "  " + name + "\n"));
-  }
-  await send("version.json", encode(meta));
-  console.log(tag + " 全部公开附件已回读");
+  const [name, data] = sourceOnly ? [tar, source] : [zip, content];
+  await send(name, data);
+  await send(name + ".sha256", Buffer.from(sha(data) + "  " + name + "\n"));
+  if (!sourceOnly) await send("version.json", encode(meta));
+  console.log(tag + (sourceOnly ? " 源码镜像已回读" : " 插件附件已回读"));
 }
 
 // 四个清单共享一次快进提交，避免部分插件提前切换或覆盖并发提交。
@@ -238,7 +236,7 @@ if (!packages.length) throw Error("没有选中可分发的插件");
 if (publishing) {
   const updates = [];
   for (const item of packages) {
-    const { meta, folder, zip, tar } = item;
+    const { meta, folder, zip } = item;
     const prior = await currentIndex(meta.id);
     if (prior && compareVersions(prior.version, meta.version) > 0)
       throw Error("不能回退 " + meta.id + " 的已发布版本");
@@ -254,16 +252,17 @@ if (publishing) {
       if (data.length !== prior.size || sha(data) !== prior.sha256)
         throw Error("已发布文件与索引不一致");
       await verifyPublic(folder + "version.json", encode(prior));
-      const archive = await bytes(folder + tar, meta.officialSource.bytes);
-      if (sha(archive) !== meta.officialSource.sha256)
-        throw Error("已发布源码不一致");
       item.meta = prior;
+      if (sourceOnly) {
+        item.source = await sourceArchive(meta.officialSource);
+        updates.push(item);
+      }
       continue;
     }
-    item.source = await sourceArchive(meta.officialSource);
+    if (sourceOnly) throw Error(meta.id + " 尚无对应的插件更新索引");
     updates.push(item);
   }
-  syncMain();
+  if (!sourceOnly) syncMain();
   const jobs = await Promise.allSettled(updates.map(publish));
   for (const [i, job] of jobs.entries()) {
     if (job.status === "rejected") {
@@ -271,8 +270,10 @@ if (publishing) {
       throw job.reason;
     }
   }
-  await promote(updates.map((item) => item.meta));
-  syncMain();
+  if (!sourceOnly) {
+    await promote(updates.map((item) => item.meta));
+    syncMain();
+  }
   for (const { meta } of packages) {
     await verifyPublic(meta.versionUrl, encode(meta));
     console.log(meta.id + " " + meta.version + " " + meta.versionUrl);
