@@ -12,11 +12,13 @@ $pluginManifestPath = '.pudding-plugin/manifest.json'
 $utf8 = [Text.UTF8Encoding]::new($false)
 $lock = Get-Content -LiteralPath (Join-Path $root 'scripts/bridges.lock.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 # 单独分发随包桥时复用安装器文件清单，包括根目录下的提供程序和空配置模板。
-$shippable = @($lock.bridges | Where-Object { $_.enabled -ne $false -and ($IncludeBundled -or !$_.bundled) })
+$shippable = @($lock.bridges | Where-Object {
+    (!$_.PSObject.Properties['enabled'] -or $_.enabled -ne $false) -and ($IncludeBundled -or !$_.bundled)
+})
 $binaries = @{}
 foreach ($bridge in $lock.bridges) {
     $binaries[$bridge.id] = @(foreach ($name in $bridge.binaries) {
-        if ($bridge.provider.executable -eq $name) { $name } else { "bridge/$name" }
+        if ($bridge.PSObject.Properties['provider'] -and $bridge.provider.executable -eq $name) { $name } else { "bridge/$name" }
     })
 }
 if (-not $Plugin.Count) {
