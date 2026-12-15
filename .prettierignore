@@ -2,3 +2,5 @@
 **/target/
 **/node_modules/
 **/pnpm-lock.yaml
+# 插件索引与 CNB 附件逐字节一致，由 check-repository 按发布格式核对。
+/.github/updates/plugins/*.json

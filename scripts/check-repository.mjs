@@ -79,6 +79,35 @@ if (listed.includes(".zcodeignore"))
 const bridgeLock = JSON.parse(
   readFileSync(resolve(root, "scripts/bridges.lock.json"), "utf8"),
 );
+// 已发布索引可能落后于待发布的锁定提交。按其自身版本检查来源和固定格式。
+const indexDir = resolve(root, ".github/updates/plugins");
+if (existsSync(indexDir)) {
+  for (const file of readdirSync(indexDir)) {
+    const content = readFileSync(resolve(indexDir, file), "utf8").replaceAll(
+      "\r\n",
+      "\n",
+    );
+    const record = JSON.parse(content);
+    const { id, version } = record;
+    const base = "https://cnb.cool/pudding-player/Pudding/-/";
+    const tag = `${id}-v${version}`;
+    if (
+      file !== id + ".json" ||
+      !bridgeLock.bridges.some((bridge) => bridge.id === id) ||
+      !/^[a-f0-9]{40}$/.test(record.revision) ||
+      !/^[a-f0-9]{64}$/.test(record.sha256) ||
+      !Number.isSafeInteger(record.size) ||
+      record.size < 1 ||
+      record.versionUrl !==
+        base + "git/raw/main/.github/updates/plugins/" + file ||
+      record.releaseUrl !== base + "releases/tag/" + tag ||
+      record.downloadUrl !==
+        base + `releases/download/${tag}/${id}-${version}-win-x64.zip` ||
+      content !== JSON.stringify(record, null, 2) + "\n"
+    )
+      errors.push("插件分发索引无效或与发布格式不符 " + file);
+  }
+}
 const bridgeFiles = bridgeLock.bridges.flatMap((bridge) =>
   listCheckout(bridge.path),
 );
