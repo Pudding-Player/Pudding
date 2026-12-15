@@ -1,6 +1,7 @@
 // 当前宿主本体的公共 Python 接口；独立于 MCP 以及业务工具的固定目录。
 #pragma once
 #include "python_view.hpp"
+#include <chrono>
 
 namespace pudding::disclosure {
 template<class PyObject> class PythonRuntime {
@@ -18,24 +19,31 @@ template<class PyObject> class PythonRuntime {
     Obj (*get_)(Obj, const char*);
     Size (*size_)(Obj);
     Obj (*item_)(Obj, Size);
+    Size (*dictSize_)(Obj);
     const char* (*utf8_)(Obj);
-    struct Binding { Obj owner; Object contract; };
+    struct Binding { Obj owner; Object contract; std::string fingerprint; };
     std::map<std::string, Binding> bindings_;
+    std::map<Obj,bool> pinned_;
+    Object cachedCatalog_{nullptr};
+    Size moduleCount_=-1;
+    bool dirty_=true;
+    std::chrono::steady_clock::time_point built_{};
     std::string version_;
     static std::string Hash(const std::string& text) { return std::to_string(std::hash<std::string>{}(text)); }
     std::string Save(Obj object) {
         for (const auto& [id, value] : objects_) if (value == object) return id;
         auto id = "object-" + std::to_string(++nextObject_);
-        inc_(object); objects_[id] = object; return id;
+        inc_(object); objects_[id] = object;dirty_=true; return id;
     }
     void Build(PythonView<PyObject>& view, const std::map<std::string, Obj>& roots) {
-        bindings_.clear(); std::map<Obj, bool> visited;
+        cachedCatalog_=nullptr;bindings_.clear();for(auto item:pinned_)dec_(item.first);pinned_.clear();std::map<Obj, bool> visited;
         auto visitor = [this](Obj owner, const Object& selector, const Object& contract) {
             auto name = Text(contract, L"name"); auto target = Text(selector, L"target");
             std::string id = "runtime." + target;
             for (auto part : selector.GetNamedArray(L"path", Array{})) id += "." + winrt::to_string(part.GetString());
             id += "." + name;
             Object entry = Object::Parse(contract.Stringify());
+            if(!pinned_.contains(owner)){inc_(owner);pinned_[owner]=true;}
             Text(entry, L"methodId", id); Text(entry, L"group", "runtime");
             Flag(entry, L"callable", true);
             Text(entry, L"displayName", Text(contract, L"qualifiedName").empty() ? id : Text(contract, L"qualifiedName"));
@@ -47,14 +55,14 @@ template<class PyObject> class PythonRuntime {
                 Object schema; Text(schema, L"type", "object"); Flag(schema, L"additionalProperties", false);
                 schema.Insert(L"properties", Object{}); entry.Insert(L"inputSchema", schema);
                 Text(entry, L"fieldOperation", "get"); Text(entry, L"methodId", id + ".get");
-                bindings_.emplace(id + ".get", Binding{owner, entry});
+                bindings_.emplace(id + ".get", Binding{owner, entry,Text(contract,L"contractFingerprint")});
                 if (contract.GetNamedBoolean(L"writable", false)) {
                     entry = Object::Parse(entry.Stringify()); Text(entry, L"fieldOperation", "set");
                     Text(entry, L"effect", "hostCommand"); Text(entry, L"methodId", id + ".set");
                     entry.Insert(L"inputSchema", Object::Parse(LR"({"type":"object","properties":{"value":{},"valueVersion":{"type":"string"}},"required":["value","valueVersion"],"additionalProperties":false})"));
-                    bindings_.emplace(id + ".set", Binding{owner, entry});
+                    bindings_.emplace(id + ".set", Binding{owner, entry,Text(contract,L"contractFingerprint")});
                 }
-            } else bindings_.emplace(id, Binding{owner, entry});
+            } else bindings_.emplace(id, Binding{owner, entry,Text(contract,L"contractFingerprint")});
         };
         for (const auto& [name, root] : roots) { Object selector; Text(selector, L"target", name); view.VisitApi(root, selector, visitor, visited); }
         for (const auto& [name, root] : objects_) { Object selector; Text(selector, L"target", name); view.VisitApi(root, selector, visitor, visited); }
@@ -73,6 +81,14 @@ template<class PyObject> class PythonRuntime {
         std::string canonical;
         for (const auto& [id, binding] : bindings_) canonical += id + ":" + Text(binding.contract, L"methodVersion") + "\n";
         version_ = "python-" + Hash(canonical);
+        moduleCount_=dictSize_(modules_());dirty_=false;built_=std::chrono::steady_clock::now();
+    }
+    Obj ResolveOwner(PythonView<PyObject>& view,const Object& descriptor,const std::map<std::string,Obj>& roots){
+        auto selector=descriptor.GetNamedObject(L"selector");auto target=Text(selector,L"target");Obj root=nullptr;
+        auto known=roots.find(target);if(known!=roots.end())root=known->second;
+        else if(target.starts_with("module:"))root=get_(modules_(),target.substr(7).c_str());
+        else{auto object=objects_.find(target);if(object!=objects_.end())root=object->second;}
+        for(auto part:selector.GetNamedArray(L"path",Array{})){if(!root)return nullptr;root=view.ApiChild(root,winrt::to_string(part.GetString()));}return root;
     }
 public:
     explicit PythonRuntime(HMODULE module, std::vector<std::string> prefixes) : module_(module), prefixes_(std::move(prefixes)) {
@@ -81,6 +97,7 @@ public:
         PD_RUNTIME_BIND(modules_, "PyImport_GetModuleDict"); PD_RUNTIME_BIND(keys_, "PyDict_Keys");
         PD_RUNTIME_BIND(get_, "PyDict_GetItemString"); PD_RUNTIME_BIND(size_, "PyList_Size");
         PD_RUNTIME_BIND(item_, "PyList_GetItem"); PD_RUNTIME_BIND(utf8_, "PyUnicode_AsUTF8");
+        PD_RUNTIME_BIND(dictSize_,"PyDict_Size");
 #undef PD_RUNTIME_BIND
     }
     Object Handle(const std::string& route, const Object& args, const std::map<std::string, Obj>& roots) {
@@ -105,10 +122,12 @@ public:
         if (route == "/runtime/release") {
             auto id = Text(args, L"objectId"); auto found = objects_.find(id);
             if (found == objects_.end()) return Error("not_found", "本会话没有此对象引用");
-            dec_(found->second); objects_.erase(found);awaited_.erase(id);futures_.erase(id); Object result; Flag(result, L"released", true); return result;
+            dec_(found->second); objects_.erase(found);awaited_.erase(id);futures_.erase(id);dirty_=true; Object result; Flag(result, L"released", true); return result;
         }
-        Build(view, roots);
+        bool expired=std::chrono::steady_clock::now()-built_>std::chrono::seconds(30);
+        if(dirty_||dictSize_(modules_())!=moduleCount_||args.GetNamedBoolean(L"refresh",false)||(route=="/runtime/catalog"&&expired))Build(view, roots);
         if (route == "/runtime/catalog") {
+            if(cachedCatalog_)return cachedCatalog_;
             Object result; Array methods;
             for (const auto& [id, binding] : bindings_) {
                 Object entry = Object::Parse(binding.contract.Stringify());
@@ -117,10 +136,13 @@ public:
             }
             result.Insert(L"methods", methods); Text(result, L"catalogVersion", version_);
             result.Insert(L"total", Value::CreateNumberValue(static_cast<double>(methods.Size())));
-            Flag(result, L"usesExistingObjectsOnly", true); Flag(result, L"mcpIndependent", true); return result;
+            Flag(result, L"usesExistingObjectsOnly", true); Flag(result, L"mcpIndependent", true);cachedCatalog_=result; return result;
         }
         auto found = bindings_.find(Text(args, L"methodId"));
         if (found == bindings_.end()) return Error("not_found", "当前宿主本体中没有此接口");
+        auto owner=ResolveOwner(view,found->second.contract,roots);Object current;
+        if(owner){auto name=Text(found->second.contract,L"name");auto operation=Text(found->second.contract,L"fieldOperation");current=operation.empty()?view.ApiContract(owner,name):view.ApiField(owner,name,view.ApiChild(owner,name));}
+        if(owner!=found->second.owner||Text(current,L"contractFingerprint")!=found->second.fingerprint){Build(view,roots);found=bindings_.find(Text(args,L"methodId"));if(found==bindings_.end())return Error("not_found","本体对象或方法已变化，请重新读取契约");}
         auto descriptor = Object::Parse(found->second.contract.Stringify()); Text(descriptor, L"catalogVersion", version_);
         if (route == "/runtime/describe") return descriptor;
         if (Text(args, L"catalogVersion") != version_) return Error("catalog_conflict", "本体对象或方法签名已变化，请重新读取契约");

@@ -337,6 +337,7 @@ public:
         }
         inc(dictionary.get());apiObjectDictionaries.emplace(object,dictionary.get());return dictionary;
     }
+    Obj ApiChild(Obj owner,const std::string& name){auto dictionary=ApiDictionary(owner);return dictionary?dictGet(dictionary.get(),name.c_str()):nullptr;}
     // 普通宿主接口目录。只检查当前对象字典和 Python 函数元数据，不执行 getter 或创建业务对象。
     bool ApiOwned(Obj object) {
         if (Is(object, functionType)) {
@@ -434,6 +435,7 @@ public:
     }
     Object ApiField(Obj owner, const std::string& name, Obj value) {
         Object contract;
+        if(!value)return contract;
         auto kind = TypeName(value);
         if (Is(value, functionType) || ApiClass(value) || kind == "method_descriptor" || kind == "builtin_function_or_method" || kind == "staticmethod" || kind == "classmethod") return contract;
         Text(contract, L"name", name); Text(contract, L"kind", "field");
