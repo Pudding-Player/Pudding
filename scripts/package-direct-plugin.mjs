@@ -9,11 +9,14 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const [id, executable] = process.argv.slice(2);
+const [id, ...extra] = process.argv.slice(2);
+// 本机直连只组装现有的服务端接口，不接受外部命令或启动参数。
+if (!["zzz", "maaend"].includes(id) || extra.length)
+  throw new Error("仅支持 zzz 和 maaend 的本机服务直连，不接受附加参数");
 const json = (file) => JSON.parse(readFileSync(file, "utf8"));
 const bridge = json(join(root, "scripts/bridges.lock.json")).bridges.find(
   (entry) => entry.id === id && entry.bundled === false,
@@ -32,18 +35,6 @@ if (
   throw new Error("插件 ID 或文件名不正确");
 const binary = join(repo, "target", "direct", profile.binary);
 if (!statSync(binary).isFile()) throw new Error("请先构建本机提供者");
-const args = [];
-if (profile.executableArgument) {
-  if (
-    !executable ||
-    !isAbsolute(executable) ||
-    basename(executable).toLowerCase() !==
-      profile.executableArgument.toLowerCase() ||
-    !statSync(executable).isFile()
-  )
-    throw new Error("需要传入已安装软件的命令行绝对路径");
-  args.push(resolve(executable));
-} else if (executable) throw new Error("该插件无需额外路径");
 
 const { toolExecution: policies, toolAliases: aliases = {} } = manifest.entry;
 const status = policies.status;
@@ -73,7 +64,7 @@ for (const [action, name] of Object.entries(controls)) {
 manifest.description = profile.description;
 manifest.entry = {
   run: "./" + basename(binary),
-  args,
+  args: [],
   timeoutMs: manifest.entry.timeoutMs,
   toolAliases,
   toolExecution: policy,
