@@ -30,7 +30,7 @@
       "id": "march7th",
       "repository": "https://github.com/Pudding-Player/Pudding-March7th-Bridge.git",
       "path": "bridges/march7th",
-      "revision": "625f38897742356bc8c2f0214b4e7af71f584204",
+      "revision": "0641c7ea2e2380276864ee8878f3dc870b394c53",
       "bundled": false,
       "binaries": [
         "march7th_bridge.dll",
@@ -48,7 +48,7 @@
       "id": "zzz",
       "repository": "https://github.com/Pudding-Player/Pudding-ZZZ-Bridge.git",
       "path": "bridges/zzz",
-      "revision": "a42a49d6d3c4a719ee7f990c4a87d79d4268c8cb",
+      "revision": "7c6000e7e6a6f840aa0460af2390443ab351b5ca",
       "bundled": false,
       "binaries": [
         "zzz_bridge.dll",

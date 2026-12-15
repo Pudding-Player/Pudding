@@ -15,6 +15,7 @@ template<class PyObject> class PythonView {
     using Size = intptr_t;
     void (*inc)(Obj) = nullptr; void (*dec)(Obj) = nullptr;
     Obj (*type)(Obj) = nullptr; Obj (*attr)(Obj, const char*) = nullptr;
+    int (*isInstance)(Obj, Obj) = nullptr;
     int (*setAttr)(Obj, const char*, Obj) = nullptr;
     Obj (*genericDict)(Obj, void*) = nullptr; Obj (*moduleDict)(Obj) = nullptr;
     Obj (*dictCopy)(Obj) = nullptr; Obj (*dictKeys)(Obj) = nullptr;
@@ -41,6 +42,7 @@ template<class PyObject> class PythonView {
     Obj functionType = nullptr, methodType = nullptr;
     struct Drop { PythonView* api; void operator()(PyObject* obj) const { if (obj) api->dec(obj); } };
     using Ref = std::unique_ptr<PyObject, Drop>;
+    std::map<Obj,Obj> apiClassDictionaries,apiObjectDictionaries;
     Ref Own(Obj obj) { return Ref(obj, Drop{this}); }
     bool Is(Obj obj, Obj expected) {
         if (!obj || !expected) return false;
@@ -281,6 +283,7 @@ public:
     explicit PythonView(HMODULE module, std::vector<std::string> ownedPrefixes = {}) : prefixes(std::move(ownedPrefixes)) {
 #define PD_BIND(field, symbol) field = reinterpret_cast<decltype(field)>(::GetProcAddress(module, symbol))
         PD_BIND(inc, "Py_IncRef"); PD_BIND(dec, "Py_DecRef"); PD_BIND(type, "PyObject_Type");
+        PD_BIND(isInstance, "PyObject_IsInstance");
         PD_BIND(attr, "PyObject_GetAttrString"); PD_BIND(genericDict, "PyObject_GenericGetDict");
         PD_BIND(setAttr, "PyObject_SetAttrString");
         PD_BIND(moduleDict, "PyModule_GetDict"); PD_BIND(dictCopy, "PyDict_Copy");
@@ -309,45 +312,73 @@ public:
         return Ready() && utf8Size && occurred && asDouble && truth && newString && newLong && newDouble && newBool && newList && appendList &&
             newDict && setString && newTuple && setTuple && call && newMethod && boolType && longType && floatType && none && !prefixes.empty();
     }
+    ~PythonView(){for(const auto& item:apiObjectDictionaries)dec(item.second);for(const auto& item:apiClassDictionaries)dec(item.second);}
+    bool ApiClass(Obj object){if(!object||!isInstance)return false;auto result=isInstance(object,typeType);if(result<0)clear();return result==1;}
+    Ref ApiTypeAttribute(Obj object,const char* name){
+        auto typeDictionary=ClassDict(typeType);auto descriptor=typeDictionary?dictGet(typeDictionary.get(),name):nullptr;
+        auto getter=Own(descriptor?attr(descriptor,"__get__"):nullptr);if(!getter){clear();return Own(nullptr);}
+        auto owner=Own(type(object));auto arguments=Own(newTuple(2));inc(object);setTuple(arguments.get(),0,object);inc(owner.get());setTuple(arguments.get(),1,owner.get());
+        auto value=Own(call(getter.get(),arguments.get(),nullptr));if(!value)clear();return value;
+    }
+    Ref ApiClassDictionary(Obj object){
+        auto cached=apiClassDictionaries.find(object);if(cached!=apiClassDictionaries.end())return Own((inc(cached->second),cached->second));
+        auto dictionary=Is(object,typeType)?ClassDict(object):Own(nullptr);
+        if(!dictionary){auto proxy=ApiTypeAttribute(object,"__dict__");auto copier=Own(proxy?attr(proxy.get(),"copy"):nullptr);dictionary=Own(copier?callNoArgs(copier.get()):nullptr);if(!dictionary){clear();return dictionary;}}
+        inc(dictionary.get());apiClassDictionaries.emplace(object,dictionary.get());return dictionary;
+    }
+    Ref ApiDictionary(Obj object){
+        auto cached=apiObjectDictionaries.find(object);if(cached!=apiObjectDictionaries.end())return Own((inc(cached->second),cached->second));
+        Ref dictionary=Is(object,moduleType)?Own(dictCopy(moduleDict(object))):Is(object,dictType)?Own(dictCopy(object)):ApiClass(object)?ApiClassDictionary(object):Own(genericDict(object,nullptr));
+        if(!dictionary){clear();dictionary=Own(newDict());}else dictionary=Own(dictCopy(dictionary.get()));
+        if(!dictionary)return dictionary;
+        if(!Is(object,moduleType)){
+            auto klass=ApiClass(object)?Own((inc(object),object)):Own(type(object));auto mro=ApiTypeAttribute(klass.get(),"__mro__");
+            for(Size i=0;mro&&i<tupleSize(mro.get());++i){auto members=ApiClassDictionary(tupleGet(mro.get(),i));auto keys=Own(members?dictKeys(members.get()):nullptr);for(Size j=0;keys&&j<listSize(keys.get());++j){auto key=listGet(keys.get(),j);auto name=String(key);if(name.empty()||dictGet(dictionary.get(),name.c_str()))continue;auto value=dictGet(members.get(),name.c_str());if(value)dictSet(dictionary.get(),key,value);}}
+        }
+        inc(dictionary.get());apiObjectDictionaries.emplace(object,dictionary.get());return dictionary;
+    }
     // 普通宿主接口目录。只检查当前对象字典和 Python 函数元数据，不执行 getter 或创建业务对象。
     bool ApiOwned(Obj object) {
-        if (Is(object, typeType) || Is(object, functionType)) {
+        if (Is(object, functionType)) {
             auto name = Own(attr(object, "__module__"));
             if (!name) { clear(); return false; }
             return OwnedModule(String(name.get()));
         }
-        return Owned(object);
+        if(Is(object,moduleType)||Is(object,dictType))return Owned(object);
+        auto klass=ApiClass(object)?Own((inc(object),object)):Own(type(object));
+        auto dictionary=klass?ApiClassDictionary(klass.get()):Own(nullptr);auto name=dictionary?dictGet(dictionary.get(),"__module__"):nullptr;
+        return name&&OwnedModule(String(name));
     }
     Ref ApiCallable(Obj owner, const std::string& name) {
-        auto dictionary = Dictionary(owner);
+        auto dictionary = ApiDictionary(owner);
         auto value = dictionary ? dictGet(dictionary.get(), name.c_str()) : nullptr;
         if (!value) return Own(nullptr);
         if (Is(value, functionType)) {
             if (!ApiOwned(value)) return Own(nullptr);
-            return !Is(owner, typeType) && BindSelf(owner, value, name) ? Own(newMethod(value, owner)) : Own((inc(value), value));
+            return !ApiClass(owner) && BindSelf(owner, value, name) ? Own(newMethod(value, owner)) : Own((inc(value), value));
         }
-        if (Is(value, typeType) && ApiOwned(value)) return Own((inc(value), value));
+        if (ApiClass(value) && ApiOwned(value)) return Own((inc(value), value));
         auto kind = TypeName(value);
         if (kind == "staticmethod" || kind == "classmethod") {
             auto function = Own(attr(value, "__func__"));
             if (!function || !Is(function.get(), functionType) || !ApiOwned(function.get())) { clear(); return Own(nullptr); }
             if (kind == "staticmethod") return function;
-            auto klass = Is(owner, typeType) ? Own((inc(owner), owner)) : Own(type(owner));
+            auto klass = ApiClass(owner) ? Own((inc(owner), owner)) : Own(type(owner));
             return Own(newMethod(function.get(), klass.get()));
         }
         return Own(nullptr);
     }
     Object ApiContract(Obj owner, const std::string& name) {
-        auto dictionary = Dictionary(owner);
+        auto dictionary = ApiDictionary(owner);
         auto raw = dictionary ? dictGet(dictionary.get(), name.c_str()) : nullptr;
         auto callable = ApiCallable(owner, name);
         Object result;
         if (!raw || !callable) return result;
-        bool constructor = Is(raw, typeType);
-        bool bound = !constructor && !Is(owner, typeType) && Is(raw, functionType) && BindSelf(owner, raw, name);
+        bool constructor = ApiClass(raw);
+        bool bound = !constructor && !ApiClass(owner) && Is(raw, functionType) && BindSelf(owner, raw, name);
         Ref function = Own(nullptr);
         if (constructor) {
-            auto members = ClassDict(raw);
+            auto members = ApiDictionary(raw);
             auto init = members ? dictGet(members.get(), "__init__") : nullptr;
             if (init && Is(init, functionType)) function = Own((inc(init), init));
             bound = true;
@@ -404,7 +435,7 @@ public:
     Object ApiField(Obj owner, const std::string& name, Obj value) {
         Object contract;
         auto kind = TypeName(value);
-        if (Is(value, functionType) || Is(value, typeType) || kind == "method_descriptor" || kind == "builtin_function_or_method" || kind == "staticmethod" || kind == "classmethod") return contract;
+        if (Is(value, functionType) || ApiClass(value) || kind == "method_descriptor" || kind == "builtin_function_or_method" || kind == "staticmethod" || kind == "classmethod") return contract;
         Text(contract, L"name", name); Text(contract, L"kind", "field");
         Text(contract, L"valueType", kind); Text(contract, L"effect", "readOnly"); Flag(contract,L"sensitive",Sensitive(name));
         Flag(contract, L"writable", true);
@@ -420,7 +451,8 @@ public:
         return contract;
     }
     Obj ReadApiField(Obj owner, const std::string& name) {
-        auto value = attr(owner, name.c_str());
+        auto value = Is(owner,dictType)?dictGet(owner,name.c_str()):attr(owner, name.c_str());
+        if(value&&Is(owner,dictType))inc(value);
         if (!value) { clear(); throw std::runtime_error("宿主字段读取失败"); }
         return value;
     }
@@ -440,13 +472,14 @@ public:
         auto current = Own(ReadApiField(owner, name));
         auto replacement = ApiArgument(value, resolve);
         if (Is(current.get(), floatType) && value.ValueType() == json::JsonValueType::Number) replacement = Own(newDouble(value.GetNumber()));
-        if (!setAttr || setAttr(owner, name.c_str(), replacement.get()) < 0) { clear(); throw std::runtime_error("宿主字段写入失败"); }
+        auto status=Is(owner,dictType)?setString(owner,name.c_str(),replacement.get()):setAttr?setAttr(owner,name.c_str(),replacement.get()):-1;
+        if (status < 0) { clear(); throw std::runtime_error("宿主字段写入失败"); }
     }
     void VisitApi(Obj root, const Object& selector, const ApiVisitor& visitor,
                   std::map<Obj, bool>& visited, unsigned depth = 0) {
         if (!root || !ApiOwned(root) || visited.contains(root) || depth > 12) return;
         visited[root] = true;
-        auto dictionary = Dictionary(root); if (!dictionary) return;
+        auto dictionary = ApiDictionary(root); if (!dictionary) return;
         auto keys = Own(dictKeys(dictionary.get())); if (!keys) { clear(); return; }
         std::vector<std::string> names;
         for (Size i = 0; i < listSize(keys.get()); ++i) {
@@ -457,7 +490,7 @@ public:
         for (const auto& name : names) {
             auto value = dictGet(dictionary.get(), name.c_str());
             auto kind = TypeName(value);
-            if (Is(value, functionType) || Is(value, typeType) || kind == "staticmethod" || kind == "classmethod") {
+            if (Is(value, functionType) || ApiClass(value) || kind == "staticmethod" || kind == "classmethod") {
                 auto contract = ApiContract(root, name);
                 if (contract.Size()) visitor(root, selector, contract);
             } else {

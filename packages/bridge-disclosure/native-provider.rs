@@ -170,6 +170,53 @@ fn window_matches(_pid: u32) -> bool {
 }
 
 #[cfg(windows)]
+fn service_process() -> Option<u32> {
+    use windows_sys::Win32::{
+        NetworkManagement::IpHelper::{
+            GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+        },
+        Networking::WinSock::AF_INET,
+    };
+    let port = profile()["servicePort"].as_u64()? as u16;
+    unsafe {
+        let mut size = 0;
+        GetExtendedTcpTable(
+            std::ptr::null_mut(),
+            &mut size,
+            0,
+            AF_INET as u32,
+            TCP_TABLE_OWNER_PID_LISTENER,
+            0,
+        );
+        let mut data = vec![0u8; size as usize];
+        if data.len() < 4
+            || GetExtendedTcpTable(
+                data.as_mut_ptr().cast(),
+                &mut size,
+                0,
+                AF_INET as u32,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            ) != 0
+        {
+            return None;
+        }
+        let count = std::ptr::read_unaligned(data.as_ptr().cast::<u32>()) as usize;
+        for index in 0..count {
+            let offset = 4 + index * std::mem::size_of::<MIB_TCPROW_OWNER_PID>();
+            if offset + std::mem::size_of::<MIB_TCPROW_OWNER_PID>() > data.len() {
+                return None;
+            }
+            let row =
+                std::ptr::read_unaligned(data.as_ptr().add(offset).cast::<MIB_TCPROW_OWNER_PID>());
+            if u16::from_be(row.dwLocalPort as u16) == port {
+                return Some(row.dwOwningPid);
+            }
+        }
+    }
+    None
+}
+#[cfg(windows)]
 fn targets() -> Result<Vec<u32>> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
@@ -179,6 +226,7 @@ fn targets() -> Result<Vec<u32>> {
             TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
         },
     };
+    let service = service_process();
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
@@ -204,7 +252,7 @@ fn targets() -> Result<Vec<u32>> {
                     item.as_str()
                         .is_some_and(|expected| name.eq_ignore_ascii_case(expected))
                 })
-                && window_matches(entry.th32ProcessID)
+                && (service == Some(entry.th32ProcessID) || window_matches(entry.th32ProcessID))
             {
                 let modules = CreateToolhelp32Snapshot(
                     TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32,
@@ -228,7 +276,7 @@ fn targets() -> Result<Vec<u32>> {
                         loaded = Module32NextW(modules, &mut module);
                     }
                     CloseHandle(modules);
-                    if python && qt {
+                    if python && (qt || service == Some(entry.th32ProcessID)) {
                         found.push(entry.th32ProcessID);
                     }
                 }
