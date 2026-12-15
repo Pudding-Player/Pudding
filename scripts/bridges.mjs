@@ -366,7 +366,7 @@ function productFiles() {
 function verify() {
   const state = JSON.parse(readFileSync(statePath, "utf8"));
   if (state.schemaVersion !== 1) throw Error("Invalid bridge build manifest");
-  for (const bridge of activeBridges.filter((b) => b.bundled)) {
+  for (const bridge of activeBridges) {
     const current = inspect(bridge);
     const built = state.bridges.find((b) => b.id === bridge.id);
     if (
@@ -378,7 +378,12 @@ function verify() {
       throw Error(`Bridge source changed after build: ${bridge.id}`);
     if (locked && (current.dirty || current.revision !== bridge.revision))
       throw Error(`Bridge does not match locked source: ${bridge.id}`);
+    const paths = new Set(
+      bridge.binaries.map((name) => `target/bridge/${bridge.id}/${name}`),
+    );
     for (const entry of built.files) {
+      if (!paths.delete(entry.path))
+        throw Error(`Unexpected bridge output: ${entry.path}`);
       const path = resolve(root, entry.path);
       noLinks(path);
       if (!existsSync(path) || sha(path) !== entry.sha256)

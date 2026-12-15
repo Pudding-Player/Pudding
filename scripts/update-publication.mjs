@@ -213,14 +213,14 @@ async function githubManifest(manifest, content) {
   await verifyPublic(githubIndex(manifest.channel), content);
 }
 
-async function cnbAsset(id, file) {
+async function cnbAsset(id, file, overwrite = true) {
   let failure;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const upload = await cnb(`/releases/${id}/asset-upload-url`, "POST", {
         asset_name: file.name,
         size: file.content.length,
-        overwrite: true,
+        overwrite,
         ttl: 0,
       });
       const url = new URL(upload.upload_url);
@@ -408,3 +408,5 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
   await main();
+
+export { bytes, cnb, cnbAsset, github, sha, verifyPublic };

@@ -1,0 +1,91 @@
+name: release-bridges
+
+on:
+  workflow_dispatch:
+    inputs:
+      plugin:
+        description: "在 CNB 发布锁定版本的 Windows 插件，不切换主程序通道"
+        type: choice
+        options: [all, bgi, march7th, zzz, maaend]
+        default: all
+        required: true
+
+permissions:
+  contents: read
+concurrency:
+  group: pudding-update-publication
+  cancel-in-progress: false
+
+env:
+  PLUGIN_ID: ${{ inputs.plugin }}
+  NODE_DISABLE_COMPILE_CACHE: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  package:
+    if: github.repository == 'Pudding-Player/Pudding' && github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      TEMP: ${{ github.workspace }}\target\tmp
+      TMP: ${{ github.workspace }}\target\tmp
+      TMPDIR: ${{ github.workspace }}\target\tmp
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 获取锁定的桥仓
+        env:
+          PUDDING_BRIDGE_READ_TOKEN: ${{ secrets.BRIDGE_READ_TOKEN }}
+        run: node scripts/bridges.mjs fetch --locked
+      - name: 编译正式组件并验证清单
+        run: node scripts/bridges.mjs build --locked
+      - run: ./scripts/package-adapters.ps1 -Action Build -IncludeBundled
+      - run: ./scripts/package-adapters.ps1 -Action Check
+      - run: node scripts/bridges.mjs verify --locked
+      - run: python -B scripts/pack-plugin-release.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin-packages
+          path: target/.tmp/bridge-distribution/
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      TEMP: ${{ github.workspace }}/target/tmp
+      TMP: ${{ github.workspace }}/target/tmp
+      TMPDIR: ${{ github.workspace }}/target/tmp
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: mkdir -p "$TMPDIR"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: plugin-packages
+          path: target/.tmp/bridge-distribution/
+      - name: 上传独立插件和对应源码附件并匿名回读，再同步更新索引
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CNB_RELEASE_TOKEN: ${{ secrets.CNB_RELEASE_TOKEN }}
+        run: node scripts/publish-bridges.mjs --publish

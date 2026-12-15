@@ -16,6 +16,7 @@
 | [mirror-source](https://github.com/Pudding-Player/Pudding/actions/workflows/mirror-source.yml) | 自动或手动同步主仓 `main`，回读 CNB 提交并只读核对已发布通道。不推标签，不创建 Release。 |
 | [mirror-updates](https://github.com/Pudding-Player/Pudding/actions/workflows/mirror-updates.yml) | 默认 `verify` 只核对公开文件。选择 `sync` 可补同步已发布版本。通道可选 `stable`、`test` 或 `all`，可指定完整标签。 |
 | [release](https://github.com/Pudding-Player/Pudding/actions/workflows/release.yml) | 手动选择发布分支或同版本标签，并选择正式或测试通道。首次发布无需填写续接参数。 |
+| [release-bridges](https://github.com/Pudding-Player/Pudding/actions/workflows/release-bridges.yml) | 手动发布四座桥或单个插件到 CNB，仅更新选中插件的版本索引。 |
 | [replace-release](https://github.com/Pudding-Player/Pudding/actions/workflows/replace-release.yml) | 仅用于明确授权的同版正式包热修复。 |
 | [deploy-service](https://github.com/Pudding-Player/Pudding/actions/workflows/deploy-service.yml) | 只部署分发服务，不修改客户端版本或通道。 |
 
@@ -76,9 +77,13 @@ GitHub Actions 需要配置 `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`CLOUD
 
 ## 独立适配插件
 
-四套桥按 `scripts/bridges.lock.json` 获取、编译并组装到安装包；三月七、ZZZ 和 MAAEnd 默认停用。需要单独交付插件时，桥构建与隔离检查通过后，执行 `scripts/package-adapters.ps1 -Action Build`，分别组装到 `dist/plugins/march7th/`、`dist/plugins/maaend/`、`dist/plugins/zzz/`；`-Action Check` 检查文件清单、版本和 SHA-256。每个目录可单独导入，包含本插件清单、技能、原生桥、启动入口和说明，排除第三方工具、源码、测试程序、凭据及运行数据。不另生成同内容 ZIP；源码归各自 `bridges/<ID>/` 独立仓，主仓聚合输出位于 `target/bridge/`。
+四个桥仓按 `scripts/bridges.lock.json` 锁定，只有 BetterGI 随主程序安装。三月七、绝区零一条龙和 MaaEnd 单独导入。桥仓维护自己的版本与更新地址。`.pudding-plugin/manifest.json` 的 `versionUrl` 指向 CNB 主分支 `.github/updates/plugins/<ID>.json`。桥仓的 `version.json` 继续服务旧版插件，`releaseUrl` 指向对应 CNB 标签，`downloadUrl` 指向插件 ZIP。
 
-这些本地插件包的清单明确标记 `published:false`，不写远端下载地址或发布时间，也不改变现有 Windows 安装包的发布状态。具体连接与验收范围见各包 README 和[扩展文档](extensions.md)。
+1. 在对应桥仓同步修改清单和 `version.json`，更新版本、下载地址、适配资料与简短说明。外置提供程序的 Cargo 版本和锁文件同时更新。推送后运行 `pnpm run bridges:lock`，审阅主仓固定提交。
+2. 本地执行 `pnpm run bridges:build` 和 `scripts/package-adapters.ps1 -Action Build -IncludeBundled`，再用 `-Action Check` 核对 `dist/plugins/<ID>/` 下的文件与 SHA-256。省略 `-IncludeBundled` 时默认只组装三个单独导入的插件。本机目录标记 `published:false`。
+3. 主仓推送通过检查后，在 `main` 手动启动 `release-bridges`，选择单个 ID 或 `all`。Windows 从锁定提交构建，插件包只收录交付清单中的文件。发布作业在 CNB 主仓创建 `<ID>-v<插件版本>` 标签，标签指向记录桥版本的主仓提交，发布索引另存桥仓完整提交。
+4. 每个标签分别提供插件 ZIP、原始上游源码 tar.gz、各自的 SHA-256 文件和 `version.json`。插件包不包含第三方程序、第三方源码或用户数据。全部附件匿名回读核对后，一次提交所选插件索引，再同步 CNB 并回读。既有标签和附件不覆盖，后续更新使用新插件版本。上传中断可重跑原工作流失败的作业，复用该次构建的附件。
+5. 插件分发不发布 Windows 主程序，不切换 `stable` 或 `test`，不设置主程序 Latest。插件详情中的「检查更新」读取所选插件的版本清单。「查看新版」打开 CNB 发布页。独立插件先停用，再导入新版目录。随包的 BetterGI 使用发布页说明更新。
 
 ## Windows 自签名
 

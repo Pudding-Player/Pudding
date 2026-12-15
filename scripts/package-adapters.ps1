@@ -1,7 +1,8 @@
 ﻿[CmdletBinding()]
 param(
     [ValidateSet('Build', 'Check')][string]$Action = 'Check',
-    [string[]]$Plugin = @()
+    [string[]]$Plugin = @(),
+    [switch]$IncludeBundled
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -10,12 +11,14 @@ $pluginManifestPath = '.pudding-plugin/manifest.json'
 . (Join-Path $PSScriptRoot 'product-files.ps1')
 $utf8 = [Text.UTF8Encoding]::new($false)
 $lock = Get-Content -LiteralPath (Join-Path $root 'scripts/bridges.lock.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-# Standalone adapters are the lock entries delivered outside the installer (bundled = false).
-# Any of them may already be in dist\plugins; only the enabled ones are built or shipped now.
-$standalone = @($lock.bridges | Where-Object { $_.bundled -eq $false })
-$shippable = @($standalone | Where-Object { $_.enabled -ne $false })
+# 单独分发随包桥时复用安装器文件清单，包括根目录下的提供程序和空配置模板。
+$shippable = @($lock.bridges | Where-Object { $_.enabled -ne $false -and ($IncludeBundled -or !$_.bundled) })
 $binaries = @{}
-foreach ($bridge in $standalone) { $binaries[$bridge.id] = @($bridge.binaries) }
+foreach ($bridge in $lock.bridges) {
+    $binaries[$bridge.id] = @(foreach ($name in $bridge.binaries) {
+        if ($bridge.provider.executable -eq $name) { $name } else { "bridge/$name" }
+    })
+}
 if (-not $Plugin.Count) {
     $Plugin = @($shippable | ForEach-Object { $_.id })
 }
@@ -112,7 +115,7 @@ function Assert-Package([string]$Directory, [string]$Id) {
     $expectedBinaries = @($binaries[$Id])
     if (-not $expectedBinaries.Count) { throw "Unknown adapter package: $Id" }
     foreach ($name in $expectedBinaries) {
-        $path = Join-Path $Directory "bridge\$name"
+        $path = Join-Path $Directory $name
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing adapter binary: $path" }
         $hash = (Get-Content -LiteralPath "$path.sha256" -Raw).Split(' ')[0]
         if ($hash -ne (Get-Sha256 $path)) { throw "Binary checksum mismatch: $path" }
@@ -140,11 +143,23 @@ foreach ($id in $Plugin) {
     $files[$pluginManifestPath] = $manifestPath
     $pluginIconPath = Get-PuddingPluginIcon $source
     if ($pluginIconPath) { $files[$pluginIconPath] = Join-Path $source $pluginIconPath }
-    $deliveryPath = Join-Path $source 'bridge/delivery.json'
-    Assert-NoLink $deliveryPath
-    $delivery = Get-Content -LiteralPath $deliveryPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($delivery.files -isnot [array]) { throw "Invalid plugin asset list: $deliveryPath" }
-    foreach ($asset in $delivery.files) {
+    $item = $shippable | Where-Object id -eq $id
+    if ($item.bundled) {
+        $prefix = "plugins/$id/"
+        foreach ($product in Get-ProductFiles) {
+            if ($product.Relative.StartsWith($prefix, [StringComparison]::Ordinal)) {
+                $files[$product.Relative.Substring($prefix.Length)] = $product.Source
+            }
+        }
+        $assets = @('README.md', 'version.json')
+    } else {
+        $deliveryPath = Join-Path $source 'bridge/delivery.json'
+        Assert-NoLink $deliveryPath
+        $delivery = Get-Content -LiteralPath $deliveryPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($delivery.files -isnot [array]) { throw "Invalid plugin asset list: $deliveryPath" }
+        $assets = $delivery.files
+    }
+    foreach ($asset in $assets) {
         if ($asset -isnot [string] -or $files.ContainsKey($asset)) { throw "Invalid or duplicate plugin asset: $asset" }
         $files[$asset] = Get-PackageAsset $source $asset
         if ($asset -eq 'version.json') { Assert-VersionMetadata $files[$asset] $manifest }
@@ -156,21 +171,25 @@ foreach ($id in $Plugin) {
         $files[$file.FullName.Substring($source.Length + 1).Replace('\','/')] = $file.FullName
     }
     foreach ($name in $binaries[$id]) {
-        $path = Join-Path $root "target\bridge\$id\$name"
+        $path = Join-Path $root "target\bridge\$id\$([IO.Path]::GetFileName($name))"
         Assert-NoLink $path
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Build adapter first: $path" }
+        if ($item.bundled) {
+            if (!$files[$name] -or [IO.Path]::GetFullPath($files[$name]) -ne $path) { throw "Bundled file mismatch: $name" }
+            continue
+        }
         $nativeSource = Get-ChildItem -LiteralPath (Join-Path $source 'bridge') -Recurse -File |
             Where-Object { $_.Extension -in @('.cpp', '.hpp', '.h', '.rc', '.cmd') } |
             Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
         if ($nativeSource -and (Get-Item -LiteralPath $path).LastWriteTimeUtc -lt $nativeSource.LastWriteTimeUtc) {
             throw "Native payload predates source; rebuild adapter before packaging: $path"
         }
-        $files["bridge/$name"] = $path
+        $files[$name] = $path
     }
     $generated = @{}
     foreach ($name in $binaries[$id]) {
-        $hash = Get-Sha256 $files["bridge/$name"]
-        $generated["bridge/$name.sha256"] = "$hash  $name`n"
+        $hash = Get-Sha256 $files[$name]
+        $generated["$name.sha256"] = "$hash  $([IO.Path]::GetFileName($name))`n"
     }
     $expected = @($files.Keys) + @($generated.Keys) + @('bridge-package.json')
     if (Test-Path -LiteralPath $directory) {

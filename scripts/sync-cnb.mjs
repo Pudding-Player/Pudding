@@ -61,6 +61,21 @@ export function syncTag(tag, previousTag) {
   push(ref, target, current);
 }
 
+// 插件标签归属于主仓中固定了该桥提交的版本，禁止移动已有标签。
+export function syncPluginTag(id, version, revision) {
+  if (!/^[a-z][a-z0-9_-]*$/.test(id)) throw Error("插件标识无效");
+  parseVersion(version);
+  const ref = `refs/tags/${id}-v${version}`;
+  const current = remoteRef(cnb, ref);
+  const target = current || git(["rev-parse", "HEAD"]);
+  const locked = JSON.parse(
+    git(["show", `${target}:scripts/bridges.lock.json`]),
+  );
+  if (locked.bridges.find((bridge) => bridge.id === id)?.revision !== revision)
+    throw Error(`CNB 标签与桥提交不一致，拒绝覆盖 ${ref}`);
+  if (!current) push(ref, target);
+}
+
 // GitHub 写入更新索引后，源分支可能已领先于当前工作流的检出。
 export function syncMain(verifiedIndexes = new Map()) {
   git(["fetch", "--no-tags", github, main]);
