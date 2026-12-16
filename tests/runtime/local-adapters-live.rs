@@ -536,6 +536,86 @@ async fn completion_missing_result_gets_one_protocol_repair_without_business_cal
 }
 
 #[tokio::test]
+async fn verified_goal_can_close_repaired_input_but_keeps_host_refusal() {
+    for input_error in [true, false] {
+        let mut turn = 0;
+        let fixture = ModelFixture::with_completion_review(
+            move |_| {
+                turn += 1;
+                (
+                    200,
+                    match turn {
+                        1 => tool_calls(vec![("demo.http.write", json!({"value":"false"}))]),
+                        2 => tool_calls(vec![("demo.http.write", json!({"value":false}))]),
+                        3 => answer("已关闭已有提示音并回读确认。"),
+                        _ => panic!("不能再次执行已经成功的写入"),
+                    },
+                )
+            },
+            |input| {
+                let observed = input["observations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|receipt| {
+                        receipt["tool"] == "demo.http.write" && receipt["state"] == "verified"
+                    })
+                    .expect("必须先有实际写入核验回执");
+                json!({"objectives":[{"inputRevision":1,"quote":"关闭已有提示音","kind":"action",
+                    "status":"verified","evidence":[observed["index"]],"gap":""}]})
+            },
+        );
+        let supervisor = supervisor(&fixture);
+        {
+            let mut config = supervisor.config.write().unwrap();
+            config.plugins.enabled = vec!["demo".into()];
+            config.runtime.memory_enabled = false;
+            config.runtime.permission_mode = operation::permissions::PermissionMode::FullAccess;
+        }
+        let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let changed = changes.clone();
+        let mut tools = ToolRegistry::default();
+        tools.register(crate::extension::FunctionTool::new("demo.http.write", "关闭提示音",
+            json!({"type":"object","properties":{"value":{}},"required":["value"],"additionalProperties":false}),
+            "plugin:demo:entry", move |args| {
+                if args["value"] != false {
+                    return Err(if input_error {
+                        Error::InvalidToolCall { message:"value 必须是布尔值，本次未派发。".into(), read_key:None }
+                    } else { Error::NotSubmitted("宿主拒绝了请求。".into()) });
+                }
+                changed.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({"value":false,"changed":true,"verification":{"status":"succeeded","scope":"configuration"}}))
+            }).with_provider_version(Some("fixture".into())).with_execution(serde_json::from_value(json!({
+                "effect":"localWrite","risk":"standard","verification":"state","concurrency":"serial",
+                "idempotency":"neverRetry","modelUsage":"none","alwaysLoad":true,"deferred":false,"promptVisible":true,"exposure":"always"
+            })).unwrap())).unwrap();
+        supervisor.update_extensions(Arc::new(SkillRegistry::default()), Arc::new(tools), vec![]);
+        let mut run = supervisor
+            .journal
+            .create("关闭已有提示音", "input-repair", "input-repair", 60, None)
+            .unwrap();
+        supervisor
+            .session(&mut run, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(changes.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            run.state,
+            if input_error {
+                RunState::Succeeded
+            } else {
+                RunState::Partial
+            }
+        );
+        let attempts = supervisor.journal.attempts(&run.id).unwrap();
+        assert_eq!(attempts.len(), 2, "保留原始拒绝记录且不重复成功动作");
+        assert_eq!(attempts[0].outcome, "notSubmitted");
+        assert_eq!(attempts[1].outcome, "verifiedSucceeded");
+        supervisor.shutdown();
+    }
+}
+
+#[tokio::test]
 #[ignore = "真实模型额度；只加载改址插件和假宿主，须显式指定模型配置与隔离根目录"]
 async fn live_glm_currencywars_isolated_plugins() {
     let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

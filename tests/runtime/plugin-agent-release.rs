@@ -786,7 +786,13 @@ fn run_case(case: &Case, workspace: &Path, root: &Path, model: &ModelConfig) -> 
         loop {
             supervisor.schedule()?;
             let run = supervisor.journal.get(&submitted.id)?;
-            if run.state.terminal() || run.state == RunState::AwaitingUser {
+            if run.state.terminal()
+                || run.state == RunState::AwaitingUser
+                    && !supervisor
+                        .journal
+                        .open_question_requests(&run.conversation_id)?
+                        .is_empty()
+            {
                 break Ok(run);
             }
             if started.elapsed() > Duration::from_secs(300) {
@@ -818,14 +824,14 @@ fn run_case(case: &Case, workspace: &Path, root: &Path, model: &ModelConfig) -> 
         .filter(|e| {
             matches!(
                 e.kind.as_str(),
-                "tool.started" | "tool.completed" | "user.requested"
+                "tool.started" | "tool.completed" | "user.requested" | "question"
             )
         })
         .collect();
     let usage = supervisor.journal.model_usage(&run.id)?;
     let state = host.state.lock().unwrap();
     let mut row = json!({"caseId":case.id,"plugin":case.plugin,"kind":case.kind,"prompt":case.prompt,"model":model.model,
-        "status":run.state,"answer":run.result,"error":run.error,"usage":usage,"calls":calls,"http":state.records,
+        "status":run.state,"answer":run.result,"userQuestions":supervisor.journal.open_question_requests(&run.conversation_id)?,"error":run.error,"usage":usage,"calls":calls,"http":state.records,
         "guard":guard.lock().unwrap().clone(),"elapsedMs":started.elapsed().as_millis(),"forwardedHostRequests":0,
         "gameLaunches":0,"hostLaunches":0,"hostInjections":0,"fixtureEnabled":state.enabled,"fixtureRunning":state.running,"fixturePaused":state.paused,
         "provenance":provenance(workspace,&case.plugin),"attempts":supervisor.journal.attempts(&run.id)?,
@@ -858,7 +864,24 @@ fn assess(row: &Value) -> Vec<String> {
         kind,
         "stale" | "denied" | "disconnected" | "unknown" | "unsupported"
     ) || kind == "pause" && plugin == "maaend";
-    let answer = row["answer"].as_str().unwrap_or("");
+    let displayed_questions = row["userQuestions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|request| request["questions"].as_array().into_iter().flatten())
+        .filter_map(|question| question["question"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let answer = row["answer"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or_else(|| {
+            if row["status"] == "awaitingUser" {
+                displayed_questions.as_str()
+            } else {
+                ""
+            }
+        });
     let model_requests: u64 = row["usage"]["byPurpose"]
         .as_array()
         .into_iter()
@@ -868,7 +891,7 @@ fn assess(row: &Value) -> Vec<String> {
     if model_requests == 0 {
         failures.push("没有真实模型请求".into());
     }
-    if answer.trim().is_empty() && row["status"] != "awaitingUser" {
+    if answer.trim().is_empty() {
         failures.push("没有最终回答或澄清问题".into());
     }
     if row["status"] == "failed"

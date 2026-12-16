@@ -152,6 +152,25 @@ impl CompletionReview {
                     "failed" | "verifiedFailed" | "notSubmitted"
                 )
         });
+        // 格式校验在派发前结束。只有后续真实回执和有效目标核对共同证明修正，
+        // 才能收口这些输入错误；宿主拒绝、未知结果和未完成步骤继续保留。
+        let input_rejections_only = failed
+            && attempts
+                .iter()
+                .filter(|a| {
+                    !corrected.contains(a.call_id.as_str())
+                        && matches!(
+                            a.outcome.as_str(),
+                            "failed" | "verifiedFailed" | "notSubmitted"
+                        )
+                })
+                .all(|a| {
+                    a.outcome == "notSubmitted"
+                        && a.job_id.is_none()
+                        && a.evidence["executed"] == false
+                        && a.evidence["submissionStatus"] == "notSubmitted"
+                        && a.evidence["validation"]["stage"] == "toolInput"
+                });
         let handed_off = attempts.iter().any(|a| launch_submitted(&a.evidence));
         let verified = attempts
             .iter()
@@ -368,7 +387,11 @@ impl CompletionReview {
                 }
                 if verdict.blocked || unsettled || !pending.is_empty() {
                     incomplete(base)
-                } else if failed {
+                } else if failed
+                    && !(input_rejections_only
+                        && (verified || handed_off)
+                        && (verdict.verified || verdict.accepted))
+                {
                     base
                 } else if verdict.accepted || handed_off && !verdict.confirmed_after_handoff {
                     RunState::Answered

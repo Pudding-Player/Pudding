@@ -183,6 +183,13 @@ for (const id of ["march7th", "zzz", "maaend"]) {
       },
     });
     assert.ok(readMisuse.error || readMisuse.result?.isError);
+    if (id !== "maaend") {
+      assert.equal(
+        readMisuse.result.structuredContent.validation.stage,
+        "toolInput",
+      );
+      assert.equal(readMisuse.result.structuredContent.executed, false);
+    }
     assert.equal(
       requests.length,
       beforeReadMisuse,

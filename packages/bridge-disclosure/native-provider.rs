@@ -30,6 +30,7 @@ fn profile_text(key: &str) -> &'static str {
 const CONFIG: &str = "bridge.config.json";
 const MAX_INPUT: u64 = 256 * 1024;
 thread_local! { static POSSIBLE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+thread_local! { static INPUT_REJECTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
 fn rejected_versions() -> &'static Mutex<Vec<String>> {
     static REJECTED: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
@@ -114,6 +115,7 @@ impl Connection {
             }
             for field in ["catalogHash", "catalogVersion"] {
                 if args[field].is_string() && args[field] != version {
+                    INPUT_REJECTED.with(|rejected| rejected.set(true));
                     return Err("业务参数中的目录版本与当前宿主不一致，未提交；请使用本次宿主目录返回的版本，不使用统一 API 目录版本替代。".into());
                 }
             }
@@ -652,6 +654,7 @@ fn invoke_tool(properties: Value) -> Value {
 fn validate_input(schema: &Value, args: &Value) -> Result<()> {
     let validator = jsonschema::validator_for(schema).map_err(|_| "插件输入契约无效。")?;
     if !validator.is_valid(args) {
+        INPUT_REJECTED.with(|rejected| rejected.set(true));
         return Err(format!(
             "输入参数与当前契约不一致（类型约束 {}），操作未提交。",
             schema.get("type").unwrap_or(&Value::Null)
@@ -1070,6 +1073,14 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
+fn failure_receipt(message: String, submitted: bool, input_rejected: bool) -> Value {
+    let mut value = json!({"submissionStatus":if submitted {"unknown"} else {"notSubmitted"},"executed":if submitted {Value::Null}else{json!(false)},"error":{"code":if submitted {"outcome_unknown"}else{"not_submitted"},"message":message}});
+    if !submitted && input_rejected {
+        value["validation"] = json!({"stage":"toolInput"});
+    }
+    value
+}
+
 fn reply(request: Value) -> Option<Value> {
     if !request.is_object() || request["jsonrpc"] != "2.0" || !request["method"].is_string() {
         return Some(error(&Value::Null, -32600, "无效 JSON-RPC 请求。"));
@@ -1096,13 +1107,18 @@ fn reply(request: Value) -> Option<Value> {
         Some("tools/list") => tools(),
         Some("tools/call") => {
             POSSIBLE_WRITES.with(|count| count.set(0));
+            INPUT_REJECTED.with(|rejected| rejected.set(false));
             match call(&request["params"]) {
                 Ok(value) => {
                     json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":false})
                 }
                 Err(message) => {
                     let submitted = POSSIBLE_WRITES.with(|count| count.get() > 0);
-                    let value = json!({"submissionStatus":if submitted {"unknown"} else {"notSubmitted"},"executed":if submitted {Value::Null}else{json!(false)},"error":{"code":if submitted {"outcome_unknown"}else{"not_submitted"},"message":message}});
+                    let value = failure_receipt(
+                        message,
+                        submitted,
+                        INPUT_REJECTED.with(|rejected| rejected.get()),
+                    );
                     json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":true})
                 }
             }
@@ -1180,6 +1196,20 @@ mod tests {
         let mut invalid = valid;
         invalid["arguments"]["planId"] = json!(7);
         assert!(validate_input(schema, &invalid).is_err());
+    }
+
+    #[test]
+    fn input_rejection_never_erases_submission_or_host_refusal() {
+        let input = failure_receipt("格式错误".into(), false, true);
+        assert_eq!(input["validation"]["stage"], "toolInput");
+        assert_eq!(input["executed"], false);
+        let denied = failure_receipt("宿主拒绝".into(), false, false);
+        assert!(denied["validation"].is_null());
+        assert_eq!(denied["submissionStatus"], "notSubmitted");
+        let unknown = failure_receipt("提交后异常".into(), true, true);
+        assert!(unknown["validation"].is_null());
+        assert!(unknown["executed"].is_null());
+        assert_eq!(unknown["submissionStatus"], "unknown");
     }
 
     #[test]
