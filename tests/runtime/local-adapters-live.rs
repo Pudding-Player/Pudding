@@ -417,7 +417,13 @@ async fn plugin_rejected_submission_is_distinct_from_unknown_write() {
                     &mut exposed,
                 )
                 .await;
-            assert!(matches!(guarded, Err(Error::Conflict(_))));
+            assert!(matches!(&guarded, Err(Error::NotSubmitted(_))));
+            let observed = tool_outcome(guarded, "now", &duplicate.name)
+                .expect("重复拒绝作为工具反馈保留对话，不能终止运行");
+            assert_eq!(observed["ok"], false);
+            assert_eq!(observed["submissionStatus"], "notSubmitted");
+            assert_eq!(observed["executed"], false);
+            assert!(observed["error"].as_str().unwrap().contains("未再次提交"));
             assert_eq!(
                 supervisor.journal.attempts(&run.id).unwrap().len(),
                 1,
@@ -449,6 +455,63 @@ async fn plugin_rejected_submission_is_distinct_from_unknown_write() {
             assert!(matches!(outcome, Err(Error::ExecutionUnconfirmed(_))));
             assert_eq!(attempts[0].outcome, "unknown");
         }
+        supervisor.shutdown();
+    }
+}
+
+#[tokio::test]
+async fn completion_text_reply_gets_one_protocol_repair_without_business_calls() {
+    for repair in [true, false] {
+        let mut turn = 0;
+        let fixture = ModelFixture::with_headers(move |request| {
+            turn += 1;
+            assert_eq!(request["tools"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                request["tool_choice"]["function"]["name"],
+                gateway::wire_name("runtime.review_completion")
+            );
+            let response = if repair && turn == 2 {
+                tool_calls(vec![("runtime.review_completion", json!({"covered":true}))])
+            } else {
+                assert!(turn <= 2, "未返回工具调用时只能补发一次协议要求");
+                answer("这里只是普通正文，不能当成核对决定。")
+            };
+            (200, response, String::new())
+        });
+        let supervisor = supervisor(&fixture);
+        let run = supervisor
+            .journal
+            .create("核对已有回执", "review-format", "review-format", 60, None)
+            .unwrap();
+        let model = supervisor.config.read().unwrap().models[0].clone();
+        let tool = ToolDefinition {
+            name: "runtime.review_completion".into(),
+            label: "隔离核对格式".into(),
+            description: "只提交核对数据".into(),
+            input_schema: json!({"type":"object","required":["covered"],
+                                "properties":{"covered":{"type":"boolean"}},"additionalProperties":false}),
+            output_schema: None,
+            source: "core:decision".into(),
+            provider_version: None,
+            execution: ToolExecution::default(),
+        };
+        let response = supervisor
+            .complete_auxiliary_tool(
+                &run,
+                "completion",
+                model,
+                &[message(Role::User, "只核对已有回执，不执行操作")],
+                &tool,
+                &CancellationToken::new(),
+            )
+            .await;
+        if repair {
+            assert_eq!(response.unwrap().tool_calls[0].arguments["covered"], true);
+        } else {
+            assert!(matches!(response, Err(Error::ModelProtocol(_))));
+        }
+        assert_eq!(fixture.requests.lock().unwrap().len(), 2);
+        assert!(supervisor.journal.attempts(&run.id).unwrap().is_empty());
         supervisor.shutdown();
     }
 }

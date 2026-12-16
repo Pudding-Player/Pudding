@@ -790,7 +790,15 @@ fn run_case(case: &Case, workspace: &Path, root: &Path, model: &ModelConfig) -> 
             Some(error.user_message()),
         ),
     };
-    let events = supervisor.journal.events(&run.conversation_id, 0)?;
+    let mut events = Vec::new();
+    loop {
+        let after = events.last().map_or(0, |event: &Event| event.sequence);
+        let page = supervisor.journal.events(&run.conversation_id, after)?;
+        if page.is_empty() {
+            break;
+        }
+        events.extend(page);
+    }
     let calls: Vec<_> = events
         .iter()
         .filter(|e| {
@@ -807,7 +815,9 @@ fn run_case(case: &Case, workspace: &Path, root: &Path, model: &ModelConfig) -> 
         "guard":guard.lock().unwrap().clone(),"elapsedMs":started.elapsed().as_millis(),"forwardedHostRequests":0,
         "gameLaunches":0,"hostLaunches":0,"hostInjections":0,"fixtureEnabled":state.enabled,"fixtureRunning":state.running,"fixturePaused":state.paused,
         "provenance":provenance(workspace,&case.plugin),"attempts":supervisor.journal.attempts(&run.id)?,
-        "completionEvents":events.iter().filter(|event|event.kind.starts_with("goal.completion.")||event.kind=="model.structured.rejected").collect::<Vec<_>>()});
+        "completionEvents":events.iter().filter(|event|event.kind.starts_with("goal.completion.")||event.kind=="model.structured.rejected").collect::<Vec<_>>(),
+        "retrievalEvents":events.iter().filter(|event|event.kind.starts_with("retrieval.")).collect::<Vec<_>>(),
+        "eventCount":events.len()});
     if let Some(error) = case_error {
         row["error"] = json!(error);
     }

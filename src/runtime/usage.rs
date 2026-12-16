@@ -88,6 +88,7 @@ impl Supervisor {
     ) -> Result<crate::model::ModelResponse> {
         let mut input = messages.to_vec();
         let mut seen = HashSet::new();
+        let mut missing_completion_retried = false;
         let mut discarded = crate::model::Usage {
             input_tokens: Some(0),
             output_tokens: Some(0),
@@ -115,9 +116,18 @@ impl Supervisor {
                     "error":error.to_string()});
                 self.journal
                     .emit(run, "model.structured.rejected", failures.clone())?;
-                if !structured::missing_fields_only(&response, &validation_tool) {
+                // auto 模式偶尔只返回正文。只为结果核对补发一次协议要求，
+                // 不解析正文为决定，也不调用或重放任何业务工具。
+                let missing_completion_call = purpose == "completion"
+                    && response.tool_calls.is_empty()
+                    && !gateway::output_truncated(response.finish_reason.as_deref())
+                    && !missing_completion_retried;
+                if !missing_completion_call
+                    && !structured::missing_fields_only(&response, &validation_tool)
+                {
                     return Err(error);
                 }
+                missing_completion_retried |= missing_completion_call;
                 if !seen.insert(hash(&failures)) {
                     return Err(error);
                 }

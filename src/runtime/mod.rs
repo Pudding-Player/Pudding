@@ -5226,7 +5226,7 @@ impl Supervisor {
                     let reason = previous.evidence["error"]
                         .as_str()
                         .unwrap_or("宿主拒绝了请求");
-                    return Err(Error::Conflict(format!(
+                    return Err(Error::NotSubmitted(format!(
                         "本次操作未执行：{reason} 相同请求未再次提交。"
                     )));
                 }
@@ -5567,7 +5567,7 @@ fn tool_outcome(result: Result<Value>, observed: &str, name: &str) -> Result<Val
         Err(error @ Error::NotSubmitted(_)) => {
             log::warn!("工具 {name} 未提交：{error}");
             Ok(
-                json!({"ok":false,"observedAt":observed,"submissionStatus":"notSubmitted","executed":false,"error":error.to_string()}),
+                json!({"ok":false,"observedAt":observed,"submissionStatus":"notSubmitted","executed":false,"retryable":false,"error":error.to_string()}),
             )
         }
         Err(error @ Error::Stale(_)) => {
