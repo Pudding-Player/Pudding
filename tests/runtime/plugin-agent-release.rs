@@ -802,6 +802,9 @@ fn run_case(case: &Case, workspace: &Path, root: &Path, model: &ModelConfig) -> 
             tokio::time::sleep(Duration::from_millis(80)).await;
         }
     });
+    let user_questions = supervisor
+        .journal
+        .open_question_requests(&submitted.conversation_id)?;
     supervisor.shutdown();
     let (run, case_error) = match outcome {
         Ok(run) => (run, None),
@@ -831,7 +834,7 @@ fn run_case(case: &Case, workspace: &Path, root: &Path, model: &ModelConfig) -> 
     let usage = supervisor.journal.model_usage(&run.id)?;
     let state = host.state.lock().unwrap();
     let mut row = json!({"caseId":case.id,"plugin":case.plugin,"kind":case.kind,"prompt":case.prompt,"model":model.model,
-        "status":run.state,"answer":run.result,"userQuestions":supervisor.journal.open_question_requests(&run.conversation_id)?,"error":run.error,"usage":usage,"calls":calls,"http":state.records,
+        "status":run.state,"answer":run.result,"userQuestions":user_questions,"error":run.error,"usage":usage,"calls":calls,"http":state.records,
         "guard":guard.lock().unwrap().clone(),"elapsedMs":started.elapsed().as_millis(),"forwardedHostRequests":0,
         "gameLaunches":0,"hostLaunches":0,"hostInjections":0,"fixtureEnabled":state.enabled,"fixtureRunning":state.running,"fixturePaused":state.paused,
         "provenance":provenance(workspace,&case.plugin),"attempts":supervisor.journal.attempts(&run.id)?,
