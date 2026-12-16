@@ -78,6 +78,22 @@ fn reasoning_capabilities(config: &ModelConfig) -> ReasoningCapabilities {
     }
 }
 
+fn glm_messages_effort(config: &ModelConfig) -> bool {
+    let model = openai_model_stem(&config.model).to_ascii_lowercase();
+    model.starts_with("glm-5.3") || model.starts_with("glm-5.4")
+}
+
+pub(super) fn configure_auxiliary_reasoning(config: &mut ModelConfig) {
+    if glm_messages_effort(config)
+        && matches!(
+            config.protocol,
+            ModelProtocol::OpenaiChat | ModelProtocol::AnthropicMessages
+        )
+    {
+        config.options.reasoning_effort = Some("low".into());
+    }
+}
+
 pub(super) fn openai_chat_body(
     config: &ModelConfig,
     messages: &[Message],
@@ -153,11 +169,12 @@ pub(super) fn apply_reasoning_options(config: &ModelConfig, body: &mut Value) ->
     match config.protocol {
         ModelProtocol::OpenaiChat | ModelProtocol::OpenaiResponses => Ok(()),
         ModelProtocol::AnthropicMessages => {
-            if !reasoning_capabilities(config).adaptive_messages {
+            let glm = glm_messages_effort(config);
+            if !glm && !reasoning_capabilities(config).adaptive_messages {
                 return Err(Error::Config("此模型的 Anthropic 接口尚未支持推理强度设置；请清空 reasoningEffort，或使用支持该设置的 OpenAI Chat / Responses 接口".into()));
             }
             if body["thinking"].is_null() {
-                body["thinking"] = json!({"type":"adaptive"});
+                body["thinking"] = json!({"type":if glm {"enabled"} else {"adaptive"}});
             } else if body["thinking"]["type"] == "disabled" {
                 return Err(Error::Config("思考已关闭，不能同时设置推理强度".into()));
             }
@@ -1005,7 +1022,7 @@ mod tests {
             }
         }
         for (protocol, model) in [
-            (ModelProtocol::AnthropicMessages, "glm-5.3-flash"),
+            (ModelProtocol::AnthropicMessages, "glm-4.7"),
             (ModelProtocol::AnthropicMessages, "claude-sonnet-4-5"),
             (ModelProtocol::Gemini, "gemini"),
             (ModelProtocol::OllamaChat, "local"),
@@ -1017,6 +1034,22 @@ mod tests {
                 ProtocolModel::new(config).body(&[], &[]),
                 Err(Error::Config(_))
             ));
+        }
+    }
+
+    #[test]
+    fn glm_completion_effort_is_low_without_changing_foreground_configuration() {
+        for name in ["glm-5.3-flash", "glm-5.4"] {
+            let original = config(name, ModelProtocol::AnthropicMessages);
+            let foreground = ProtocolModel::new(original.clone()).body(&[], &[]).unwrap();
+            assert!(foreground.get("output_config").is_none());
+            let mut auxiliary = original.clone();
+            configure_auxiliary_reasoning(&mut auxiliary);
+            let review = ProtocolModel::new(auxiliary).body(&[], &[]).unwrap();
+            assert_eq!(review["output_config"]["effort"], "low");
+            assert_eq!(review["thinking"]["type"], "enabled");
+            assert!(original.options.reasoning_effort.is_none());
+            assert!(original.options.thinking.is_none());
         }
     }
 }

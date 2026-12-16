@@ -187,7 +187,7 @@ fn run_case(
         skills.load_embedded(skill)?;
     }
     plugins.load(
-        &[settings.plugins.clone()],
+        std::slice::from_ref(&settings.plugins),
         &["bgi".into()],
         &["windows-scheduler".into(), "web-search".into()],
         &mut tools,

@@ -29,6 +29,25 @@ fn profile_text(key: &str) -> &'static str {
 }
 const CONFIG: &str = "bridge.config.json";
 const MAX_INPUT: u64 = 256 * 1024;
+thread_local! { static POSSIBLE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+fn mutating_path(path: &str) -> bool {
+    if path == profile_text("stopPath") {
+        return true;
+    }
+    let definitions: Vec<Value> = serde_json::from_str(TOOLS).expect("工具契约");
+    let manifest: Value = serde_json::from_str(MANIFEST).expect("插件策略");
+    definitions
+        .iter()
+        .find(|tool| tool["path"] == path)
+        .is_none_or(|tool| {
+            !matches!(
+                manifest["entry"]["toolExecution"][tool["name"].as_str().unwrap()]["effect"]
+                    .as_str(),
+                Some("readOnly" | "internalState")
+            )
+        })
+}
 
 fn pace_request() {
     // 原生控制面每秒最多接收 30 个连接；目录调用会组合数次读取，需留出界面轮询余量。
@@ -89,6 +108,10 @@ impl Connection {
             .http_status_as_error(false)
             .build()
             .new_agent();
+        let write = mutating_path(path);
+        if write {
+            POSSIBLE_WRITES.with(|count| count.set(count.get() + 1));
+        }
         let mut response = agent
             .post(format!("http://127.0.0.1:{}{path}", self.port))
             .header("X-Pudding-Token", &self.token)
@@ -102,7 +125,14 @@ impl Connection {
             .read_to_vec()
             .map_err(|_| "宿主没有返回完整结果；写操作请先核实现场，不要重复提交。")?;
         let value: Value = serde_json::from_slice(&bytes).map_err(|_| "宿主返回的桥协议无效。")?;
-        if code != 200 {
+        if code != 200 || value["error"].is_object() {
+            if write
+                && value["submissionStatus"] == "notSubmitted"
+                && value["accepted"] != true
+                && value.get("jobId").is_none()
+            {
+                POSSIBLE_WRITES.with(|count| count.set(count.get().saturating_sub(1)));
+            }
             // 宿主错误来自受控桥；再次屏蔽连接凭据。
             return Err(value.to_string().replace(&self.token, "***"));
         }
@@ -420,7 +450,9 @@ fn connect(args: &Value) -> Result<Value> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
+    POSSIBLE_WRITES.with(|count| count.set(count.get() + 1));
     let mut child = command
+        // 注入器启动后的错误不能报告为“未提交”。
         .spawn()
         .map_err(|_| "无法启动随插件提供的宿主连接程序。")?;
     let deadline = Instant::now() + Duration::from_secs(45);
@@ -467,6 +499,17 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     json!({"name":name,"title":description,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
 
+fn validate_input(schema: &Value, args: &Value) -> Result<()> {
+    let validator = jsonschema::validator_for(schema).map_err(|_| "插件输入契约无效。")?;
+    if !validator.is_valid(args) {
+        return Err(format!(
+            "输入参数与当前契约不一致（类型约束 {}），操作未提交。",
+            schema.get("type").unwrap_or(&Value::Null)
+        ));
+    }
+    Ok(())
+}
+
 fn tools() -> Value {
     let mut tools: Vec<Value> = serde_json::from_str(TOOLS).expect("已提交的工具契约必须有效");
     for tool in &mut tools {
@@ -490,7 +533,7 @@ fn tools() -> Value {
             json!({}),
             &[],
         ),
-        tool("api.search", "检索宿主当前宿主接口与全部设置", search, &[]),
+        tool("api.search", "检索当前宿主的任务、状态接口与全部设置", search, &[]),
         tool(
             "api.describe",
             "查看宿主运行时方法契约",
@@ -499,13 +542,13 @@ fn tools() -> Value {
         ),
         tool(
             "api.read",
-            "按运行时契约读取宿主设置或状态",
+            "按运行时契约读取设置或状态，返回对应目录版本；设置结果还包含类型明确的 writeContract",
             read,
             &["methodId"],
         ),
         tool(
             "api.invoke",
-            "按当前目录和修订执行设置修改或宿主动作",
+            "按当前目录和修订执行修改或动作；使用 api.read/describe 返回的 catalogVersion 及该方法原始参数，不混用配置 revision",
             invoke,
             &["methodId", "catalogVersion", "arguments"],
         ),
@@ -579,6 +622,18 @@ fn catalog(connection: &Connection) -> Result<(Value, Vec<Value>)> {
 }
 
 fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
+    let mut normalized = args.clone();
+    if let Some(id) = args["methodId"].as_str() {
+        let plain = id
+            .strip_prefix("tool.")
+            .or_else(|| id.strip_prefix(&format!("plugin.{}.", profile_text("id"))))
+            .unwrap_or(id);
+        let definitions: Vec<Value> = serde_json::from_str(TOOLS).expect("工具契约");
+        if definitions.iter().any(|tool| tool["name"] == plain) {
+            normalized["methodId"] = json!(format!("{}.{plain}", profile_text("id")));
+        }
+    }
+    let args = &normalized;
     if name != "api.search"
         && args["methodId"]
             .as_str()
@@ -593,17 +648,18 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
         if name == "api.describe" {
             return Ok(description);
         }
-        if name == "api.read" && description["effect"] != "readOnly" {
-            return Err("该本体接口会改变状态，请使用 api.invoke。".into());
-        }
-        if name == "api.invoke" && args["catalogVersion"] != description["catalogVersion"] {
-            return Err("本体对象或方法已变化，请重新读取契约。".into());
+        if name != "api.read"
+            || description["callable"] != true
+            || description["effect"] != "readOnly"
+        {
+            return Err("本体目录保留完整发现；执行和保存必须使用已核对的业务接口。".into());
         }
         let arguments = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
         if !arguments.is_object() {
             return Err("arguments 必须是对象。".into());
         }
-        return connection.request("/runtime/invoke",&json!({"methodId":id,"catalogVersion":description["catalogVersion"],"arguments":arguments}),Duration::from_secs(35));
+        validate_input(&description["inputSchema"], &arguments)?;
+        return connection.request("/runtime/read",&json!({"methodId":id,"catalogVersion":description["catalogVersion"],"arguments":arguments}),Duration::from_secs(35));
     }
     let (status, methods) = catalog(connection)?;
     if name == "api.search" {
@@ -640,7 +696,7 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
             .unwrap_or_else(|| status["catalogVersion"].clone());
         let mut total = filtered.len();
         let mut runtime_version = Value::Null;
-        if group.is_empty() || group == "runtime" {
+        if group == "runtime" {
             let remaining = limit - items.len();
             let runtime_offset = offset.saturating_sub(filtered.len());
             let page=connection.request("/runtime/catalog",&json!({"query":args["query"].as_str().unwrap_or(""),"offset":runtime_offset,"limit":remaining.max(1)}),Duration::from_secs(35))?;
@@ -692,7 +748,13 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
     if name == "api.read" && !read {
         return Err("该方法会修改宿主，请使用 api.invoke。".into());
     }
-    if name == "api.invoke" && args["catalogVersion"] != method["catalogVersion"] {
+    let native_contract = method.get("setting").is_none()
+        && method.get("taskId").is_none()
+        && method.get("tool").is_some();
+    if name == "api.invoke"
+        && args["catalogVersion"] != method["catalogVersion"]
+        && !(native_contract && args["catalogVersion"] == status["catalogVersion"])
+    {
         return Err("宿主目录已变化，请重新检索和读取契约。".into());
     }
     if method["callable"] != true {
@@ -702,10 +764,8 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
             .into());
     }
     let mut parameters = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    validate_input(&method["inputSchema"], &parameters)?;
     let parameters = parameters.as_object_mut().ok_or("arguments 必须是对象。")?;
-    if id.starts_with("runtime.") {
-        return connection.request("/runtime/invoke", &json!({"methodId":id,"catalogVersion":method["runtimeCatalogVersion"],"arguments":parameters}), Duration::from_secs(35));
-    }
     if id.starts_with("setting.") {
         let key = method["setting"]["key"]
             .as_str()
@@ -714,11 +774,16 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
             if !parameters.is_empty() {
                 return Err("设置读取不接受额外参数。".into());
             }
-            return connection.request(
+            let mut value = connection.request(
                 "/config/read",
                 &json!({"keys":[key]}),
                 Duration::from_secs(15),
-            );
+            )?;
+            value["catalogVersion"] = method["catalogVersion"].clone();
+            value["hostCatalogVersion"] = status["catalogVersion"].clone();
+            value["writeContract"] = json!({"methodId":format!("setting.{key}.set"),"catalogVersion":method["catalogVersion"],"callable":method["setting"]["writable"],
+                "inputSchema":{"type":"object","properties":{"value":method["setting"]["valueSchema"],"revision":{"type":"string"}},"required":["value","revision"],"additionalProperties":false}});
+            return Ok(value);
         }
         if parameters.len() != 2
             || !parameters.contains_key("value")
@@ -743,10 +808,27 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
         parameters.insert("instanceId".into(), status["instanceId"].clone());
         parameters.insert("catalogVersion".into(), status["catalogVersion"].clone());
     }
-    bridge_call(connection, tool_name, &Value::Object(parameters.clone()))
+    let mut result = bridge_call(connection, tool_name, &Value::Object(parameters.clone()))?;
+    if result.is_object() {
+        result["catalogVersion"] = method["catalogVersion"].clone();
+        result["hostCatalogVersion"] = status["catalogVersion"].clone();
+    }
+    Ok(result)
 }
 
 fn bridge_call(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
+    if name == "config.write" && profile()["settingCatalog"] == true {
+        let snapshot =
+            connection.request("/config/describe", &json!({}), Duration::from_secs(15))?;
+        let field = snapshot["fields"]
+            .as_array()
+            .and_then(|fields| fields.iter().find(|field| field["key"] == args["key"]))
+            .ok_or("当前配置没有此字段，操作未提交。")?;
+        if field["writable"] != true {
+            return Err("该配置字段不可写，操作未提交。".into());
+        }
+        validate_input(&field["valueSchema"], &args["value"])?;
+    }
     let tools: Vec<Value> = serde_json::from_str(TOOLS).map_err(|_| "工具契约无效。")?;
     let tool = tools
         .into_iter()
@@ -765,6 +847,12 @@ fn call(params: &Value) -> Result<Value> {
     if !args.is_object() {
         return Err("工具参数必须是对象。".into());
     }
+    let definitions = tools();
+    let definition = definitions["tools"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["name"] == name))
+        .ok_or("未登记的工具，操作未提交。")?;
+    validate_input(&definition["inputSchema"], &args)?;
     match name {
         "connection.status" => Ok(connection_status()),
         "connection.connect" => connect(&args),
@@ -799,7 +887,19 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
 }
 
 fn reply(request: Value) -> Option<Value> {
+    if !request.is_object() || request["jsonrpc"] != "2.0" || !request["method"].is_string() {
+        return Some(error(&Value::Null, -32600, "无效 JSON-RPC 请求。"));
+    }
     let id = request.get("id")?;
+    if !(id.is_string() || id.is_number() || id.is_null()) {
+        return Some(error(&Value::Null, -32600, "请求编号无效。"));
+    }
+    if request
+        .get("params")
+        .is_some_and(|params| !params.is_object())
+    {
+        return Some(error(id, -32602, "请求参数必须为对象。"));
+    }
     let result = match request["method"].as_str() {
         Some("initialize") => {
             let version = match request["params"]["protocolVersion"].as_str() {
@@ -810,12 +910,19 @@ fn reply(request: Value) -> Option<Value> {
         }
         Some("ping") => json!({}),
         Some("tools/list") => tools(),
-        Some("tools/call") => match call(&request["params"]) {
-            Ok(value) => {
-                json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":false})
+        Some("tools/call") => {
+            POSSIBLE_WRITES.with(|count| count.set(0));
+            match call(&request["params"]) {
+                Ok(value) => {
+                    json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":false})
+                }
+                Err(message) => {
+                    let submitted = POSSIBLE_WRITES.with(|count| count.get() > 0);
+                    let value = json!({"submissionStatus":if submitted {"unknown"} else {"notSubmitted"},"executed":if submitted {Value::Null}else{json!(false)},"error":{"code":if submitted {"outcome_unknown"}else{"not_submitted"},"message":message}});
+                    json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":true})
+                }
             }
-            Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
-        },
+        }
         _ => return Some(error(id, -32601, "不支持该 MCP 方法。")),
     };
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))

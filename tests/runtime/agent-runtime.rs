@@ -2700,6 +2700,10 @@ mod local_adapters_live;
 #[path = "bgi-agent-debug.rs"]
 mod bgi_agent_debug;
 
+#[cfg(feature = "dev-ipc")]
+#[path = "plugin-agent-release.rs"]
+mod plugin_agent_release;
+
 #[tokio::test]
 async fn ordinary_shortcut_publication_is_verified_without_running_the_target() {
     let mut turn = 0;

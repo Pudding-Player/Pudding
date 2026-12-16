@@ -12,6 +12,10 @@ use crate::{
     extension::ToolDefinition,
 };
 
+pub(crate) fn configure_auxiliary_reasoning(model: &mut ModelConfig) {
+    protocol::configure_auxiliary_reasoning(model);
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCall {

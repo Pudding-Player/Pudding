@@ -440,6 +440,7 @@ public:
         if (Is(value, functionType) || ApiClass(value) || kind == "method_descriptor" || kind == "builtin_function_or_method" || kind == "staticmethod" || kind == "classmethod") return contract;
         Text(contract, L"name", name); Text(contract, L"kind", "field");
         Text(contract, L"valueType", kind); Text(contract, L"effect", "readOnly"); Flag(contract,L"sensitive",Sensitive(name));
+        Flag(contract,L"directData",kind!="property"&&kind!="Property"&&kind.find("descriptor")==std::string::npos);
         Flag(contract, L"writable", true);
         if (kind == "property") {
             auto getter = Own(attr(value, "fget")); auto setter = Own(attr(value, "fset"));
@@ -453,8 +454,8 @@ public:
         return contract;
     }
     Obj ReadApiField(Obj owner, const std::string& name) {
-        auto value = Is(owner,dictType)?dictGet(owner,name.c_str()):attr(owner, name.c_str());
-        if(value&&Is(owner,dictType))inc(value);
+        auto value=ApiChild(owner,name);
+        if(value){auto contract=ApiField(owner,name,value);if(!contract.GetNamedBoolean(L"directData",false))throw std::invalid_argument("字段需要正式读取契约");inc(value);}
         if (!value) { clear(); throw std::runtime_error("宿主字段读取失败"); }
         return value;
     }
@@ -621,7 +622,7 @@ public:
         if (depth < 12 && TypeName(object) == "tuple") {
             Array result; for (Size i = 0; i < tupleSize(object); ++i) result.Append(ApiResult(tupleGet(object, i), save, depth + 1)); Object tuple;tuple.Insert(L"$tuple",result);return tuple;
         }
-        Object result; Text(result, L"$object", save(object)); Text(result, L"pythonType", TypeName(object)); return result;
+        Object result;auto reference=save(object);if(!reference.empty())Text(result,L"$object",reference);else Flag(result,L"metadataOnly",true);Text(result, L"pythonType", TypeName(object)); return result;
     }
     // 只定位现存唯一实例；不构造对象。重命名或迁移后的宿主类可据现场模块元数据指定。
     auto Root(const std::string& target, Obj modules, Obj known = nullptr) {

@@ -169,11 +169,14 @@ impl Supervisor {
         &self,
         run: &Run,
         purpose: &str,
-        model: crate::config::ModelConfig,
+        mut model: crate::config::ModelConfig,
         messages: &[Message],
         tool: Option<&ToolDefinition>,
         cancel: &CancellationToken,
     ) -> Result<crate::model::ModelResponse> {
+        if purpose == "completion" {
+            crate::model::configure_auxiliary_reasoning(&mut model);
+        }
         let mut messages = self.model_messages(messages)?;
         if let Some(tool) = tool {
             messages.push(context::message(Role::Context,format!("[辅助结果协议] 必须且只能调用 {} 一次提交结果，不输出正文 JSON；该调用只是返回数据，不执行业务动作。",tool.name)));

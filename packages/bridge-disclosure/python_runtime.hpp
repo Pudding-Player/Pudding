@@ -43,9 +43,9 @@ template<class PyObject> class PythonRuntime {
             for (auto part : selector.GetNamedArray(L"path", Array{})) id += "." + winrt::to_string(part.GetString());
             id += "." + name;
             Object entry = Object::Parse(contract.Stringify());
-            if(!pinned_.contains(owner)){inc_(owner);pinned_[owner]=true;}
             Text(entry, L"methodId", id); Text(entry, L"group", "runtime");
-            Flag(entry, L"callable", true);
+            Flag(entry,L"callable",false);Flag(entry,L"discovered",true);
+            Text(entry,L"unavailableReason","本体成员已发现；执行需使用已核对的业务契约，不能直接调用任意成员。");
             Text(entry, L"displayName", Text(contract, L"qualifiedName").empty() ? id : Text(contract, L"qualifiedName"));
             Text(entry, L"summary", Text(contract, L"documentation").empty() ? "宿主当前已加载对象的真实本体接口，包含内部业务成员" : Text(contract, L"documentation"));
             Text(entry, L"source", "runtime:" + Text(contract, L"declaredModule"));
@@ -55,10 +55,13 @@ template<class PyObject> class PythonRuntime {
                 Object schema; Text(schema, L"type", "object"); Flag(schema, L"additionalProperties", false);
                 schema.Insert(L"properties", Object{}); entry.Insert(L"inputSchema", schema);
                 Text(entry, L"fieldOperation", "get"); Text(entry, L"methodId", id + ".get");
+                const bool readable=contract.GetNamedBoolean(L"directData",false);Flag(entry,L"callable",readable);
+                if(readable&&entry.HasKey(L"unavailableReason"))entry.Remove(L"unavailableReason");
                 bindings_.emplace(id + ".get", Binding{owner, entry,Text(contract,L"contractFingerprint")});
                 if (contract.GetNamedBoolean(L"writable", false)) {
                     entry = Object::Parse(entry.Stringify()); Text(entry, L"fieldOperation", "set");
                     Text(entry, L"effect", "hostCommand"); Text(entry, L"methodId", id + ".set");
+                    Flag(entry,L"callable",false);Text(entry,L"unavailableReason","字段写入必须走宿主正式保存接口和回读契约。");
                     entry.Insert(L"inputSchema", Object::Parse(LR"({"type":"object","properties":{"value":{},"valueVersion":{"type":"string"}},"required":["value","valueVersion"],"additionalProperties":false})"));
                     bindings_.emplace(id + ".set", Binding{owner, entry,Text(contract,L"contractFingerprint")});
                 }
@@ -103,29 +106,10 @@ public:
     Object Handle(const std::string& route, const Object& args, const std::map<std::string, Obj>& roots) {
         PythonView<PyObject> view(module_, prefixes_);
         if (!view.ActionReady()) return Error("runtime_unavailable", "当前解释器缺少本体接口所需 C API");
-        if(route=="/runtime/call"||route=="/runtime/await"||route=="/runtime/poll") {
-            auto id=Text(args,L"objectId");auto found=objects_.find(id);if(found==objects_.end())return Error("object_unavailable","本会话没有此对象引用");
-            auto resolve=[this](const std::string& name){auto item=objects_.find(name);return item==objects_.end()?nullptr:item->second;};
-            auto save=[this](Obj value){return Save(value);};
-            try {
-                if(route=="/runtime/poll"){if(!futures_.contains(id))return Error("invalid_object","该引用不是本通道创建的异步调用");return view.PollObject(found->second,save);}
-                if(route=="/runtime/await") {
-                    if(awaited_.contains(id))return Error("already_submitted","该协程已提交，不重复调度");
-                    auto loop=resolve(Text(args,L"loopObjectId"));if(args.HasKey(L"loopObjectId")&&!loop)return Error("object_unavailable","事件循环引用已失效");auto future=view.AwaitObject(found->second,loop,modules_());auto futureId=Save(future);dec_(future);awaited_[id]=true;futures_[futureId]=true;
-                    Object out;Flag(out,L"accepted",true);Text(out,L"objectId",futureId);Text(out,L"state","running");return out;
-                }
-                auto result=view.CallObject(found->second,args.GetNamedArray(L"arguments",Array{}),args.GetNamedObject(L"keywords",Object{}),resolve);
-                Object out;Flag(out,L"returned",true);out.Insert(L"result",view.ApiResult(result,save));dec_(result);return out;
-            } catch(const std::invalid_argument&){return Error("invalid_arguments","请核对对象参数、事件循环引用和真实类型契约");}
-              catch(const std::exception&){return Error("outcome_unknown","宿主对象调用未获得完整结果，请核实现场，不自动重放");}
+        if(route!="/runtime/catalog"&&route!="/runtime/describe"&&route!="/runtime/read"){
+            auto rejected=Error("business_contract_required","生产插件不执行任意构造器、方法或原始字段写入；请使用对应业务接口。");Text(rejected,L"submissionStatus","notSubmitted");return rejected;
         }
-        if (route == "/runtime/release") {
-            auto id = Text(args, L"objectId"); auto found = objects_.find(id);
-            if (found == objects_.end()) return Error("not_found", "本会话没有此对象引用");
-            dec_(found->second); objects_.erase(found);awaited_.erase(id);futures_.erase(id);dirty_=true; Object result; Flag(result, L"released", true); return result;
-        }
-        bool expired=std::chrono::steady_clock::now()-built_>std::chrono::seconds(30);
-        if(dirty_||dictSize_(modules_())!=moduleCount_||args.GetNamedBoolean(L"refresh",false)||(route=="/runtime/catalog"&&expired))Build(view, roots);
+        if(dirty_||args.GetNamedBoolean(L"refresh",false))Build(view, roots);
         if (route == "/runtime/catalog") {
             if(!cachedCatalog_){
                 Object result; Array methods;
@@ -153,34 +137,18 @@ public:
         if(owner!=found->second.owner||Text(liveContract,L"contractFingerprint")!=found->second.fingerprint){Build(view,roots);found=bindings_.find(Text(args,L"methodId"));if(found==bindings_.end())return Error("not_found","本体对象或方法已变化，请重新读取契约");}
         auto descriptor = Object::Parse(found->second.contract.Stringify()); Text(descriptor, L"catalogVersion", version_);
         if (route == "/runtime/describe") return descriptor;
+        if(!descriptor.GetNamedBoolean(L"callable",false)||Text(descriptor,L"fieldOperation")!="get"){
+            auto rejected=Error("business_contract_required","该成员仅用于完整目录发现；调用请使用对应业务契约。");Text(rejected,L"submissionStatus","notSubmitted");return rejected;
+        }
         if (Text(args, L"catalogVersion") != version_) return Error("catalog_conflict", "本体对象或方法签名已变化，请重新读取契约");
         auto arguments = args.GetNamedObject(L"arguments", Object{});
         try {
-            auto fieldOperation = Text(descriptor, L"fieldOperation");
-            if (!fieldOperation.empty()) {
-                auto current = view.ReadApiField(found->second.owner, Text(descriptor, L"name"));
-                auto before = Hash(view.ApiValueFingerprint(current)); dec_(current);
-                if (fieldOperation == "set") {
-                    if (Text(arguments, L"valueVersion") != before || !arguments.HasKey(L"value")) return Error("value_conflict", "字段已变化，请重新读取原值版本");
-                    view.WriteApiField(found->second.owner, Text(descriptor, L"name"), arguments.Lookup(L"value"),
-                        [this](const std::string& id) { auto item = objects_.find(id); return item == objects_.end() ? nullptr : item->second; });
-                }
-                auto value = view.ReadApiField(found->second.owner, Text(descriptor, L"name"));
-                Object out;
-                if (descriptor.GetNamedBoolean(L"sensitive",false)) {Object masked;Flag(masked,L"redacted",true);out.Insert(L"value",masked);}
-                else out.Insert(L"value", view.ApiResult(value, [this](Obj object) { return Save(object); }));
-                Text(out, L"valueVersion", Hash(view.ApiValueFingerprint(value))); Flag(out, L"persisted", false); dec_(value); return out;
-            }
-            auto result = view.CallApi(found->second.owner, Text(descriptor, L"name"), arguments,
-                [this](const std::string& id) { auto item = objects_.find(id); return item == objects_.end() ? nullptr : item->second; });
-            Object out; Flag(out, L"returned", true); Text(out, L"methodId", Text(args, L"methodId"));
-            json::IJsonValue json{nullptr};
-            if (view.ApiSensitive(Text(descriptor,L"name")) || (Text(descriptor,L"name")=="get_value" && view.ApiSensitive(Text(arguments,L"key")))) {
-                Object masked;Flag(masked,L"redacted",true);json=masked;
-            } else json = view.ApiResult(result, [this](Obj value) { return Save(value); });
-            dec_(result);
-            out.Insert(L"result", json); Text(out, L"resultMeaning", "宿主方法已返回；任务接纳、进度与完成仍按实际回执核验。");
-            return out;
+            if (arguments.Size()) return Error("invalid_arguments", "数据读取不接受参数");
+            auto value = view.ReadApiField(found->second.owner, Text(descriptor, L"name"));
+            Object out;
+            if (descriptor.GetNamedBoolean(L"sensitive",false)) {Object masked;Flag(masked,L"redacted",true);out.Insert(L"value",masked);}
+            else out.Insert(L"value", view.ApiResult(value, [](Obj) { return std::string{}; }));
+            Text(out, L"valueVersion", Hash(view.ApiValueFingerprint(value))); Flag(out, L"persisted", false); dec_(value); return out;
         } catch (const std::invalid_argument&) { return Error("invalid_arguments", "参数与当前本体契约或对象引用不一致"); }
           catch (const std::exception&) { return Error("outcome_unknown", "宿主调用未获得完整结果，请回读核实，不自动重放"); }
     }

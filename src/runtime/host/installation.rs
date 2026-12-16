@@ -74,6 +74,15 @@ pub fn install(config_dir: &Path, config: &AppConfig, source: &Path) -> Result<S
     fs::create_dir_all(&root)?;
     let root = root.canonicalize()?;
     let destination = root.join(id);
+    if destination.exists()
+        && (!destination.is_dir()
+            || read_manifest::<PluginManifest>(&destination)?
+                .is_none_or(|existing| existing.id != *id))
+    {
+        return Err(Error::Config(
+            "插件安装位置已有无法识别的内容，未覆盖或移动该目录".into(),
+        ));
+    }
     if source == destination || source.starts_with(&destination) || destination.starts_with(&source)
     {
         return Err(Error::Config("源目录与安装目录不能重叠".into()));
@@ -93,23 +102,88 @@ pub fn install(config_dir: &Path, config: &AppConfig, source: &Path) -> Result<S
     }
     let stage = root.join(format!(".staging-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&stage)?;
+    activate(&source, &stage, &root, &destination, files)?;
+    Ok(id.clone())
+}
+
+fn activate(
+    source: &Path,
+    stage: &Path,
+    root: &Path,
+    destination: &Path,
+    files: Vec<PathBuf>,
+) -> Result<()> {
+    let result = activate_inner(source, stage, root, destination, files);
+    if let Err(error) = result {
+        if stage.parent() != Some(root)
+            || !stage
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(".staging-"))
+        {
+            return Err(Error::Config(format!(
+                "{error}；暂存路径不符合本次安装范围，未清理 {}",
+                stage.display()
+            )));
+        }
+        if stage.exists()
+            && let Err(cleanup) = fs::remove_dir_all(stage)
+        {
+            return Err(Error::Config(format!(
+                "{error}；无法清理本次暂存目录 {}：{cleanup}",
+                stage.display()
+            )));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn activate_inner(
+    source: &Path,
+    stage: &Path,
+    root: &Path,
+    destination: &Path,
+    files: Vec<PathBuf>,
+) -> Result<()> {
     for path in files {
         let target = stage.join(&path);
         fs::create_dir_all(target.parent().unwrap())?;
         fs::copy(source.join(path), target)?;
     }
     let backup = if destination.exists() {
-        Some(retire(&root, &destination)?)
+        Some(retire(root, destination)?)
     } else {
         None
     };
-    if let Err(error) = fs::rename(&stage, &destination) {
-        if let Some(backup) = backup {
-            let _ = fs::rename(backup, &destination);
+    if let Err(error) = rename_ready(stage, destination) {
+        if let Some(backup) = backup
+            && let Err(rollback) = rename_ready(&backup, destination)
+        {
+            return Err(Error::Config(format!(
+                "安装插件失败：{error}；旧插件恢复失败：{rollback}。旧文件保留在 {}",
+                backup.display()
+            )));
         }
         return Err(error.into());
     }
-    Ok(id.clone())
+    Ok(())
+}
+
+fn rename_ready(source: &Path, destination: &Path) -> std::io::Result<()> {
+    for attempt in 0..20 {
+        match fs::rename(source, destination) {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if cfg!(windows)
+                    && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+                    && attempt < 19 =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!()
 }
 
 pub fn remove(config_dir: &Path, config: &AppConfig, id: &str) -> Result<PathBuf> {
@@ -150,7 +224,7 @@ fn retire(root: &Path, target: &Path) -> Result<PathBuf> {
         target.file_name().unwrap().to_string_lossy(),
         uuid::Uuid::new_v4()
     ));
-    fs::rename(exact, &destination)?;
+    rename_ready(&exact, &destination)?;
     Ok(destination)
 }
 fn collect(root: &Path, dir: &Path, result: &mut Vec<PathBuf>) -> Result<()> {
@@ -178,4 +252,36 @@ fn collect(root: &Path, dir: &Path, result: &mut Vec<PathBuf>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_plugin_copy_removes_owned_stage_and_preserves_installed_files() {
+        let root = crate::test_root("plugin-activation");
+        let source = root.join("source");
+        let destination = root.join("sample");
+        let stage = root.join(".staging-owned-case");
+        for directory in [&source, &destination, &stage] {
+            fs::create_dir_all(directory).unwrap();
+        }
+        fs::write(source.join("first.txt"), b"new package").unwrap();
+        fs::write(destination.join("existing.txt"), b"installed user content").unwrap();
+        let result = activate(
+            &source,
+            &stage,
+            &root,
+            &destination,
+            vec!["first.txt".into(), "missing.txt".into()],
+        );
+        assert!(result.is_err());
+        assert!(!stage.exists());
+        assert_eq!(
+            fs::read(destination.join("existing.txt")).unwrap(),
+            b"installed user content"
+        );
+        assert!(!root.join(".retired").exists());
+    }
 }
