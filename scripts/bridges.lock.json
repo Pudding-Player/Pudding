@@ -48,7 +48,7 @@
       "id": "zzz",
       "repository": "https://github.com/Pudding-Player/Pudding-ZZZ-Bridge.git",
       "path": "bridges/zzz",
-      "revision": "43891434de070e39f3df1f8d67e90b0aa58e10e2",
+      "revision": "1b0eb48609fbe3252461df5a5c6c3986dd6cf8ae",
       "bundled": false,
       "binaries": [
         "zzz_bridge.dll",
@@ -66,7 +66,7 @@
       "id": "maaend",
       "repository": "https://github.com/Pudding-Player/Pudding-MAAEnd-Bridge.git",
       "path": "bridges/maaend",
-      "revision": "4bbf37a6c9b57d1e435b9f7c4ad51237e900ee95",
+      "revision": "fac1df563892be552c7c99caf65f571f975b6ef3",
       "bundled": false,
       "binaries": ["pudding-maaend-direct.exe"],
       "enabled": true,

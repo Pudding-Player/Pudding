@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -348,11 +348,19 @@ impl OperationStore {
     }
 
     pub fn get(&self, id: &str) -> Result<Operation> {
-        let payload: String = self.connection.lock().unwrap().query_row(
-            "SELECT payload FROM runtime_operations WHERE id=?1",
-            [id],
-            |row| row.get(0),
-        )?;
+        let payload: Option<String> = self
+            .connection
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT payload FROM runtime_operations WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let payload = payload.ok_or_else(|| {
+            Error::Tool("未找到此变更记录，请先读取已有操作记录并使用其标识。".into())
+        })?;
         Ok(serde_json::from_str(&payload)?)
     }
 
@@ -1171,6 +1179,15 @@ fn read_payloads<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod rollback_merge_tests {
     use super::*;
+    #[test]
+    fn missing_operation_is_a_lookup_error_and_keeps_storage_available() {
+        let store = OperationStore::open(Path::new(":memory:")).unwrap();
+        assert!(matches!(
+            store.get("missing-operation"),
+            Err(Error::Tool(_))
+        ));
+        assert!(store.list().unwrap().is_empty());
+    }
     #[test]
     fn undo_keeps_later_independent_fields_and_missing_distinct_from_null() {
         let before = json!({"team":"a","nested":{"x":1},"removed":null});
