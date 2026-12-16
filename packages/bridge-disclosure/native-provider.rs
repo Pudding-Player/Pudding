@@ -31,6 +31,11 @@ const CONFIG: &str = "bridge.config.json";
 const MAX_INPUT: u64 = 256 * 1024;
 thread_local! { static POSSIBLE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
+fn rejected_versions() -> &'static Mutex<Vec<String>> {
+    static REJECTED: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    REJECTED.get_or_init(|| Mutex::new(Vec::new()))
+}
+
 fn mutating_path(path: &str) -> bool {
     if path == profile_text("stopPath") {
         return true;
@@ -100,6 +105,21 @@ fn load() -> Result<Connection> {
 
 impl Connection {
     fn request(&self, path: &str, args: &Value, timeout: Duration) -> Result<Value> {
+        let write = mutating_path(path);
+        // 在实际传输层合并别名。新修订或新连接生成不同键，不重发已拒绝的同版本请求。
+        let request_key = format!(
+            "{:x}",
+            Sha256::digest(
+                serde_json::to_vec(&(self.port, self.target_pid, &self.token, path, args))
+                    .map_err(|_| "请求参数无法编码。")?
+            )
+        );
+        if write && rejected_versions().lock().unwrap().contains(&request_key) {
+            return Err(
+                "相同目标和配置版本的请求已被宿主拒绝，未重复发出；需要新的修订证据后才能提交。"
+                    .into(),
+            );
+        }
         pace_request();
         let agent = ureq::Agent::config_builder()
             .proxy(None)
@@ -108,7 +128,6 @@ impl Connection {
             .http_status_as_error(false)
             .build()
             .new_agent();
-        let write = mutating_path(path);
         if write {
             POSSIBLE_WRITES.with(|count| count.set(count.get() + 1));
         }
@@ -132,6 +151,20 @@ impl Connection {
                 && value.get("jobId").is_none()
             {
                 POSSIBLE_WRITES.with(|count| count.set(count.get().saturating_sub(1)));
+                if matches!(
+                    value["error"]["code"].as_str(),
+                    Some(
+                        "catalog_conflict" | "revision_conflict" | "revision_required" | "conflict"
+                    )
+                ) {
+                    let mut rejected = rejected_versions().lock().unwrap();
+                    if rejected.len() == 64 {
+                        rejected.remove(0);
+                    }
+                    if !rejected.contains(&request_key) {
+                        rejected.push(request_key);
+                    }
+                }
             }
             // 宿主错误来自受控桥；再次屏蔽连接凭据。
             return Err(value.to_string().replace(&self.token, "***"));
@@ -957,5 +990,85 @@ fn main() -> io::Result<()> {
             output.write_all(b"\n")?;
             output.flush()?;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn rejected_version_is_not_resent_by_another_connection_wrapper() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while seen.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = io::BufReader::new(&mut stream);
+                let mut length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                drop(reader);
+                seen.fetch_add(1, Ordering::SeqCst);
+                let body = r#"{"error":{"code":"revision_conflict","message":"未保存"},"submissionStatus":"notSubmitted","executed":false}"#;
+                write!(stream,"HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            }
+        });
+        let connection = || Connection {
+            port,
+            token: "isolated-version-000000000000000000000000".into(),
+            target_pid: 1,
+        };
+        let args = json!({"key":"sample","revision":"v1","value":false});
+        POSSIBLE_WRITES.with(|n| n.set(0));
+        assert!(
+            connection()
+                .request("/config/write", &args, Duration::from_secs(2))
+                .is_err()
+        );
+        let duplicate = connection()
+            .request("/config/write", &args, Duration::from_secs(2))
+            .unwrap_err();
+        assert!(duplicate.contains("未重复发出"));
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_eq!(POSSIBLE_WRITES.with(|n| n.get()), 0);
+        let mut fresh = args;
+        fresh["revision"] = json!("v2");
+        assert!(
+            connection()
+                .request("/config/write", &fresh, Duration::from_secs(2))
+                .is_err()
+        );
+        server.join().unwrap();
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            2,
+            "新修订必须重新提交给宿主校验"
+        );
     }
 }
