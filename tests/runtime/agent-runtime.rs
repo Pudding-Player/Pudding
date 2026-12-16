@@ -105,7 +105,19 @@ impl ModelFixture {
                     .filter_map(|m| serde_json::from_str::<Value>(m["content"].as_str()?).ok())
                     .find(|v| v["humanInputs"].is_array() && v["draft"].is_string())
                     .expect("核对材料应含人类输入和待交付正文");
-                let body = tool_calls(vec![(Self::REVIEW, review(&input))]);
+                let mut decision = review(&input);
+                if let Some(objectives) = decision["objectives"].as_array_mut() {
+                    for objective in objectives {
+                        if objective.is_object() && objective.get("kind").is_none() {
+                            objective["kind"] = json!(if objective["status"] == "answered" {
+                                "information"
+                            } else {
+                                "action"
+                            });
+                        }
+                    }
+                }
+                let body = tool_calls(vec![(Self::REVIEW, decision)]);
                 return (200, body, String::new());
             }
             let (status, mut body) = reply(request);

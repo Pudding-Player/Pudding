@@ -85,6 +85,11 @@ fn glm_messages_effort(config: &ModelConfig) -> bool {
 
 pub(super) fn configure_auxiliary_reasoning(config: &mut ModelConfig) {
     if glm_messages_effort(config)
+        && config
+            .options
+            .thinking
+            .as_ref()
+            .is_none_or(|thinking| thinking["type"] != "disabled")
         && matches!(
             config.protocol,
             ModelProtocol::OpenaiChat | ModelProtocol::AnthropicMessages
