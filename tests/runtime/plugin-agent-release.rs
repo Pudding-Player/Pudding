@@ -427,7 +427,7 @@ impl HostState {
             ),
             "/api/read" => (
                 200,
-                json!({"values":{"context.state":if self.running {"running"}else{"stop"},"context.ready":true,"instance.currentIdx":0,"context.lastRunResult":null,"context.lastApplicationResult":null}}),
+                json!({"values":{"context.state":if self.paused {"pause"}else if self.running {"running"}else{"stop"},"context.current":{"appId":if self.running {json!("daily")}else{Value::Null},"instanceIdx":0,"groupId":"one_dragon"},"context.ready":true,"instance.currentIdx":0,"context.lastRunResult":null,"context.lastApplicationResult":null}}),
             ),
             "/api/invoke" => {
                 let method = args["method"].as_str().unwrap_or("");
