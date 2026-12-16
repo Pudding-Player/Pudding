@@ -990,6 +990,7 @@ fn live_plugin_agent_release() {
         workspace.join("target/.tmp/release-readiness/plugin-cases")
     );
     std::fs::create_dir_all(&root).unwrap();
+    crate::logging::init(&root.join("diagnostics")).unwrap();
     let report_root = workspace.join("target/reports/plugin-agent-release");
     std::fs::create_dir_all(&report_root).unwrap();
     let model = model();
