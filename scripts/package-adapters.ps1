@@ -196,9 +196,11 @@ foreach ($id in $Plugin) {
         if ($item.PSObject.Properties['provider'] -and $name -eq $item.provider.executable) {
             $providerSource = Join-Path (Join-Path $root $item.path) (Split-Path -Parent $item.provider.build)
             Assert-NoLink $providerSource
-            $nativeSource = Get-ChildItem -LiteralPath $providerSource -Recurse -File |
+            $providerInputs = @(Get-ChildItem -LiteralPath $providerSource -Recurse -File |
                 Where-Object { $_.Extension -in @('.rs', '.toml', '.lock', '.cmd', '.cpp', '.hpp', '.h', '.json') } |
-                Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+                Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1)
+            $nativeSource = @($nativeSource) + $providerInputs + @((Get-Item -LiteralPath $manifestPath), (Get-Item -LiteralPath (Join-Path $source 'bridge/tools.json'))) |
+                Where-Object { $_ } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
         }
         if ($nativeSource -and (Get-Item -LiteralPath $path).LastWriteTimeUtc -lt $nativeSource.LastWriteTimeUtc) {
             throw "Native payload predates source; rebuild adapter before packaging: $path"
