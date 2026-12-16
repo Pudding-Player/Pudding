@@ -114,3 +114,36 @@ pub(super) fn missing_fields_only(
     }
     missing
 }
+
+/// 结果核对仅补齐缺失的调用或空目标列表，不解释正文、修改枚举或接受截断结果。
+pub(super) fn missing_completion_result(
+    response: &crate::model::ModelResponse,
+    definition: &ToolDefinition,
+) -> bool {
+    if definition.name != "runtime.review_completion"
+        || gateway::output_truncated(response.finish_reason.as_deref())
+    {
+        return false;
+    }
+    if response.tool_calls.is_empty() {
+        return true;
+    }
+    if response.tool_calls.len() != 1 || response.tool_calls[0].name != definition.name {
+        return false;
+    }
+    let arguments = &response.tool_calls[0].arguments;
+    if !arguments["objectives"]
+        .as_array()
+        .is_some_and(Vec::is_empty)
+    {
+        return false;
+    }
+    let Ok(validator) = jsonschema::validator_for(&definition.input_schema) else {
+        return false;
+    };
+    let errors = validator.iter_errors(arguments).collect::<Vec<_>>();
+    !errors.is_empty()
+        && errors
+            .iter()
+            .all(|error| error.schema_path.to_string() == "/properties/objectives/minItems")
+}

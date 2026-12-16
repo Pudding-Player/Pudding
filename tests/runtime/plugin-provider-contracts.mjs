@@ -173,6 +173,25 @@ for (const id of ["march7th", "zzz", "maaend"]) {
         checks.push({ check: "required-input", tool: tool.name, passed: true });
       }
     }
+    const beforeReadMisuse = requests.length;
+    const readMisuse = await request("tools/call", {
+      name: "api.invoke",
+      arguments: {
+        methodId: "tool.status",
+        catalogVersion: "unused",
+        arguments: {},
+      },
+    });
+    assert.ok(readMisuse.error || readMisuse.result?.isError);
+    assert.equal(
+      requests.length,
+      beforeReadMisuse,
+      "只读方法不得由写入口派发或占用资源",
+    );
+    checks.push({
+      check: "write-entry-rejects-read-before-host",
+      passed: true,
+    });
     assert.ok((await raw("{")).error);
     assert.ok((await raw("[]")).error);
     assert.ok(

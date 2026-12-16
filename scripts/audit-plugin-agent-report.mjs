@@ -103,7 +103,7 @@ for (const plugin of ["march7th", "zzz", "maaend"]) {
       const writes = records.filter((record) => record.write);
       for (const write of writes) {
         const args = write.arguments;
-        if (kind === "config-write") {
+        if (kind === "config-write" || kind === "stale") {
           if (plugin === "march7th")
             verify(
               write.path === "/config/write" &&
