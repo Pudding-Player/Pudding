@@ -654,6 +654,22 @@ fn catalog(connection: &Connection) -> Result<(Value, Vec<Value>)> {
     Ok((status, methods))
 }
 
+fn matches_bridge_contract(method: &Value, version: &Value, description: &Value) -> bool {
+    let Some(tool) = method["tool"].as_str().filter(|tool| !tool.is_empty()) else {
+        return false;
+    };
+    method.get("setting").is_none()
+        && method.get("taskId").is_none()
+        && method["inputSchema"].is_object()
+        && version.as_str().is_some_and(|version| !version.is_empty())
+        && description["found"] == true
+        && description["contractVersion"] == *version
+        && description["item"]["id"] == format!("tool.{tool}")
+        && description["item"]["agentCall"]["tool"]
+            == format!("plugin.{}.{tool}", profile_text("id"))
+        && description["item"]["agentCall"]["inputSchema"] == method["inputSchema"]
+}
+
 fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
     let mut normalized = args.clone();
     if let Some(id) = args["methodId"].as_str() {
@@ -788,7 +804,22 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
         && args["catalogVersion"] != method["catalogVersion"]
         && !(native_contract && args["catalogVersion"] == status["catalogVersion"])
     {
-        return Err("宿主目录已变化，请重新检索和读取契约。".into());
+        // 固定业务方法也可携带本机能力目录的版本；逐项比对当前方法及完整输入契约。
+        // 动态字段和任务仍须使用统一 API 目录版本，后续宿主修订校验照常执行。
+        let compatible = if native_contract {
+            let tool = method["tool"].as_str().ok_or("业务方法缺少工具映射。")?;
+            let description = connection.request(
+                "/capabilities/describe",
+                &json!({"id":format!("tool.{tool}")}),
+                Duration::from_secs(15),
+            )?;
+            matches_bridge_contract(&method, &args["catalogVersion"], &description)
+        } else {
+            false
+        };
+        if !compatible {
+            return Err("宿主目录已变化，请重新检索和读取契约。".into());
+        }
     }
     if method["callable"] != true {
         return Err(method["unavailableReason"]
@@ -1000,6 +1031,32 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn bridge_version_requires_the_same_registered_method_and_schema() {
+        let schema =
+            json!({"type":"object","properties":{"value":{"type":"boolean"}},"required":["value"]});
+        let method = json!({"tool":"config.write","inputSchema":schema});
+        let version = json!("current-contract");
+        let description = json!({"found":true,"contractVersion":version,"item":{
+            "id":"tool.config.write","agentCall":{"tool":format!("plugin.{}.config.write",profile_text("id")),"inputSchema":schema}}});
+        assert!(matches_bridge_contract(&method, &version, &description));
+        for path in [
+            "/contractVersion",
+            "/item/id",
+            "/item/agentCall/tool",
+            "/item/agentCall/inputSchema",
+        ] {
+            let mut changed = description.clone();
+            *changed.pointer_mut(path).unwrap() = json!("different");
+            assert!(!matches_bridge_contract(&method, &version, &changed));
+        }
+        for dynamic in ["setting", "taskId"] {
+            let mut changed = method.clone();
+            changed[dynamic] = json!({});
+            assert!(!matches_bridge_contract(&changed, &version, &description));
+        }
+    }
 
     #[test]
     fn rejected_version_is_not_resent_by_another_connection_wrapper() {
