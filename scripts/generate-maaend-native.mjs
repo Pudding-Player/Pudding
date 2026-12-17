@@ -26,6 +26,65 @@ if (!registered) throw Error("没有找到宿主的真实命令注册表");
 const names = [
   ...registered.matchAll(/commands::([a-z_]+)::([a-z0-9_]+)/g),
 ].map((m) => ({ module: m[1], name: m[2] }));
+const guides = JSON.parse(
+  fs.readFileSync(path.join(output, "../command-guides.json"), "utf8"),
+);
+const expected = new Set(names.map((entry) => entry.name));
+if (
+  !expected.size ||
+  expected.size !== names.length ||
+  expected.size !== Object.keys(guides).length ||
+  names.some(({ name }) => !guides[name]?.trim())
+) {
+  throw Error("MXU 命令和业务说明必须逐项对应，请检查 command-guides.json");
+}
+// 仅登记能够通过当前宿主正式服务完成的语义，原始命令名不作为请求地址。
+const connected = new Set([
+  "pending_focus",
+  "get_all_logs",
+  "maa_connect_controller",
+  "acknowledge_focus",
+  "maa_get_version",
+  "is_elevated",
+  "get_web_server_port",
+  "maa_get_all_states",
+  "maa_get_instance_state",
+  "maa_is_running",
+  "maa_get_connection_status",
+  "maa_is_resource_loaded",
+  "maa_get_task_status",
+  "maa_get_cached_adb_devices",
+  "maa_get_cached_win32_windows",
+  "maa_get_cached_wlroots_sockets",
+  "maa_get_cached_gamescope_instances",
+  "maa_find_adb_devices",
+  "maa_find_ios_devices",
+  "maa_find_win32_windows",
+  "maa_find_wlroots_sockets",
+  "maa_find_gamescope_instances",
+  "get_config_snapshot",
+  "get_run_history",
+  "maa_stop_task",
+  "maa_create_instance",
+  "maa_destroy_instance",
+  "maa_stop_agent",
+  "clear_instance_logs",
+  "clear_run_history",
+]);
+const equivalents = {
+  maa_run_task: "tool.invoke",
+  maa_start_tasks: "tool.queue.run",
+  save_config_snapshot: "tool.config.update",
+  get_run_history: "tool.task.history",
+  get_config_snapshot: "tool.config.read",
+  maa_stop_task: "tool.task.stop",
+};
+const tools = JSON.parse(
+  fs.readFileSync(path.join(output, "../../bridge/tools.json"), "utf8"),
+);
+for (const name of connected) {
+  if (!expected.has(name)) throw Error("本机服务映射对应的命令已移除：" + name);
+}
 function params(text) {
   const out = [];
   let depth = 0,
@@ -110,8 +169,7 @@ for (const command of names) {
   const signature = text.slice(match.index + match[0].length, end - 1),
     returns = text.slice(end, text.indexOf("{", end)).trim();
   const fields = {},
-    required = [],
-    args = [];
+    required = [];
   for (const field of params(signature)) {
     const split = field.indexOf(":");
     if (split < 0) throw Error("无法读取 Rust 参数：" + field);
@@ -120,44 +178,98 @@ for (const command of names) {
         .trim()
         .replace(/^mut\s+/, ""),
       type = field.slice(split + 1).trim();
-    if (/\bState\s*</.test(type)) {
-      args.push("app.state()");
+    if (/\b(?:State\s*<|AppHandle\b|WebviewWindow\b|Window\b)/.test(type))
       continue;
-    }
-    if (/\bAppHandle\b/.test(type)) {
-      args.push("app.clone()");
-      continue;
-    }
-    if (/\bWebviewWindow\b/.test(type)) {
-      args.push('app.get_webview_window("main").ok_or("宿主主窗口不存在")?');
-      continue;
-    }
-    if (/\bWindow\b/.test(type)) {
-      args.push('app.get_window("main").ok_or("宿主窗口不存在")?');
-      continue;
-    }
     const key = camel(name);
     fields[key] = schema(type);
     if (!/^Option\s*</.test(type)) required.push(key);
-    args.push(
-      `decode(&arguments,${JSON.stringify(key)},${JSON.stringify(name)})?`,
-    );
   }
-  const id = "native." + command.name,
-    call = `crate::commands::${command.module}::${command.name}(${args.join(",")})${match[1] ? ".await" : ""}${/\bResult\s*</.test(returns) ? '.map_err(|error| format!("{error:?}"))?' : ""}`;
+  const id = "native." + command.name;
+  const original = {
+    type: "object",
+    properties: fields,
+    required,
+    additionalProperties: false,
+  };
+  const scan = command.name.startsWith("maa_find_");
+  const plan = command.name === "maa_connect_controller";
+  const logs = command.name === "get_all_logs";
+  const adapted = plan
+    ? {
+        type: "object",
+        required: ["planId"],
+        additionalProperties: false,
+        properties: {
+          planId: {
+            type: "string",
+            minLength: 16,
+            maxLength: 128,
+            description:
+              "host.prepare 核对现有空闲实例和窗口缓存后签发的控制器连接计划，仅使用一次",
+          },
+        },
+      }
+    : logs
+      ? {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            instanceId: {
+              type: "string",
+              pattern: "^[A-Za-z0-9_-]{1,128}$",
+              description: "仅查询某个实例，省略时按实例分组",
+            },
+            limit: {
+              type: "integer",
+              minimum: 1,
+              maximum: 100,
+              description: "每个实例取最近多少条，默认 20",
+            },
+          },
+        }
+      : undefined;
+  const equivalent = equivalents[command.name];
+  const target =
+    equivalent && tools.find((tool) => "tool." + tool.name === equivalent);
+  if (equivalent && !target) throw Error("映射的业务工具不存在：" + equivalent);
+  if (fields.instanceId?.type === "string") {
+    fields.instanceId.description = "当前目标实例编号，来自实例状态或配置快照";
+    fields.instanceId.pattern = "^[A-Za-z0-9_-]{1,128}$";
+  }
+  if (fields.taskId?.type === "integer") {
+    fields.taskId.description =
+      "本次提交返回的 MaaFramework 任务编号，与选中条目 ID 分开";
+    fields.taskId.minimum = 1;
+    fields.taskId.maximum = Number.MAX_SAFE_INTEGER;
+  }
+  if (fields.requestId)
+    fields.requestId.description =
+      "从 pending_focus 返回的当前请求中选择已获用户同意的一项";
   methods.push({
     methodId: id,
     displayName: command.name,
     group: command.module,
     effect: readOnly.has(command.name) ? "readOnly" : "hostCommand",
-    callable: true,
+    summary: target
+      ? target.description
+      : guides[command.name] +
+        (scan
+          ? " 本机入口使用宿主默认扫描条件，只返回设备摘要。"
+          : plan
+            ? " 使用 host.inspect 和 host.prepare 核对 Win32 目标后仅传 planId。"
+            : logs
+              ? " 本机入口只返回时间、类型和日志编号，省略可能含隐私的正文及 HTML。"
+              : ""),
+    callable: connected.has(command.name) || Boolean(target),
+    relatedMethod: equivalent,
+    hostSummary: target ? guides[command.name] : undefined,
+    hostInputSchema: target || scan || adapted ? original : undefined,
     source: relative + ":" + text.slice(0, match.index).split("\n").length,
-    inputSchema: {
-      type: "object",
-      properties: fields,
-      required,
-      additionalProperties: false,
-    },
+    inputSchema: target
+      ? target.inputSchema
+      : scan
+        ? { type: "object", properties: {}, additionalProperties: false }
+        : (adapted ?? original),
     returnType: returns,
   });
 }
@@ -185,7 +297,7 @@ for (let i = 0; i < chars.length; i += 3000)
   chunks.push('R"MXU(' + chars.slice(i, i + 3000).join("") + ')MXU"');
 fs.writeFileSync(
   path.join(output, "native_commands.hpp"),
-  "// Generated from the actual Rust command registry; plugin-side metadata only.\n#pragma once\ninline constexpr const char* kMaaNativeCommands=\n" +
+  "// 由 MXU 桌面命令注册表与插件业务说明生成。\n#pragma once\ninline constexpr const char* kMaaNativeCommands=\n" +
     chunks.join("\n") +
     ';\ninline constexpr const char* kMaaNativeVersion="' +
     version +

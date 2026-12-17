@@ -244,7 +244,14 @@ template<class PyObject> class PythonView {
                 auto text = Own(attr(value, field));
                 if (!text) { clear(); continue; }
                 auto content = String(text.get());
-                if (content.size() > 1200) content = "[元数据过长，省略]";
+                // 长说明优先保留开头的业务语义及参数段，截断时保持 UTF-8 字符完整。
+                if (content.size() > 8192) {
+                    size_t end = 8192;
+                    while (end && (static_cast<unsigned char>(content[end]) & 0xc0) == 0x80) --end;
+                    content.resize(end);
+                    content += "…";
+                    Flag(o, L"documentationTruncated", true);
+                }
                 Text(o, field == std::string("__module__") ? L"declaredModule" : field == std::string("__qualname__") ? L"qualifiedName" : L"documentation", content);
             }
             Obj code = functionCode(value); // borrowed; exact Python function only

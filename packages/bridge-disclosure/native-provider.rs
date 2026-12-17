@@ -592,11 +592,210 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     json!({"name":name,"title":description,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
 
+fn bindings() -> &'static serde_json::Map<String, Value> {
+    static TABLE: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        serde_json::from_str(include_str!("../runtime-bindings.json")).expect("业务映射")
+    })
+}
+
+fn mapped_contract(id: &str) -> Option<Value> {
+    let mapping = bindings().get(id)?;
+    let definitions: Vec<Value> = serde_json::from_str(TOOLS).expect("工具契约");
+    let tool = definitions.iter().find(|t| t["name"] == mapping[0])?;
+    let manifest: Value = serde_json::from_str(MANIFEST).expect("工具策略");
+    let effect = &manifest["entry"]["toolExecution"][mapping[0].as_str()?]["effect"];
+    let mode = mapping.get(2).and_then(Value::as_str).unwrap_or("");
+    let schema = match mode {
+        "run" | "stop" | "toggle" => {
+            let mut s = tool["inputSchema"]["oneOf"][usize::from(mode == "run")].clone();
+            if mode == "toggle" {
+                s["properties"]["method"] =
+                    json!({"enum":["pause","resume"],"description":"指定所需状态，不能盲目翻转"});
+            } else {
+                s["properties"].as_object_mut()?.remove("method");
+                s["required"]
+                    .as_array_mut()?
+                    .retain(|value| value != "method");
+            }
+            s
+        }
+        "stop?" | "pause?" | "running?" | "state" => {
+            json!({"type":"object","properties":{},"additionalProperties":false})
+        }
+        "appName" | "registered" | "standalone" | "internalApp" | "needNotify" => {
+            json!({"type":"object","properties":{"appId":{"type":"string","minLength":1,"description":"应用工厂登记的编号"}},"required":["appId"],"additionalProperties":false})
+        }
+        "" => tool["inputSchema"].clone(),
+        _ => return None,
+    };
+    Some(
+        json!({"tool":mapping[0],"summary":mapping[1],"mode":mode,"effect":effect,"inputSchema":schema}),
+    )
+}
+
+fn decorate_runtime(item: &mut Value, detail: bool) {
+    let Some(id) = item["methodId"].as_str().map(str::to_owned) else {
+        return;
+    };
+    if let Some(binding) = mapped_contract(&id) {
+        if detail {
+            item["hostInputSchema"] = item["inputSchema"].clone();
+            item["inputSchema"] = binding["inputSchema"].clone();
+        }
+        item["tool"] = binding["tool"].clone();
+        item["effect"] = binding["effect"].clone();
+        item["callable"] = json!(true);
+        item["summary"] = binding["summary"].clone();
+        item["transport"] = json!("business");
+        item.as_object_mut().unwrap().remove("unavailableReason");
+    }
+    item["executionMode"] = json!(if item["callable"] != true {
+        "metadata"
+    } else if item["effect"] == "readOnly" {
+        "api.read"
+    } else {
+        "api.invoke"
+    });
+    if detail {
+        let selector = &item["selector"];
+        if item["callable"] != true
+            && item["kind"] != "constructor"
+            && selector["target"].is_string()
+        {
+            let inspect = json!({"target":selector["target"],"path":selector.get("path").cloned().unwrap_or(json!([])),"query":item["name"]});
+            item["inspection"] = json!({"tool":"host.inspect","selector":inspect,"requirements":"仅在常规能力有实际缺口时附上现场证据和 gapId。按检查结果中的 canPrepareInvoke 或 canPrepareSet 预览，一次性计划不能重放。"});
+        }
+        add_guide(item);
+    }
+}
+
+fn add_guide(item: &mut Value) {
+    let read = item["effect"] == "readOnly";
+    let mut fields = Vec::new();
+    if let Some(props) = item["inputSchema"]["properties"].as_object() {
+        for (name, prop) in props {
+            let required = item["inputSchema"]["required"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == name));
+            fields.push(json!({"name":name,"required":required,"constraint":prop}));
+        }
+    }
+    let source = item
+        .get("source")
+        .or_else(|| item.get("documentationSource"))
+        .cloned()
+        .unwrap_or(json!("bridge/tools.json"));
+    let reason = if item["callable"] != true {
+        "该成员已登记，先核对不可用原因及可用的业务入口。"
+    } else if read {
+        "只读结果只证明观测时的状态，不能作为任务已经执行的证据。"
+    } else if item["effect"] == "localWrite" || item["effect"] == "configurationWrite" {
+        "按读取时的修订保存并回读目标字段，遇到版本冲突不得覆盖。"
+    } else {
+        "受理与执行结果分开核对。只按本次实例、作业标识和时间确认结果，未知时不要重复提交。"
+    };
+    item["guide"] = json!({"purpose":item["summary"],"sourceReference":source,"parameters":fields,"verification":reason});
+}
+
+fn mapped_call(connection: &Connection, binding: &Value, mut args: Value) -> Result<Value> {
+    let tool = binding["tool"].as_str().ok_or("没有业务操作映射。")?;
+    let mode = binding["mode"].as_str().unwrap_or("");
+    match mode {
+        "run" | "stop" => args["method"] = json!(mode),
+        "state" | "stop?" | "running?" | "pause?" => {
+            let reply = bridge_call(connection, tool, &json!({"fields":["context.state"]}))?;
+            let state = reply["values"]["context.state"]
+                .as_str()
+                .filter(|v| matches!(*v, "stop" | "running" | "pause"))
+                .ok_or("运行状态缺失或无法识别。")?;
+            let value = if mode == "state" {
+                json!(match state {
+                    "stop" => "空闲",
+                    "pause" => "暂停中",
+                    _ => "运行中",
+                })
+            } else {
+                json!(state == mode.trim_end_matches('?'))
+            };
+            return Ok(json!({"value":value,"state":state}));
+        }
+        "appName" | "registered" | "standalone" | "internalApp" | "needNotify" => {
+            let reply = bridge_call(connection, tool, &json!({"includeInternal":true}))?;
+            let apps = reply["apps"].as_array().ok_or("宿主未返回应用注册表。")?;
+            if reply["total"].as_u64() != Some(apps.len() as u64) {
+                return Err("应用注册表不完整。".into());
+            }
+            let target = apps.iter().find(|app| app["appId"] == args["appId"]);
+            let value = match (mode, target) {
+                ("registered", _) => json!(target.is_some()),
+                ("appName", Some(t)) if t["appName"].is_string() => t["appName"].clone(),
+                ("appName", _) => return Err("没有找到该应用的注册名称。".into()),
+                (_, None) => json!(false),
+                ("standalone", Some(t)) => {
+                    json!(!t["internalApp"].as_bool().ok_or("缺少内部应用标识。")?)
+                }
+                (_, Some(t)) => json!(t[mode].as_bool().ok_or("缺少应用标识。")?),
+            };
+            return Ok(
+                json!({"appId":args["appId"],"value":value,"catalogHash":reply["catalogHash"]}),
+            );
+        }
+        _ => {}
+    }
+    bridge_call(connection, tool, &args)
+}
+
+fn registered_directory(name: &str, args: &Value, definitions: &Value) -> Result<Value> {
+    let manifest: Value = serde_json::from_str(MANIFEST).map_err(|_| "策略无效")?;
+    let query = args["query"].as_str().unwrap_or("").to_lowercase();
+    let mut rows = vec![];
+    for tool in definitions["tools"].as_array().ok_or("工具目录为空")? {
+        let key = tool["name"].as_str().ok_or("缺少工具名")?;
+        let id = format!("registered.{key}");
+        let policy = &manifest["entry"]["toolExecution"][key];
+        let mut item = json!({"methodId":id,"group":"tools","tool":key,"displayName":tool.get("title").unwrap_or(&tool["name"]),"summary":tool["description"],
+            "callable":true,"executionMode":"tools/call","effect":policy["effect"],"source":"tools/list","agentTool":format!("plugin.{}.{key}",profile_text("id"))});
+        if name == "api.describe" {
+            if args["methodId"] != id {
+                continue;
+            }
+            item["inputSchema"] = tool["inputSchema"].clone();
+            item["policy"] = policy.clone();
+            add_guide(&mut item);
+            return Ok(item);
+        }
+        if query.is_empty() || item.to_string().to_lowercase().contains(&query) {
+            rows.push(item)
+        }
+    }
+    if name == "api.describe" {
+        return Err("当前提供者未登记该工具。".into());
+    }
+    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+    let limit = args["limit"].as_u64().unwrap_or(20) as usize;
+    let total = rows.len();
+    Ok(
+        json!({"items":rows.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),"total":total,"offset":offset,"limit":limit,"nextOffset":(offset+limit<total).then_some(offset+limit)}),
+    )
+}
+
 fn invoke_tool(properties: Value) -> Value {
     let definitions: Vec<Value> = serde_json::from_str(TOOLS).expect("工具契约");
     let manifest: Value = serde_json::from_str(MANIFEST).expect("插件策略");
     let mut choices = Vec::new();
     let mut conditions = Vec::new();
+    for id in bindings().keys() {
+        let contract = mapped_contract(id).expect("本体映射无效");
+        if contract["effect"] == "readOnly" {
+            continue;
+        }
+        choices.push(json!({"const":id}));
+        conditions.push(
+            json!({"if":{"properties":{"methodId":{"const":id}},"required":["methodId"]},
+            "then":{"properties":{"arguments":contract["inputSchema"]}}}),
+        );
+    }
     for definition in definitions {
         let name = definition["name"].as_str().expect("工具名");
         if matches!(
@@ -693,7 +892,7 @@ fn tools() -> Value {
         ),
         tool(
             "api.search",
-            "检索当前宿主的任务、配置、工具及运行时成员；按条目的 callable、effect 和 catalogVersion 使用。",
+            "group=tools 可离线发现全部已注册工具，按 tool 原名调用。省略分组检索实时任务、配置和本体，按条目的 executionMode 和 catalogVersion 使用。",
             search,
             &[],
         ),
@@ -892,13 +1091,29 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
             .is_some_and(|id| id.starts_with("runtime."))
     {
         let id = args["methodId"].as_str().unwrap();
-        let description = connection.request(
+        let mut description = connection.request(
             "/runtime/describe",
             &json!({"methodId":id}),
             Duration::from_secs(35),
         )?;
+        if description["methodId"] != id {
+            return Err("宿主返回的方法身份与请求不符。".into());
+        }
+        decorate_runtime(&mut description, true);
         if name == "api.describe" {
             return Ok(description);
+        }
+        if let Some(binding) = mapped_contract(id) {
+            let read = binding["effect"] == "readOnly";
+            if read != (name == "api.read") {
+                return Err("调用入口与该业务操作的读写类别不符。".into());
+            }
+            if !read && args["catalogVersion"] != description["catalogVersion"] {
+                return Err("本体版本已变化，操作未提交。".into());
+            }
+            let arguments = args.get("arguments").cloned().unwrap_or(json!({}));
+            validate_input(&binding["inputSchema"], &arguments)?;
+            return mapped_call(connection, &binding, arguments);
         }
         if name != "api.read"
             || description["callable"] != true
@@ -976,6 +1191,7 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
                     .take(remaining)
                 {
                     let mut item = entry.clone();
+                    decorate_runtime(&mut item, false);
                     item["catalogVersion"] = runtime_version.clone();
                     items.push(item);
                 }
@@ -998,7 +1214,9 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
         .find(|method| method["methodId"] == id)
         .ok_or("当前宿主目录中不存在此方法。")?;
     if name == "api.describe" {
-        return Ok(method);
+        let mut detail = method;
+        add_guide(&mut detail);
+        return Ok(detail);
     }
     let read = method["effect"] == "readOnly";
     if name == "api.read" && !read {
@@ -1132,7 +1350,8 @@ fn call(params: &Value) -> Result<Value> {
     if !args.is_object() {
         return Err("工具参数必须是对象。".into());
     }
-    let definitions = tools();
+    static DEFINITIONS: OnceLock<Value> = OnceLock::new();
+    let definitions = DEFINITIONS.get_or_init(tools);
     let definition = definitions["tools"]
         .as_array()
         .and_then(|items| items.iter().find(|item| item["name"] == name))
@@ -1161,6 +1380,14 @@ fn call(params: &Value) -> Result<Value> {
                 thread::sleep(Duration::from_millis(100));
             }
             Err("断开请求已发送，监听停止结果仍待核实。".into())
+        }
+        "api.search" if args["group"] == "tools" => registered_directory(name, &args, definitions),
+        "api.describe"
+            if args["methodId"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("registered.")) =>
+        {
+            registered_directory(name, &args, definitions)
         }
         "api.search" | "api.describe" | "api.read" | "api.invoke" => api(&load()?, name, &args),
         _ => bridge_call(&load()?, name, &args),

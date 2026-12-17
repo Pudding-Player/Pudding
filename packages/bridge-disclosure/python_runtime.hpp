@@ -47,7 +47,21 @@ template<class PyObject> class PythonRuntime {
             Flag(entry,L"callable",false);Flag(entry,L"discovered",true);
             Text(entry,L"unavailableReason","本体成员已发现；执行需使用已核对的业务契约，不能直接调用任意成员。");
             Text(entry, L"displayName", Text(contract, L"qualifiedName").empty() ? id : Text(contract, L"qualifiedName"));
-            Text(entry, L"summary", Text(contract, L"documentation").empty() ? "宿主当前已加载对象的真实本体接口，包含内部业务成员" : Text(contract, L"documentation"));
+            auto summary = Text(contract, L"documentation");
+            if (summary.empty()) {
+                const auto kind = Text(contract,L"kind");
+                summary = kind == "field" ? "读取 " + name + "（" + Text(contract,L"valueType") + "）的当前值" :
+                    (kind == "constructor" ? "构造器 " : "方法 ") + name + "，请按声明模块和真实参数核对用途";
+                Flag(entry,L"hasHostDocumentation",false);
+            } else {
+                Flag(entry,L"hasHostDocumentation",true);
+                auto end = (std::min)(summary.find_first_of("\r\n"), static_cast<size_t>(420));
+                if (end < summary.size()) {
+                    while (end && (static_cast<unsigned char>(summary[end]) & 0xc0) == 0x80) --end;
+                    if (end) summary.resize(end);
+                }
+            }
+            Text(entry, L"summary", summary);
             Text(entry, L"source", "runtime:" + Text(contract, L"declaredModule"));
             Text(entry, L"methodVersion", Hash(Text(contract, L"contractFingerprint") + winrt::to_string(contract.Stringify())));
             entry.Remove(L"contractFingerprint"); entry.Insert(L"selector", selector);
@@ -61,6 +75,7 @@ template<class PyObject> class PythonRuntime {
                 if (contract.GetNamedBoolean(L"writable", false)) {
                     entry = Object::Parse(entry.Stringify()); Text(entry, L"fieldOperation", "set");
                     Text(entry, L"effect", "hostCommand"); Text(entry, L"methodId", id + ".set");
+                    Text(entry,L"summary","修改 " + name + "（" + Text(contract,L"valueType") + "），仅内存变化不能证明配置已保存");
                     Flag(entry,L"callable",false);Text(entry,L"unavailableReason","字段写入必须走宿主正式保存接口和回读契约。");
                     entry.Insert(L"inputSchema", Object::Parse(LR"({"type":"object","properties":{"value":{},"valueVersion":{"type":"string"}},"required":["value","valueVersion"],"additionalProperties":false})"));
                     bindings_.emplace(id + ".set", Binding{owner, entry,Text(contract,L"contractFingerprint")});
@@ -109,7 +124,10 @@ public:
         if(route!="/runtime/catalog"&&route!="/runtime/describe"&&route!="/runtime/read"){
             auto rejected=Error("business_contract_required","生产插件不执行任意构造器、方法或原始字段写入；请使用对应业务接口。");Text(rejected,L"submissionStatus","notSubmitted");return rejected;
         }
-        if(dirty_||args.GetNamedBoolean(L"refresh",false))Build(view, roots);
+        if(dirty_||args.GetNamedBoolean(L"refresh",false)||
+           (route=="/runtime/catalog" && !Page(args,L"offset",0,1000000) &&
+            (dictSize_(modules_())!=moduleCount_ || std::chrono::steady_clock::now()-built_>std::chrono::minutes(5))))
+            Build(view, roots);
         if (route == "/runtime/catalog") {
             if(!cachedCatalog_){
                 Object result; Array methods;
