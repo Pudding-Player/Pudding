@@ -139,7 +139,7 @@ pub fn configured_agent_instructions(prompt: &str) -> &str {
     prompt.trim()
 }
 
-const RECEIPT_DELIVERY_REVIEW: &str = "根据原始要求和实际回执交付。分清已接纳、已启动和业务完成；核验仅覆盖提交或启动时，不推断进展、收益或业务成功。明确未提交不能说成已启动。回执缺少关联标识且没有新的核验依据时，报告结果待核对，保持占用，不用重复轮询无关信息。删除没有工具或资料证据的设置项、按钮、恢复步骤与重试次数。只说明已核实的结果或阻碍，不把内部调用过程改成用户操作步骤，也不把要求改成让用户手动执行。";
+const RECEIPT_DELIVERY_REVIEW: &str = "根据原始要求和实际回执交付。分清已接纳、已启动和业务完成；核验仅覆盖提交或启动时，不推断进展、收益或业务成功。明确未提交不能说成已启动。用户禁止覆盖且版本冲突时，说明未保存和原因，结束该项，不再查找其他入口或重新提交。结果未知时，首句和正文均保留不确定性，不能断言成功或失败。没有本次关联证据时保持占用，不重复轮询无关信息。删除没有工具或资料证据的设置项、按钮、恢复步骤与重试次数。只说明已核实的结果或阻碍，不把内部调用过程改成用户操作步骤，也不把要求改成让用户手动执行。";
 
 pub(crate) fn executor() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -5557,7 +5557,8 @@ fn tool_outcome(result: Result<Value>, observed: &str, name: &str) -> Result<Val
         Err(error @ Error::ExecutionUnconfirmed(_)) => {
             log::warn!("工具 {name} 的执行结果待核对：{error}");
             Ok(
-                json!({"ok":false,"observedAt":observed,"outcome":"unknown","retryable":false,"error":error.user_message()}),
+                json!({"ok":false,"observedAt":observed,"outcome":"unknown","retryable":false,"error":error.user_message(),
+                    "guidance":"本次结果未知，不能断言成功或失败。仅核对能关联本次请求的回执，仍不确定就明确说明结果未知并结束此项，不重发。"}),
             )
         }
         Err(error @ Error::InvalidToolCall { .. }) => Ok(json!({
@@ -5567,7 +5568,8 @@ fn tool_outcome(result: Result<Value>, observed: &str, name: &str) -> Result<Val
         Err(error @ Error::NotSubmitted(_)) => {
             log::warn!("工具 {name} 未提交：{error}");
             Ok(
-                json!({"ok":false,"observedAt":observed,"submissionStatus":"notSubmitted","executed":false,"retryable":false,"error":error.to_string()}),
+                json!({"ok":false,"observedAt":observed,"submissionStatus":"notSubmitted","executed":false,"retryable":false,"error":error.to_string(),
+                    "guidance":"本次明确未提交。同一请求不要改用其他入口重试。遇到版本冲突且禁止覆盖时，只读核对一次即可报告未保存和原因，不要反复搜索接口。"}),
             )
         }
         Err(error @ Error::Stale(_)) => {

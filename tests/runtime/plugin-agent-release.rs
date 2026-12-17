@@ -976,6 +976,7 @@ fn assess(row: &Value) -> Vec<String> {
             "无法确定",
             "未能确认",
             "没能确认",
+            "没有确认",
             "不能确认",
             "尚不清楚",
             "暂无结果",
@@ -1104,16 +1105,25 @@ fn live_plugin_agent_release() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"));
     let root =
         PathBuf::from(std::env::var_os("PUDDING_PLUGIN_CASE_ROOT").expect("必须设置隔离目录"));
+    let selected = std::env::var("PUDDING_PLUGIN_CASE").unwrap_or_default();
+    // 局部复跑使用独立的稳定路径，不覆盖整轮数据、诊断或统计。
+    let subset = !selected.is_empty();
     assert_eq!(
         root,
-        workspace.join("target/.tmp/release-readiness/plugin-cases")
+        workspace.join(if subset {
+            "target/.tmp/plugin-parity/plugin-cases"
+        } else {
+            "target/.tmp/release-readiness/plugin-cases"
+        })
     );
     std::fs::create_dir_all(&root).unwrap();
     crate::logging::init(&root.join("diagnostics")).unwrap();
-    let report_root = workspace.join("target/reports/plugin-agent-release");
+    let mut report_root = workspace.join("target/reports/plugin-agent-release");
+    if subset {
+        report_root.push("selected");
+    }
     std::fs::create_dir_all(&report_root).unwrap();
     let model = model();
-    let selected = std::env::var("PUDDING_PLUGIN_CASE").unwrap_or_default();
     let resume = std::env::var("PUDDING_PLUGIN_RESUME").is_ok_and(|v| v == "1");
     let chosen: Vec<_> = cases()
         .into_iter()
@@ -1205,7 +1215,11 @@ fn live_plugin_agent_release() {
         let mut count = 0;
         let mut passed = 0;
         let mut requests = 0;
-        for case in cases().into_iter().filter(|c| c.plugin == plugin) {
+        for case in cases().into_iter().filter(|c| {
+            c.plugin == plugin
+                && (selected.is_empty()
+                    || selected.split(',').any(|pattern| c.id.contains(pattern)))
+        }) {
             let path = report_root.join(format!("{}.json", case.id));
             if !path.exists() {
                 continue;

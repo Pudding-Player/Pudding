@@ -263,6 +263,23 @@ pub fn tool_evidence(value: &serde_json::Value) -> serde_json::Value {
             }
         }
     }
+    // 小型结构化回执整体就能放下。逐层平分预算会丢失嵌套选项，也会把真实的 null 当成缺项。
+    // 长文本仍按原规则裁剪，避免把整篇工具说明写进证据。
+    fn compact(value: &serde_json::Value, remaining: &mut usize) -> bool {
+        if *remaining == 0 {
+            return false;
+        }
+        *remaining -= 1;
+        match value {
+            serde_json::Value::String(text) => text.len() <= 2048,
+            serde_json::Value::Object(fields) => fields.values().all(|v| compact(v, remaining)),
+            serde_json::Value::Array(items) => items.iter().all(|v| compact(v, remaining)),
+            _ => true,
+        }
+    }
+    if compact(value, &mut 512) && value.to_string().len() <= 6000 {
+        return value.clone();
+    }
     project(value, &mut 6000, 0)
 }
 

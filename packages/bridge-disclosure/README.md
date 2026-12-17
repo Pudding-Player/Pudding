@@ -1,6 +1,10 @@
 # 原生桥渐进式披露
 
-本体接口的普通接入不以旧业务工具或宿主既有 MCP 为边界。`python_runtime.hpp` 与 `python_view.hpp` 在现有解释器内按宿主自有命名空间枚举对象、字段、内部方法及构造器，保留真实参数、值版本和对象引用。对象调用与异步调度按本次用户范围执行；元数据查询不执行业务 getter、不创建业务对象。
+本体接口的普通接入不以旧业务工具或宿主既有 MCP 为边界。`python_runtime.hpp` 与 `python_view.hpp` 在现有解释器内按宿主自有命名空间枚举对象、字段、内部方法及构造器。元数据查询不执行业务 getter、不创建业务对象。能直接读取的字段以 `callable` 标识，其余成员通过正式业务契约或下文的缺口流程处理。
+
+三个插件均使用 `api.search` 检索、`api.describe` 查看参数、`api.read` 读取、`api.invoke` 提交。按 `group=tasks` 检索当前任务入口，`task.<ID>.start` 从各宿主的任务或应用声明生成。执行前用条目自己的 `catalogVersion` 核对映射，展开后保留底层工具的实例、选中条目及版本约束。新任务无需在主程序逐个登记。
+
+Python 桥默认按业务、本体的顺序合并分页，显式指定 `group=runtime` 跳过业务目录。运行时目录失败时，仍可用的业务结果附带 `partial` 和 `runtimeError`。MaaEnd 的同名分组来自版本登记表，`metadataOnly` 的命令不能直接执行。
 
 `native-provider.rs` 是两个 Python 桥的公共 stdio 提供者生成输入，软件身份在各桥 `provider/profile.json` 中维护。生成器同步 `provider/src/generated.rs`，独立仓库编译只依赖已提交的生成文件。运行文件按内容放置并拥有独立控制通道，支持在现有 GUI 中更新本插件桥。
 

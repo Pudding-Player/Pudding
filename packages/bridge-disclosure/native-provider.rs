@@ -625,9 +625,14 @@ fn invoke_tool(properties: Value) -> Value {
             json!({"type":"object","properties":{"value":{},"revision":{"type":"string"}},"required":["value","revision"],"additionalProperties":false}),
         ),
         (
-            profile()["taskCatalog"] == true,
+            profile()["taskCatalog"] == true || profile()["applicationCatalog"] == true,
             r"^task\..+\.start$",
             json!({"type":"object","properties":{},"additionalProperties":false}),
+        ),
+        (
+            profile()["applicationCatalog"] == true,
+            r"^app\..+\.config\.set$",
+            app_schema("config.update", &["appId", "catalogHash"]),
         ),
     ] {
         if enabled {
@@ -668,7 +673,7 @@ fn tools() -> Value {
     for tool in &mut tools {
         tool.as_object_mut().expect("工具对象").remove("path");
     }
-    let search = json!({"query":{"type":"string","maxLength":256},"group":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}});
+    let search = json!({"query":{"type":"string","maxLength":256},"group":{"type":"string","description":"省略跨目录搜索；tasks 任务，settings 配置，catalog 工具，runtime 运行时成员"},"offset":{"type":"integer","minimum":0,"maximum":1000000},"limit":{"type":"integer","minimum":1,"maximum":100}});
     let detail = json!({"methodId":{"type":"string","minLength":1,"maxLength":512}});
     let read = json!({"methodId":{"type":"string","minLength":1,"maxLength":512},"arguments":{"type":"object"}});
     let invoke = json!({"methodId":{"type":"string","minLength":1,"maxLength":512},"catalogVersion":{"type":"string","minLength":1},"arguments":{"type":"object"}});
@@ -688,7 +693,7 @@ fn tools() -> Value {
         ),
         tool(
             "api.search",
-            "检索当前宿主的任务、状态接口与全部设置",
+            "检索当前宿主的任务、配置、工具及运行时成员；按条目的 callable、effect 和 catalogVersion 使用。",
             search,
             &[],
         ),
@@ -707,6 +712,81 @@ fn tools() -> Value {
         invoke_tool(invoke),
     ]);
     json!({"tools":tools})
+}
+
+// 只移除由现场目录绑定的参数，其他约束始终来自原工具，包括配置值的类型和数量限制。
+fn app_schema(name: &str, bound: &[&str]) -> Value {
+    if profile()["applicationCatalog"] != true {
+        return Value::Null;
+    }
+    let tools: Vec<Value> = serde_json::from_str(TOOLS).expect("工具契约");
+    let mut schema = tools
+        .iter()
+        .find(|tool| tool["name"] == name)
+        .expect("应用工具")["inputSchema"]
+        .clone();
+    let properties = schema["properties"].as_object_mut().expect("应用参数");
+    for key in bound {
+        properties.remove(*key);
+    }
+    if let Some(required) = schema["required"].as_array_mut() {
+        required.retain(|key| !bound.contains(&key.as_str().unwrap_or("")));
+    }
+    schema
+}
+
+fn application_methods(
+    connection: &Connection,
+    status: &Value,
+    methods: &mut Vec<Value>,
+) -> Result<()> {
+    let snapshot = bridge_call(
+        connection,
+        "catalog.search",
+        &json!({"includeInternal":true}),
+    )?;
+    if snapshot["catalogHash"] != status["catalogVersion"] {
+        return Err("读取应用期间宿主目录已变化，请重新搜索。".into());
+    }
+    let instance = &snapshot["currentInstanceIdx"];
+    let mut seen = std::collections::HashSet::new();
+    let get = app_schema("config.read", &["appId"]);
+    let set = app_schema("config.update", &["appId", "catalogHash"]);
+    for app in snapshot["apps"].as_array().ok_or("宿主未返回应用目录。")? {
+        let id = app["appId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("应用缺少编号。")?;
+        if !seen.insert(id) {
+            return Err("宿主返回了重复的应用编号。".into());
+        }
+        let label = &app["appName"];
+        for (op, tool, effect, schema) in [
+            ("get", "config.read", "readOnly", &get),
+            ("set", "config.update", "configurationWrite", &set),
+        ] {
+            methods.push(json!({"methodId":format!("app.{id}.config.{op}"),"group":"settings","displayName":label,
+                "summary":if op=="get" {"读取指定实例已加载的应用配置及 configHash"} else {"按读取时的 configHash 更新指定实例已有字段并回读"},
+                "tool":tool,"effect":effect,"inputSchema":schema,"callable":true,"appId":id,"currentInstanceIdx":instance,
+                "source":"runtime:applicationFactoryMap","executionMode":"inline"}));
+        }
+        // 只有宿主明确登记为独立应用或整组入口才生成启动方法。内部应用不升级为可启动项。
+        let group = app["runMethod"] == "runGroup" && snapshot["groupAppId"] == id;
+        let single = app["runMethod"] == "run"
+            && app["internalApp"] == false
+            && snapshot["groupAppId"] != id;
+        if !group && !single {
+            continue;
+        }
+        let available = instance.as_u64().is_some();
+        methods.push(json!({"methodId":format!("task.{id}.start"),"group":"tasks","displayName":label,
+            "summary":if group {"启动整组，沿用宿主选定的实例范围"} else {"仅启动当前实例的这一个应用"},
+            "tool":"native.invoke","effect":"gameWrite","callable":available,"appId":id,"runMethod":app["runMethod"],
+            "currentInstanceIdx":instance,"unavailableReason":if available {Value::Null} else {json!("当前没有已选实例")},
+            "source":"runtime:applicationFactoryMap","executionMode":"inline",
+            "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
+    }
+    Ok(())
 }
 
 fn catalog(connection: &Connection) -> Result<(Value, Vec<Value>)> {
@@ -761,7 +841,10 @@ fn catalog(connection: &Connection) -> Result<(Value, Vec<Value>)> {
             "catalogVersion":version,"inputSchema":{"type":"object","properties":{},"additionalProperties":false},"tool":"task.start","taskId":id,"executionMode":"inline"}));
     }
     // 值版本与对象、方法签名版本分开；目录不依赖现成 MCP 的能力范围。
-    let contracts: Vec<_> = methods.iter().map(|method| json!({"methodId":method["methodId"],"inputSchema":method["inputSchema"],"callable":method["callable"],"effect":method["effect"],"methodVersion":method["methodVersion"]})).collect();
+    if profile()["applicationCatalog"] == true {
+        application_methods(connection, &status, &mut methods)?;
+    }
+    let contracts: Vec<_> = methods.iter().map(|method| json!({"methodId":method["methodId"],"inputSchema":method["inputSchema"],"callable":method["callable"],"effect":method["effect"],"methodVersion":method["methodVersion"],"instance":method["currentInstanceIdx"],"scope":method["runMethod"]})).collect();
     let api_version = format!(
         "{:x}",
         Sha256::digest(
@@ -830,7 +913,13 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
         validate_input(&description["inputSchema"], &arguments)?;
         return connection.request("/runtime/read",&json!({"methodId":id,"catalogVersion":description["catalogVersion"],"arguments":arguments}),Duration::from_secs(35));
     }
-    let (status, methods) = catalog(connection)?;
+    // 显式查本体时无需先读设置、任务和应用。跨目录搜索时业务条目在前，分别保留版本。
+    let runtime_only = name == "api.search" && args["group"] == "runtime";
+    let (status, methods) = if runtime_only {
+        (Value::Null, Vec::new())
+    } else {
+        catalog(connection)?
+    };
     if name == "api.search" {
         let query = args["query"].as_str().unwrap_or("").to_lowercase();
         let group = args["group"].as_str().unwrap_or("");
@@ -846,7 +935,7 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
                     .contains(&query)
             })
             .collect();
-        let offset = args["offset"].as_u64().unwrap_or(0).min(100000) as usize;
+        let offset = args["offset"].as_u64().unwrap_or(0).min(1000000) as usize;
         let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
         let mut items: Vec<_> = filtered
             .iter()
@@ -865,10 +954,18 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
             .unwrap_or_else(|| status["catalogVersion"].clone());
         let mut total = filtered.len();
         let mut runtime_version = Value::Null;
-        if group == "runtime" {
+        let mut runtime_error = Value::Null;
+        if runtime_only || group.is_empty() {
             let remaining = limit - items.len();
             let runtime_offset = offset.saturating_sub(filtered.len());
-            let page=connection.request("/runtime/catalog",&json!({"query":args["query"].as_str().unwrap_or(""),"offset":runtime_offset,"limit":remaining.max(1)}),Duration::from_secs(35))?;
+            let page=match connection.request("/runtime/catalog",&json!({"query":args["query"].as_str().unwrap_or(""),"offset":runtime_offset,"limit":remaining.max(1)}),Duration::from_secs(35)) {
+                Ok(page) => page,
+                Err(error) if !runtime_only && !filtered.is_empty() => {
+                    runtime_error = json!(error);
+                    json!({"methods":[],"total":0})
+                }
+                Err(error) => return Err(error),
+            };
             runtime_version = page["catalogVersion"].clone();
             total += page["total"].as_u64().ok_or("本体目录缺少分页总数。")? as usize;
             if remaining > 0 {
@@ -884,13 +981,13 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
                 }
             }
         }
-        let exposed_version = if group == "runtime" {
+        let exposed_version = if runtime_only || filtered.is_empty() && !runtime_version.is_null() {
             runtime_version.clone()
         } else {
             version
         };
         return Ok(
-            json!({"items":items,"total":total,"offset":offset,"limit":limit,"nextOffset":(offset+limit<total).then_some(offset+limit),"catalogVersion":exposed_version,"runtimeCatalogVersion":runtime_version}),
+            json!({"items":items,"total":total,"offset":offset,"limit":limit,"nextOffset":(offset+limit<total).then_some(offset+limit),"catalogVersion":exposed_version,"runtimeCatalogVersion":runtime_version,"partial":!runtime_error.is_null(),"runtimeError":runtime_error}),
         );
     }
     let id = args["methodId"]
@@ -901,16 +998,6 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
         .find(|method| method["methodId"] == id)
         .ok_or("当前宿主目录中不存在此方法。")?;
     if name == "api.describe" {
-        if id.starts_with("runtime.") {
-            let mut description = connection.request(
-                "/runtime/describe",
-                &json!({"methodId":id}),
-                Duration::from_secs(35),
-            )?;
-            description["runtimeCatalogVersion"] = description["catalogVersion"].clone();
-            description["catalogVersion"] = method["catalogVersion"].clone();
-            return Ok(description);
-        }
         return Ok(method);
     }
     let read = method["effect"] == "readOnly";
@@ -922,6 +1009,7 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
     }
     let native_contract = method.get("setting").is_none()
         && method.get("taskId").is_none()
+        && method.get("appId").is_none()
         && method.get("tool").is_some();
     if name == "api.invoke"
         && args["catalogVersion"] != method["catalogVersion"]
@@ -981,17 +1069,25 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
         return connection.request("/config/write", &json!({"key":key,"value":parameters["value"],"revision":parameters["revision"],"instanceId":status["instanceId"],"catalogVersion":status["catalogVersion"]}), Duration::from_secs(20));
     }
     let tool_name = method["tool"].as_str().ok_or("方法缺少宿主调用映射。")?;
+    if let Some(app) = method.get("appId") {
+        if !read {
+            parameters.insert("catalogHash".into(), status["catalogVersion"].clone());
+        }
+        if method["runMethod"] != "runGroup" {
+            parameters.insert("appId".into(), app.clone());
+        }
+        if let Some(run) = method.get("runMethod") {
+            parameters.insert("method".into(), run.clone());
+            if run == "run" {
+                parameters.insert("instanceIdx".into(), method["currentInstanceIdx"].clone());
+            }
+        }
+    }
     if let Some(task) = method.get("taskId") {
         if !parameters.is_empty() {
             return Err("内置任务使用已保存配置，不接受额外参数。".into());
         }
         parameters.insert("taskId".into(), task.clone());
-    }
-    if !read
-        && method["inputSchema"]["properties"]
-            .get("instanceId")
-            .is_some()
-    {
         parameters.insert("instanceId".into(), status["instanceId"].clone());
         parameters.insert("catalogVersion".into(), status["catalogVersion"].clone());
     }
@@ -1022,6 +1118,8 @@ fn bridge_call(connection: &Connection, name: &str, args: &Value) -> Result<Valu
         .find(|tool| tool["name"] == name)
         .ok_or("未知宿主工具。")?;
     let path = tool["path"].as_str().ok_or("工具契约缺少路径。")?;
+    // 展开动态简写后仍按底层工具检查必填身份、版本和范围。原始调用的身份不得被静默替换。
+    validate_input(&tool["inputSchema"], args)?;
     connection.request(path, args, Duration::from_secs(25))
 }
 
