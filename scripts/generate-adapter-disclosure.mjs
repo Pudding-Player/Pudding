@@ -175,6 +175,27 @@ for (const id of plugins) {
   }
   const providerProfile = resolve(base, "provider/profile.json");
   if (existsSync(providerProfile)) {
+    const docs = JSON.parse(
+      readFileSync(resolve(base, "provider/src/host-guides.json"), "utf8"),
+    );
+    if (
+      docs.revision !== manifest.officialSource.revision ||
+      !Object.keys(docs.entries).length
+    ) {
+      throw Error("请按当前宿主提交重新生成说明索引：" + id);
+    }
+    const operations = resolve(base, "provider/src/host_operations.rs");
+    const implementation = readFileSync(
+      resolve(root, "packages/bridge-disclosure/host_operations.rs"),
+      "utf8",
+    );
+    if (
+      !existsSync(operations) ||
+      readFileSync(operations, "utf8") !== implementation
+    ) {
+      if (check) throw Error("本体注册表实现待同步：" + id);
+      writeFileSync(operations, implementation);
+    }
     const mappings = JSON.parse(
       readFileSync(resolve(base, "provider/runtime-bindings.json"), "utf8"),
     );

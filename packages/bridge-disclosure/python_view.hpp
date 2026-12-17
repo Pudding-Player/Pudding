@@ -491,6 +491,18 @@ public:
         visited[root] = true;
         auto dictionary = ApiDictionary(root); if (!dictionary) return;
         auto keys = Own(dictKeys(dictionary.get())); if (!keys) { clear(); return; }
+        // 只读取类型本身的声明位置。字段值不参与说明匹配，也不执行属性 getter。
+        std::string moduleName, ownerName;
+        if (Is(root,moduleType)) {
+            if (auto module = dictGet(dictionary.get(),"__name__")) moduleName=String(module);
+        } else if (!Is(root,dictType)) {
+            auto klass=ApiClass(root)?Own((inc(root),root)):Own(type(root));
+            if (klass) {
+                auto module=ApiTypeAttribute(klass.get(),"__module__");
+                auto owner=ApiTypeAttribute(klass.get(),"__qualname__");
+                if (module && owner) {moduleName=String(module.get());ownerName=String(owner.get());}
+            }
+        }
         std::vector<std::string> names;
         for (Size i = 0; i < listSize(keys.get()); ++i) {
             auto name = String(listGet(keys.get(), i));
@@ -505,7 +517,13 @@ public:
                 if (contract.Size()) visitor(root, selector, contract);
             } else {
                 auto field = ApiField(root, name, value);
-                if (field.Size()) visitor(root, selector, field);
+                if (field.Size()) {
+                    if (!moduleName.empty()) {
+                        Text(field,L"declaredModule",moduleName);
+                        Text(field,L"qualifiedName",ownerName.empty()?name:ownerName+"."+name);
+                    }
+                    visitor(root, selector, field);
+                }
             }
             if (!value || Is(value, functionType) || Is(value, dictType) || Is(value, moduleType) || !ApiOwned(value)) continue;
             auto child = Object::Parse(selector.Stringify());

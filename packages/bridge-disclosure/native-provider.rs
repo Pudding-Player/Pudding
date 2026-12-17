@@ -18,6 +18,9 @@ const PROTOCOL: &str = "2025-11-25";
 const POLICY: &str = "2026-12-15.3";
 const TOOLS: &str = include_str!("../../bridge/tools.json");
 const MANIFEST: &str = include_str!("../../.pudding-plugin/manifest.json");
+mod host_operations {
+    include!("host_operations.rs");
+}
 fn profile() -> &'static Value {
     static PROFILE: OnceLock<Value> = OnceLock::new();
     PROFILE.get_or_init(|| {
@@ -638,6 +641,20 @@ fn decorate_runtime(item: &mut Value, detail: bool) {
     let Some(id) = item["methodId"].as_str().map(str::to_owned) else {
         return;
     };
+    let owner = item["source"]
+        .as_str()
+        .unwrap_or("")
+        .trim_start_matches("runtime:");
+    let symbol = item["qualifiedName"].as_str().unwrap_or("");
+    let key = format!("{owner}.{symbol}");
+    let entries = &host_operations::documents()["entries"];
+    let entry = entries.get(&key).or_else(|| {
+        key.strip_suffix(".__init__")
+            .and_then(|key| entries.get(key))
+    });
+    if let Some(entry) = entry {
+        host_operations::supplement(item, entry, detail)
+    }
     if let Some(binding) = mapped_contract(&id) {
         if detail {
             item["hostInputSchema"] = item["inputSchema"].clone();
@@ -819,6 +836,11 @@ fn invoke_tool(properties: Value) -> Value {
     }
     for (enabled, pattern, schema) in [
         (
+            host_operations::enabled(),
+            r"^operation\.[\p{L}\p{N}_]+(?:\.[\p{L}\p{N}_]+)+$",
+            json!({"type":"object"}),
+        ),
+        (
             profile()["settingCatalog"] == true,
             r"^setting\..+\.set$",
             json!({"type":"object","properties":{"value":{},"revision":{"type":"string"}},"required":["value","revision"],"additionalProperties":false}),
@@ -892,7 +914,7 @@ fn tools() -> Value {
         ),
         tool(
             "api.search",
-            "group=tools 可离线发现全部已注册工具，按 tool 原名调用。省略分组检索实时任务、配置和本体，按条目的 executionMode 和 catalogVersion 使用。",
+            "默认检索宿主当前声明的能力。host 查本体，runtime 查已加载成员，operations 查后台反射操作，tasks 查任务，settings 查设置。支持时还可按 workflows、schedules、runs 查现场流程、计划和运行记录。tools 单独列插件工具。",
             search,
             &[],
         ),
@@ -1043,6 +1065,34 @@ fn catalog(connection: &Connection) -> Result<(Value, Vec<Value>)> {
     if profile()["applicationCatalog"] == true {
         application_methods(connection, &status, &mut methods)?;
     }
+    let docs = host_operations::documents();
+    for method in &mut methods {
+        let entry = if let Some(id) = method["taskId"].as_str() {
+            docs["tasks"].get(id)
+        } else if let Some(id) = method["appId"].as_str() {
+            docs["applications"].get(id)
+        } else if let Some(key) = method["setting"]["key"].as_str() {
+            docs["settings"].get(key)
+        } else {
+            None
+        };
+        if let Some(entry) = entry {
+            if let Some(text) = entry["purpose"].as_str().filter(|s| !s.is_empty()) {
+                let old = method["summary"].as_str().unwrap_or("");
+                if !old.contains(text) {
+                    method["summary"] = json!(format!("{text} {old}"))
+                }
+            }
+            host_operations::supplement(method, entry, true);
+        }
+        if method["executionMode"] == "inline" {
+            method["executionMode"] = json!(if method["effect"] == "readOnly" {
+                "api.read"
+            } else {
+                "api.invoke"
+            });
+        }
+    }
     let contracts: Vec<_> = methods.iter().map(|method| json!({"methodId":method["methodId"],"inputSchema":method["inputSchema"],"callable":method["callable"],"effect":method["effect"],"methodVersion":method["methodVersion"],"instance":method["currentInstanceIdx"],"scope":method["runMethod"]})).collect();
     let api_version = format!(
         "{:x}",
@@ -1073,6 +1123,22 @@ fn matches_bridge_contract(method: &Value, version: &Value, description: &Value)
 }
 
 fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
+    if name != "api.search"
+        && args["methodId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("collection."))
+    {
+        return host_operations::read_member(connection, name, args);
+    }
+    if host_operations::enabled() && name != "api.search" {
+        let id = args["methodId"].as_str().unwrap_or("");
+        if id == "operation.status" {
+            return host_operations::status(connection, name, args);
+        }
+        if id.starts_with("operation.") {
+            return host_operations::call(connection, name, args);
+        }
+    }
     let mut normalized = args.clone();
     if let Some(id) = args["methodId"].as_str() {
         let plain = id
@@ -1101,6 +1167,23 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
         }
         decorate_runtime(&mut description, true);
         if name == "api.describe" {
+            // 构造器和提交操作具有不同语义，仅关联同一限定类型在本次后台实际登记的业务入口。
+            if description["kind"] == "constructor" && host_operations::available(connection) {
+                let module = description["source"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim_start_matches("runtime:");
+                let qualified = description["qualifiedName"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim_end_matches(".__init__");
+                let op = format!("operation.{module}.{qualified}");
+                if let Ok((items, _)) = host_operations::list(connection)
+                    && let Some(item) = items.into_iter().find(|v| v["methodId"] == op)
+                {
+                    description["relatedOperation"] = item;
+                }
+            }
             return Ok(description);
         }
         if let Some(binding) = mapped_contract(id) {
@@ -1130,18 +1213,84 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
     }
     // 显式查本体时无需先读设置、任务和应用。跨目录搜索时业务条目在前，分别保留版本。
     let runtime_only = name == "api.search" && args["group"] == "runtime";
-    let (status, methods) = if runtime_only {
+    let operations_only = name == "api.search" && args["group"] == "operations";
+    let collection_only = name == "api.search"
+        && host_operations::collections()
+            .iter()
+            .any(|s| Some(s.as_str()) == args["group"].as_str());
+    let mut scan_errors = Vec::new();
+    let (status, mut methods) = if runtime_only || operations_only || collection_only {
         (Value::Null, Vec::new())
     } else {
-        catalog(connection)?
+        match catalog(connection) {
+            Ok(catalog) => catalog,
+            Err(error)
+                if name == "api.search"
+                    && matches!(args["group"].as_str(), None | Some("" | "host")) =>
+            {
+                scan_errors.push(error);
+                (Value::Null, Vec::new())
+            }
+            Err(error) => return Err(error),
+        }
     };
     if name == "api.search" {
         let query = args["query"].as_str().unwrap_or("").to_lowercase();
-        let group = args["group"].as_str().unwrap_or("");
+        let group = args["group"]
+            .as_str()
+            .filter(|g| *g != "host")
+            .unwrap_or("");
+        if collection_only || group.is_empty() {
+            for collection in host_operations::collections()
+                .iter()
+                .filter(|s| group.is_empty() || *s == group)
+            {
+                match host_operations::members(connection, collection) {
+                    Ok(mut rows) => methods.append(&mut rows),
+                    Err(err) if collection_only => return Err(err),
+                    Err(err) => scan_errors.push(format!("{collection}：{err}")),
+                }
+            }
+        }
+        if group.is_empty() && host_operations::enabled() && !host_operations::available(connection)
+        {
+            scan_errors.push(
+                "当前连接没有同进程的操作后台。应用和字段仍可查询，后台操作目录未读取。".to_owned(),
+            );
+        }
+        if operations_only || (group.is_empty() && host_operations::available(connection)) {
+            match host_operations::list(connection) {
+                Ok((mut operations, failed)) => {
+                    if failed > 0 {
+                        scan_errors.push(format!("宿主报告 {failed} 个模块扫描失败。"))
+                    }
+                    methods.append(&mut operations);
+                    methods.push(json!({"methodId":"operation.status","group":"operations","displayName":"操作执行状态",
+                        "summary":"按本次启动时间核对后台操作、节点和失败原因。","effect":"readOnly","executionMode":"api.read","callable":true}));
+                }
+                Err(error) if operations_only => return Err(error),
+                Err(error) => scan_errors.push(error),
+            }
+        }
+        if group.is_empty() {
+            methods.retain(|m| {
+                m.get("tool").is_none() || m.get("taskId").is_some() || m.get("appId").is_some()
+            });
+            methods.sort_by_key(|m| match m["group"].as_str() {
+                Some("tasks") => 0,
+                Some("operations") => 1,
+                Some("workflows" | "schedules") => 2,
+                Some("settings") => 3,
+                _ => 4,
+            });
+        }
         let filtered: Vec<_> = methods
             .into_iter()
             .filter(|method| {
                 (group.is_empty() || method["group"] == group)
+                    && !(group == "tasks"
+                        && method.get("appId").is_none()
+                        && method.get("taskId").is_none())
                     && format!(
                         "{} {} {}",
                         method["methodId"], method["displayName"], method["summary"]
@@ -1160,6 +1309,8 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
                 let mut item = method.clone();
                 item.as_object_mut().unwrap().remove("setting");
                 item.as_object_mut().unwrap().remove("inputSchema");
+                item.as_object_mut().unwrap().remove("parameters");
+                item.as_object_mut().unwrap().remove("sourceGuide");
                 item
             })
             .collect();
@@ -1203,7 +1354,7 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
             version
         };
         return Ok(
-            json!({"items":items,"total":total,"offset":offset,"limit":limit,"nextOffset":(offset+limit<total).then_some(offset+limit),"catalogVersion":exposed_version,"runtimeCatalogVersion":runtime_version,"partial":!runtime_error.is_null(),"runtimeError":runtime_error}),
+            json!({"items":items,"total":total,"offset":offset,"limit":limit,"nextOffset":(offset+limit<total).then_some(offset+limit),"catalogVersion":exposed_version,"runtimeCatalogVersion":runtime_version,"partial":!runtime_error.is_null()||!scan_errors.is_empty(),"runtimeError":runtime_error,"scanErrors":scan_errors}),
         );
     }
     let id = args["methodId"]
