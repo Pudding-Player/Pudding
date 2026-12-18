@@ -437,7 +437,10 @@ public:
             Flag(result, L"rawArguments", true);
         }
         schema.Insert(L"properties", properties); schema.Insert(L"required", required);
-        result.Insert(L"inputSchema", schema); result.Insert(L"parameters", parameters);
+        result.Insert(L"namedInputSchema", schema);
+        auto rawSchema=Object::Parse(LR"({"type":"object","properties":{"$args":{"type":"array"},"$kwargs":{"type":"object"}},"anyOf":[{"required":["$args"]},{"required":["$kwargs"]}],"additionalProperties":false})");
+        Object combined; Array forms; forms.Append(schema); forms.Append(rawSchema); combined.Insert(L"anyOf",forms);
+        result.Insert(L"inputSchema", combined); result.Insert(L"parameters", parameters);
         return result;
     }
     Object ApiField(Obj owner, const std::string& name, Obj value) {
@@ -460,9 +463,12 @@ public:
         Text(contract, L"contractFingerprint", fingerprint.str());
         return contract;
     }
-    Obj ReadApiField(Obj owner, const std::string& name) {
+    Obj ReadApiField(Obj owner, const std::string& name, bool evaluate = false) {
         auto value=ApiChild(owner,name);
-        if(value){auto contract=ApiField(owner,name,value);if(!contract.GetNamedBoolean(L"directData",false))throw std::invalid_argument("字段需要正式读取契约");inc(value);}
+        if(value){auto contract=ApiField(owner,name,value);if(!contract.GetNamedBoolean(L"directData",false)) {
+            if (!evaluate || TypeName(value) != "property" || ApiClass(owner)) throw std::invalid_argument("字段没有可求值的读取契约");
+            value=attr(owner,name.c_str());
+        } else inc(value);}
         if (!value) { clear(); throw std::runtime_error("宿主字段读取失败"); }
         return value;
     }
@@ -479,11 +485,15 @@ public:
         std::ostringstream text; text << value; return text.str();
     }
     void WriteApiField(Obj owner, const std::string& name, json::IJsonValue value, const ObjectResolver& resolve) {
-        auto current = Own(ReadApiField(owner, name));
+        auto current = Own(ReadApiField(owner, name, true));
         auto replacement = ApiArgument(value, resolve);
         if (Is(current.get(), floatType) && value.ValueType() == json::JsonValueType::Number) replacement = Own(newDouble(value.GetNumber()));
         auto status=Is(owner,dictType)?setString(owner,name.c_str(),replacement.get()):setAttr?setAttr(owner,name.c_str(),replacement.get()):-1;
         if (status < 0) { clear(); throw std::runtime_error("宿主字段写入失败"); }
+        for (auto* cache : {&apiClassDictionaries,&apiObjectDictionaries}) {
+            auto found=cache->find(owner);
+            if (found!=cache->end()) {dec(found->second);cache->erase(found);}
+        }
     }
     void VisitApi(Obj root, const Object& selector, const ApiVisitor& visitor,
                   std::map<Obj, bool>& visited, unsigned depth = 0) {
@@ -574,10 +584,13 @@ public:
         auto contract = ApiContract(owner, name); auto callable = ApiCallable(owner, name);
         if (!callable || !contract.Size()) throw std::invalid_argument("宿主方法已变化");
         Array positional; Object keywords;
-        if (contract.GetNamedBoolean(L"rawArguments", false)) {
+        if (arguments.HasKey(L"$args") || arguments.HasKey(L"$kwargs")) {
+            for (auto entry : arguments) if (entry.Key()!=L"$args" && entry.Key()!=L"$kwargs") throw std::invalid_argument("原始参数不能混用命名形式");
+            positional=arguments.GetNamedArray(L"$args",Array{}); keywords=arguments.GetNamedObject(L"$kwargs",Object{});
+        } else if (contract.GetNamedBoolean(L"rawArguments", false)) {
             positional = arguments.GetNamedArray(L"args", Array{}); keywords = arguments.GetNamedObject(L"kwargs", Object{});
         } else {
-            auto schema = contract.GetNamedObject(L"inputSchema");
+            auto schema = contract.GetNamedObject(L"namedInputSchema");
             auto properties = schema.GetNamedObject(L"properties");
             for (auto entry : arguments) if (!properties.HasKey(entry.Key())) throw std::invalid_argument("参数不在当前方法签名内");
             for (auto required : schema.GetNamedArray(L"required")) if (!arguments.HasKey(required.GetString())) throw std::invalid_argument("缺少宿主方法的必填参数");

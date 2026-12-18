@@ -196,6 +196,8 @@ foreach ($id in $Plugin) {
         if ($item.PSObject.Properties['provider'] -and $name -eq $item.provider.executable) {
             $providerSource = Join-Path (Join-Path $root $item.path) (Split-Path -Parent $item.provider.build)
             Assert-NoLink $providerSource
+            # Rust 提供者通过 IPC 装载独立 DLL，不编译 C++ 桥；两份载荷各自校验输入时间。
+            if (Test-Path -LiteralPath (Join-Path $providerSource 'Cargo.toml') -PathType Leaf) { $nativeSource = $null }
             $providerInputs = @(Get-ChildItem -LiteralPath $providerSource -Recurse -File |
                 Where-Object { $_.Extension -in @('.rs', '.toml', '.lock', '.cmd', '.cpp', '.hpp', '.h', '.json') } |
                 Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1)

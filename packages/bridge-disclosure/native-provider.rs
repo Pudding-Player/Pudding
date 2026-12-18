@@ -41,6 +41,9 @@ fn rejected_versions() -> &'static Mutex<Vec<String>> {
 }
 
 fn mutating_path(path: &str) -> bool {
+    if matches!(path, "/runtime/catalog" | "/runtime/describe" | "/runtime/read") {
+        return false;
+    }
     if path == profile_text("stopPath") {
         return true;
     }
@@ -117,7 +120,7 @@ impl Connection {
                 return Err("当前宿主未返回可核对的目录版本，操作未提交。".into());
             }
             for field in ["catalogHash", "catalogVersion"] {
-                if args[field].is_string() && args[field] != version {
+                if !path.starts_with("/runtime/") && args[field].is_string() && args[field] != version {
                     INPUT_REJECTED.with(|rejected| rejected.set(true));
                     return Err("业务参数中的目录版本与当前宿主不一致，未提交；请使用本次宿主目录返回的版本，不使用统一 API 目录版本替代。".into());
                 }
@@ -656,16 +659,7 @@ fn decorate_runtime(item: &mut Value, detail: bool) {
         host_operations::supplement(item, entry, detail)
     }
     if let Some(binding) = mapped_contract(&id) {
-        if detail {
-            item["hostInputSchema"] = item["inputSchema"].clone();
-            item["inputSchema"] = binding["inputSchema"].clone();
-        }
-        item["tool"] = binding["tool"].clone();
-        item["effect"] = binding["effect"].clone();
-        item["callable"] = json!(true);
-        item["summary"] = binding["summary"].clone();
-        item["transport"] = json!("business");
-        item.as_object_mut().unwrap().remove("unavailableReason");
+        item["relatedBusinessCall"] = binding;
     }
     item["executionMode"] = json!(if item["callable"] != true {
         "metadata"
@@ -690,9 +684,10 @@ fn decorate_runtime(item: &mut Value, detail: bool) {
 fn add_guide(item: &mut Value) {
     let read = item["effect"] == "readOnly";
     let mut fields = Vec::new();
-    if let Some(props) = item["inputSchema"]["properties"].as_object() {
+    let schema = item.get("namedInputSchema").unwrap_or(&item["inputSchema"]);
+    if let Some(props) = schema["properties"].as_object() {
         for (name, prop) in props {
-            let required = item["inputSchema"]["required"]
+            let required = schema["required"]
                 .as_array()
                 .is_some_and(|a| a.iter().any(|v| v == name));
             fields.push(json!({"name":name,"required":required,"constraint":prop}));
@@ -713,54 +708,6 @@ fn add_guide(item: &mut Value) {
         "受理与执行结果分开核对。只按本次实例、作业标识和时间确认结果，未知时不要重复提交。"
     };
     item["guide"] = json!({"purpose":item["summary"],"sourceReference":source,"parameters":fields,"verification":reason});
-}
-
-fn mapped_call(connection: &Connection, binding: &Value, mut args: Value) -> Result<Value> {
-    let tool = binding["tool"].as_str().ok_or("没有业务操作映射。")?;
-    let mode = binding["mode"].as_str().unwrap_or("");
-    match mode {
-        "run" | "stop" => args["method"] = json!(mode),
-        "state" | "stop?" | "running?" | "pause?" => {
-            let reply = bridge_call(connection, tool, &json!({"fields":["context.state"]}))?;
-            let state = reply["values"]["context.state"]
-                .as_str()
-                .filter(|v| matches!(*v, "stop" | "running" | "pause"))
-                .ok_or("运行状态缺失或无法识别。")?;
-            let value = if mode == "state" {
-                json!(match state {
-                    "stop" => "空闲",
-                    "pause" => "暂停中",
-                    _ => "运行中",
-                })
-            } else {
-                json!(state == mode.trim_end_matches('?'))
-            };
-            return Ok(json!({"value":value,"state":state}));
-        }
-        "appName" | "registered" | "standalone" | "internalApp" | "needNotify" => {
-            let reply = bridge_call(connection, tool, &json!({"includeInternal":true}))?;
-            let apps = reply["apps"].as_array().ok_or("宿主未返回应用注册表。")?;
-            if reply["total"].as_u64() != Some(apps.len() as u64) {
-                return Err("应用注册表不完整。".into());
-            }
-            let target = apps.iter().find(|app| app["appId"] == args["appId"]);
-            let value = match (mode, target) {
-                ("registered", _) => json!(target.is_some()),
-                ("appName", Some(t)) if t["appName"].is_string() => t["appName"].clone(),
-                ("appName", _) => return Err("没有找到该应用的注册名称。".into()),
-                (_, None) => json!(false),
-                ("standalone", Some(t)) => {
-                    json!(!t["internalApp"].as_bool().ok_or("缺少内部应用标识。")?)
-                }
-                (_, Some(t)) => json!(t[mode].as_bool().ok_or("缺少应用标识。")?),
-            };
-            return Ok(
-                json!({"appId":args["appId"],"value":value,"catalogHash":reply["catalogHash"]}),
-            );
-        }
-        _ => {}
-    }
-    bridge_call(connection, tool, &args)
 }
 
 fn registered_directory(name: &str, args: &Value, definitions: &Value) -> Result<Value> {
@@ -800,19 +747,8 @@ fn registered_directory(name: &str, args: &Value, definitions: &Value) -> Result
 fn invoke_tool(properties: Value) -> Value {
     let definitions: Vec<Value> = serde_json::from_str(TOOLS).expect("工具契约");
     let manifest: Value = serde_json::from_str(MANIFEST).expect("插件策略");
-    let mut choices = Vec::new();
+    let mut choices = vec![json!({"pattern":r"^runtime\..+"})];
     let mut conditions = Vec::new();
-    for id in bindings().keys() {
-        let contract = mapped_contract(id).expect("本体映射无效");
-        if contract["effect"] == "readOnly" {
-            continue;
-        }
-        choices.push(json!({"const":id}));
-        conditions.push(
-            json!({"if":{"properties":{"methodId":{"const":id}},"required":["methodId"]},
-            "then":{"properties":{"arguments":contract["inputSchema"]}}}),
-        );
-    }
     for definition in definitions {
         let name = definition["name"].as_str().expect("工具名");
         if matches!(
@@ -1186,30 +1122,22 @@ fn api(connection: &Connection, name: &str, args: &Value) -> Result<Value> {
             }
             return Ok(description);
         }
-        if let Some(binding) = mapped_contract(id) {
-            let read = binding["effect"] == "readOnly";
-            if read != (name == "api.read") {
-                return Err("调用入口与该业务操作的读写类别不符。".into());
-            }
-            if !read && args["catalogVersion"] != description["catalogVersion"] {
-                return Err("本体版本已变化，操作未提交。".into());
-            }
-            let arguments = args.get("arguments").cloned().unwrap_or(json!({}));
-            validate_input(&binding["inputSchema"], &arguments)?;
-            return mapped_call(connection, &binding, arguments);
+        if description["callable"] != true {
+            return Err("当前本体成员没有可调用契约。".into());
         }
-        if name != "api.read"
-            || description["callable"] != true
-            || description["effect"] != "readOnly"
-        {
-            return Err("本体目录保留完整发现；执行和保存必须使用已核对的业务接口。".into());
+        let read = description["effect"] == "readOnly";
+        if read != (name == "api.read") {
+            return Err("读写入口与当前本体成员契约不符。".into());
+        }
+        if !read && args["catalogVersion"] != description["catalogVersion"] {
+            return Err("本体版本已变化，操作未提交。".into());
         }
         let arguments = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
         if !arguments.is_object() {
             return Err("arguments 必须是对象。".into());
         }
         validate_input(&description["inputSchema"], &arguments)?;
-        return connection.request("/runtime/read",&json!({"methodId":id,"catalogVersion":description["catalogVersion"],"arguments":arguments}),Duration::from_secs(35));
+        return connection.request(if read {"/runtime/read"} else {"/runtime/invoke"},&json!({"methodId":id,"catalogVersion":description["catalogVersion"],"arguments":arguments}),Duration::from_secs(35));
     }
     // 显式查本体时无需先读设置、任务和应用。跨目录搜索时业务条目在前，分别保留版本。
     let runtime_only = name == "api.search" && args["group"] == "runtime";
@@ -1657,7 +1585,6 @@ mod tests {
             "tool.status",
             "tool.config.read",
             "setting.sample.get",
-            "runtime.any.method",
         ] {
             assert!(
                 validate_input(
