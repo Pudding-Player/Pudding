@@ -30,7 +30,7 @@
       "id": "march7th",
       "repository": "https://github.com/Pudding-Player/Pudding-March7th-Bridge.git",
       "path": "bridges/march7th",
-      "revision": "96ea1fb355227adc5ef08f074209f7c4941749b7",
+      "revision": "f78d9e92f0804889ee93d99a278424272e984380",
       "bundled": false,
       "binaries": [
         "march7th_bridge.dll",
@@ -48,7 +48,7 @@
       "id": "zzz",
       "repository": "https://github.com/Pudding-Player/Pudding-ZZZ-Bridge.git",
       "path": "bridges/zzz",
-      "revision": "6fe85e305005287564c6fa41262c5309d949aecd",
+      "revision": "e569f71afef426f10433565828da559003e7c078",
       "bundled": false,
       "binaries": [
         "zzz_bridge.dll",
@@ -66,9 +66,11 @@
       "id": "maaend",
       "repository": "https://github.com/Pudding-Player/Pudding-MAAEnd-Bridge.git",
       "path": "bridges/maaend",
-      "revision": "7c53389bcd79eac92bcf9349964d91573dde7c13",
+      "revision": "dc54861ebdd7e1b4fdeff06ac1a7b7dba7b4b1b2",
       "bundled": false,
-      "binaries": ["pudding-maaend-direct.exe"],
+      "binaries": [
+        "pudding-maaend-direct.exe"
+      ],
       "enabled": true,
       "build": "plugins/maaend/direct/build.cmd",
       "provider": {
