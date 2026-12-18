@@ -47,6 +47,51 @@ for (const id of plugins) {
   const bridge = bridgeLock.bridges.find((item) => item.id === id);
   if (!bridge) throw new Error("Unknown adapter: " + id);
   const base = resolve(root, bridge.path, "plugins", id);
+  if (id === "maaend") {
+    // 生产构建复用桥仓已提交的契约；本机存在上游源码时同时检查来源是否漂移。
+    const fields = JSON.parse(
+      readFileSync(
+        resolve(base, "direct/generated/config-fields.json"),
+        "utf8",
+      ),
+    );
+    const version = createHash("sha256")
+      .update(
+        JSON.stringify({ sources: fields.sources, fields: fields.fields }),
+      )
+      .digest("hex");
+    const header = readFileSync(
+      resolve(base, "direct/generated/config_fields.hpp"),
+      "utf8",
+    );
+    const compiled = [...header.matchAll(/R"CFG\(([\s\S]*?)\)CFG"/g)]
+      .map((match) => match[1])
+      .join("");
+    if (
+      fields.version !== version ||
+      !header.includes('kMaaConfigVersion="' + version + '";') ||
+      compiled !== JSON.stringify(fields.fields)
+    )
+      throw Error("MaaEnd 设置契约与编译输入不一致，请重新生成");
+    const upstream = resolve(
+      process.env.PUDDING_MXU_SOURCE ||
+        resolve(root, "test/local-adapters/maaend/mxu-source"),
+    );
+    if (existsSync(upstream))
+      for (const [path, expected] of Object.entries(fields.sources)) {
+        if (
+          createHash("sha256")
+            .update(
+              readFileSync(resolve(upstream, path), "utf8").replace(
+                /\r\n/g,
+                "\n",
+              ),
+            )
+            .digest("hex") !== expected
+        )
+          throw Error("MaaEnd 设置来源已变化，请重新生成：" + path);
+      }
+  }
   const manifest = JSON.parse(readFileSync(pluginManifestFile(base), "utf8"));
   const tools = JSON.parse(
     readFileSync(resolve(base, "bridge/tools.json"), "utf8"),

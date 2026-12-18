@@ -40,6 +40,14 @@ if (
 }
 // 仅登记能够通过当前宿主正式服务完成的语义，原始命令名不作为请求地址。
 const connected = new Set([
+  "maa_load_resource",
+  "maa_post_click",
+  "maa_get_cached_image",
+  "maa_screenshot_subscribe",
+  "maa_screenshot_unsubscribe",
+  "get_os",
+  "get_exe_dir",
+  "get_data_dir",
   "pending_focus",
   "get_all_logs",
   "maa_connect_controller",
@@ -114,6 +122,7 @@ function schema(type) {
   return { "x-rust-type": type };
 }
 const readOnly = new Set([
+  "maa_get_cached_image",
   "get_config_snapshot",
   "maa_get_all_states",
   "maa_get_instance_state",
@@ -194,40 +203,50 @@ for (const command of names) {
   const scan = command.name.startsWith("maa_find_");
   const plan = command.name === "maa_connect_controller";
   const logs = command.name === "get_all_logs";
-  const adapted = plan
+  const load = command.name === "maa_load_resource";
+  const adapted = load
     ? {
         type: "object",
-        required: ["planId"],
         additionalProperties: false,
+        required: ["instanceId"],
         properties: {
-          planId: {
-            type: "string",
-            minLength: 16,
-            maxLength: 128,
-            description:
-              "host.prepare 核对现有空闲实例和窗口缓存后签发的控制器连接计划，仅使用一次",
-          },
+          instanceId: { type: "string", pattern: "^[A-Za-z0-9_-]{1,128}$" },
         },
       }
-    : logs
+    : plan
       ? {
           type: "object",
+          required: ["planId"],
           additionalProperties: false,
           properties: {
-            instanceId: {
+            planId: {
               type: "string",
-              pattern: "^[A-Za-z0-9_-]{1,128}$",
-              description: "仅查询某个实例，省略时按实例分组",
-            },
-            limit: {
-              type: "integer",
-              minimum: 1,
-              maximum: 100,
-              description: "每个实例取最近多少条，默认 20",
+              minLength: 16,
+              maxLength: 128,
+              description:
+                "host.prepare 核对现有空闲实例和窗口缓存后签发的控制器连接计划，仅使用一次",
             },
           },
         }
-      : undefined;
+      : logs
+        ? {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              instanceId: {
+                type: "string",
+                pattern: "^[A-Za-z0-9_-]{1,128}$",
+                description: "仅查询某个实例，省略时按实例分组",
+              },
+              limit: {
+                type: "integer",
+                minimum: 1,
+                maximum: 100,
+                description: "每个实例取最近多少条，默认 20",
+              },
+            },
+          }
+        : undefined;
   const equivalent = equivalents[command.name];
   const target =
     equivalent && tools.find((tool) => "tool." + tool.name === equivalent);
@@ -245,6 +264,17 @@ for (const command of names) {
   if (fields.requestId)
     fields.requestId.description =
       "从 pending_focus 返回的当前请求中选择已获用户同意的一项";
+  if (fields.subscriberId)
+    Object.assign(fields.subscriberId, {
+      minLength: 1,
+      maxLength: 96,
+      pattern: "^[A-Za-z0-9_-]+$",
+    });
+  if (fields.intervalMs)
+    Object.assign(fields.intervalMs, { minimum: 100, maximum: 60000 });
+  for (const key of ["x", "y"])
+    if (fields[key])
+      Object.assign(fields[key], { minimum: 0, maximum: 2147483647 });
   methods.push({
     methodId: id,
     displayName: command.name,
@@ -253,6 +283,12 @@ for (const command of names) {
     summary: target
       ? target.description
       : guides[command.name] +
+        (load
+          ? " 本机入口从实例已选资源与控制器声明计算路径，不接受调用方替换路径。"
+          : "") +
+        (command.name === "maa_get_cached_image"
+          ? " 本机入口使用宿主截图端点，缓存为空时由宿主补拍；返回 PNG Base64，不保证截图晚于前一次操作。"
+          : "") +
         (scan
           ? " 本机入口使用宿主默认扫描条件，只返回设备摘要。"
           : plan
