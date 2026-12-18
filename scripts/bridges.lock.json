@@ -68,9 +68,7 @@
       "path": "bridges/maaend",
       "revision": "dc54861ebdd7e1b4fdeff06ac1a7b7dba7b4b1b2",
       "bundled": false,
-      "binaries": [
-        "pudding-maaend-direct.exe"
-      ],
+      "binaries": ["pudding-maaend-direct.exe"],
       "enabled": true,
       "build": "plugins/maaend/direct/build.cmd",
       "provider": {

@@ -308,19 +308,27 @@ const chars = Array.from(catalog),
   chunks = [];
 for (let i = 0; i < chars.length; i += 3000)
   chunks.push('R"MXU(' + chars.slice(i, i + 3000).join("") + ')MXU"');
-const desktopVersion = crypto.createHash("sha256").update(JSON.stringify(desktopMethods)).digest("hex");
+const desktopVersion = crypto
+  .createHash("sha256")
+  .update(JSON.stringify(desktopMethods))
+  .digest("hex");
 const desktopChars = Array.from(JSON.stringify(desktopMethods));
 const desktopChunks = [];
 for (let i = 0; i < desktopChars.length; i += 3000)
-  desktopChunks.push('R"MXU(' + desktopChars.slice(i, i + 3000).join("") + ')MXU"');
+  desktopChunks.push(
+    'R"MXU(' + desktopChars.slice(i, i + 3000).join("") + ')MXU"',
+  );
 fs.writeFileSync(
   path.join(output, "native_commands.hpp"),
   "// 由 MXU 桌面命令注册表与插件业务说明生成。\n#pragma once\ninline constexpr const char* kMaaNativeCommands=\n" +
     chunks.join("\n") +
     ';\ninline constexpr const char* kMaaNativeVersion="' +
     version +
-    '";\ninline constexpr const char* kMaaDesktopCommands=\n' + desktopChunks.join("\n") +
-    ';\ninline constexpr const char* kMaaDesktopVersion="' + desktopVersion + '";\n',
+    '";\ninline constexpr const char* kMaaDesktopCommands=\n' +
+    desktopChunks.join("\n") +
+    ';\ninline constexpr const char* kMaaDesktopVersion="' +
+    desktopVersion +
+    '";\n',
 );
 console.log(
   JSON.stringify({
