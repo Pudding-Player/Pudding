@@ -91,6 +91,27 @@ for (const id of plugins) {
         )
           throw Error("MaaEnd 设置来源已变化，请重新生成：" + path);
       }
+    const maafw = JSON.parse(
+      readFileSync(resolve(base, "bridge/generated/maafw-api.json"), "utf8"),
+    );
+    const maafwVersion = createHash("sha256")
+      .update(JSON.stringify(maafw.methods))
+      .digest("hex");
+    const maafwHeader = readFileSync(
+      resolve(base, "bridge/generated/maafw_api.hpp"),
+      "utf8",
+    );
+    const maafwCompiled = [...maafwHeader.matchAll(/R"MFW\(([\s\S]*?)\)MFW"/g)]
+      .map((match) => match[1])
+      .join("");
+    if (
+      !Array.isArray(maafw.methods) ||
+      maafw.methods.length !== 264 ||
+      maafw.catalogVersion !== maafwVersion ||
+      !maafwHeader.includes('kMaaFwApiVersion="' + maafwVersion + '";') ||
+      maafwCompiled !== JSON.stringify(maafw.methods)
+    )
+      throw Error("MaaEnd MaaFramework 接口契约与编译输入不一致，请重新生成");
   }
   const manifest = JSON.parse(readFileSync(pluginManifestFile(base), "utf8"));
   const tools = JSON.parse(

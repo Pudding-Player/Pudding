@@ -78,6 +78,12 @@ const connected = new Set([
   "maa_stop_agent",
   "clear_instance_logs",
   "clear_run_history",
+  "register_log_secrets",
+  "maa_override_pipeline",
+  "push_log",
+  "run_pretask",
+  "set_pre_action_stop",
+  "restart_as_admin",
 ]);
 const equivalents = {
   maa_run_task: "tool.invoke",
@@ -204,49 +210,76 @@ for (const command of names) {
   const plan = command.name === "maa_connect_controller";
   const logs = command.name === "get_all_logs";
   const load = command.name === "maa_load_resource";
-  const adapted = load
+  const pushLog = command.name === "push_log";
+  const adapted = pushLog
     ? {
         type: "object",
         additionalProperties: false,
-        required: ["instanceId"],
+        required: ["instanceId", "entry"],
         properties: {
           instanceId: { type: "string", pattern: "^[A-Za-z0-9_-]{1,128}$" },
-        },
-      }
-    : plan
-      ? {
-          type: "object",
-          required: ["planId"],
-          additionalProperties: false,
-          properties: {
-            planId: {
-              type: "string",
-              minLength: 16,
-              maxLength: 128,
-              description:
-                "host.prepare 核对现有空闲实例和窗口缓存后签发的控制器连接计划，仅使用一次",
-            },
-          },
-        }
-      : logs
-        ? {
+          entry: {
             type: "object",
             additionalProperties: false,
+            required: ["id", "timestamp", "type", "message"],
             properties: {
-              instanceId: {
-                type: "string",
-                pattern: "^[A-Za-z0-9_-]{1,128}$",
-                description: "仅查询某个实例，省略时按实例分组",
+              id: { type: "string", maxLength: 512 },
+              timestamp: { type: "string", maxLength: 128 },
+              type: { type: "string", maxLength: 64 },
+              message: { type: "string", maxLength: 200000 },
+              html: {
+                anyOf: [
+                  { type: "string", maxLength: 200000 },
+                  { type: "null" },
+                ],
               },
-              limit: {
-                type: "integer",
-                minimum: 1,
-                maximum: 100,
-                description: "每个实例取最近多少条，默认 20",
+            },
+          },
+        },
+      }
+    : load
+      ? {
+          type: "object",
+          additionalProperties: false,
+          required: ["instanceId"],
+          properties: {
+            instanceId: { type: "string", pattern: "^[A-Za-z0-9_-]{1,128}$" },
+          },
+        }
+      : plan
+        ? {
+            type: "object",
+            required: ["planId"],
+            additionalProperties: false,
+            properties: {
+              planId: {
+                type: "string",
+                minLength: 16,
+                maxLength: 128,
+                description:
+                  "host.prepare 核对现有空闲实例和窗口缓存后签发的控制器连接计划，仅使用一次",
               },
             },
           }
-        : undefined;
+        : logs
+          ? {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                instanceId: {
+                  type: "string",
+                  pattern: "^[A-Za-z0-9_-]{1,128}$",
+                  description: "仅查询某个实例，省略时按实例分组",
+                },
+                limit: {
+                  type: "integer",
+                  minimum: 1,
+                  maximum: 100,
+                  description: "每个实例取最近多少条，默认 20",
+                },
+              },
+            }
+          : undefined;
   const equivalent = equivalents[command.name];
   const target =
     equivalent && tools.find((tool) => "tool." + tool.name === equivalent);

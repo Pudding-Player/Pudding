@@ -66,11 +66,16 @@
       "id": "maaend",
       "repository": "https://github.com/Pudding-Player/Pudding-MAAEnd-Bridge.git",
       "path": "bridges/maaend",
-      "revision": "70d771af5c1993c86f2937e717ac31e78cbdbf28",
+      "revision": "dcc90f4bb2adf423f7bae37a6a6c4d905dda984c",
       "bundled": false,
-      "binaries": ["pudding-maaend-direct.exe"],
+      "binaries": [
+        "pudding-maaend-direct.exe",
+        "maaend_bridge.dll",
+        "maaend_injector.exe"
+      ],
       "enabled": true,
-      "build": "plugins/maaend/direct/build.cmd",
+      "build": "plugins/maaend/bridge/build.cmd",
+      "buildArguments": ["--production"],
       "provider": {
         "build": "plugins/maaend/direct/build.cmd",
         "executable": "pudding-maaend-direct.exe",
