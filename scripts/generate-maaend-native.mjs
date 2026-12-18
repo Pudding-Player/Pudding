@@ -153,7 +153,6 @@ const readOnly = new Set([
   "local_file_exists",
 ]);
 const methods = [];
-const desktopMethods = [];
 for (const command of names) {
   const relative = `src-tauri/src/commands/${command.module}.rs`,
     text = fs.readFileSync(path.join(source, relative), "utf8");
@@ -192,17 +191,6 @@ for (const command of names) {
     required,
     additionalProperties: false,
   };
-  desktopMethods.push({
-    methodId: "desktop." + command.name,
-    displayName: command.name,
-    group: command.module,
-    effect: readOnly.has(command.name) ? "readOnly" : "hostCommand",
-    summary: guides[command.name],
-    callable: true,
-    source: relative + ":" + text.slice(0, match.index).split("\n").length,
-    inputSchema: original,
-    returnType: returns,
-  });
   const scan = command.name.startsWith("maa_find_");
   const plan = command.name === "maa_connect_controller";
   const logs = command.name === "get_all_logs";
@@ -298,7 +286,6 @@ const data = {
   }).trim(),
   catalogVersion: version,
   methods,
-  desktopMethods,
 };
 fs.writeFileSync(
   path.join(output, "native-commands.json"),
@@ -308,26 +295,12 @@ const chars = Array.from(catalog),
   chunks = [];
 for (let i = 0; i < chars.length; i += 3000)
   chunks.push('R"MXU(' + chars.slice(i, i + 3000).join("") + ')MXU"');
-const desktopVersion = crypto
-  .createHash("sha256")
-  .update(JSON.stringify(desktopMethods))
-  .digest("hex");
-const desktopChars = Array.from(JSON.stringify(desktopMethods));
-const desktopChunks = [];
-for (let i = 0; i < desktopChars.length; i += 3000)
-  desktopChunks.push(
-    'R"MXU(' + desktopChars.slice(i, i + 3000).join("") + ')MXU"',
-  );
 fs.writeFileSync(
   path.join(output, "native_commands.hpp"),
   "// 由 MXU 桌面命令注册表与插件业务说明生成。\n#pragma once\ninline constexpr const char* kMaaNativeCommands=\n" +
     chunks.join("\n") +
     ';\ninline constexpr const char* kMaaNativeVersion="' +
     version +
-    '";\ninline constexpr const char* kMaaDesktopCommands=\n' +
-    desktopChunks.join("\n") +
-    ';\ninline constexpr const char* kMaaDesktopVersion="' +
-    desktopVersion +
     '";\n',
 );
 console.log(

@@ -66,7 +66,7 @@
       "id": "maaend",
       "repository": "https://github.com/Pudding-Player/Pudding-MAAEnd-Bridge.git",
       "path": "bridges/maaend",
-      "revision": "dc54861ebdd7e1b4fdeff06ac1a7b7dba7b4b1b2",
+      "revision": "f6fd3c12944778981aa05e36a03c587af3374978",
       "bundled": false,
       "binaries": ["pudding-maaend-direct.exe"],
       "enabled": true,
