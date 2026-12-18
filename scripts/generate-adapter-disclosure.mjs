@@ -112,6 +112,42 @@ for (const id of plugins) {
       maafwCompiled !== JSON.stringify(maafw.methods)
     )
       throw Error("MaaEnd MaaFramework 接口契约与编译输入不一致，请重新生成");
+    const nativeCommands = JSON.parse(
+      readFileSync(
+        resolve(base, "direct/generated/native-commands.json"),
+        "utf8",
+      ),
+    );
+    const hostMethods = nativeCommands.methods
+      .filter((method) => method.bridgeRuntime)
+      .map((method) => ({
+        methodId: method.methodId,
+        name: method.displayName,
+        displayName: method.displayName,
+        group: method.group,
+        effect: method.effect,
+        summary: method.summary,
+        inputSchema: method.inputSchema,
+        returnType: method.returnType,
+        source: method.source,
+        bridgeRuntime: true,
+      }));
+    const hostVersion = createHash("sha256")
+      .update(JSON.stringify(hostMethods))
+      .digest("hex");
+    const hostHeader = readFileSync(
+      resolve(base, "bridge/generated/host_commands.hpp"),
+      "utf8",
+    );
+    const hostCompiled = [...hostHeader.matchAll(/R"HOST\(([\s\S]*?)\)HOST"/g)]
+      .map((match) => match[1])
+      .join("");
+    if (
+      hostMethods.length !== 57 ||
+      !hostHeader.includes('kMaaHostCommandsVersion="' + hostVersion + '";') ||
+      hostCompiled !== JSON.stringify(hostMethods)
+    )
+      throw Error("MaaEnd 宿主命令适配契约与编译输入不一致，请重新生成");
   }
   const manifest = JSON.parse(readFileSync(pluginManifestFile(base), "utf8"));
   const tools = JSON.parse(

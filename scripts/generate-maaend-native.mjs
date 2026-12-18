@@ -342,6 +342,23 @@ for (const command of names) {
     returnType: returns,
   });
 }
+for (const method of methods) {
+  if (!method.callable) method.bridgeRuntime = true;
+}
+const hostMethods = methods
+  .filter((method) => method.bridgeRuntime)
+  .map((method) => ({
+    methodId: method.methodId,
+    name: method.displayName,
+    displayName: method.displayName,
+    group: method.group,
+    effect: method.effect,
+    summary: method.summary,
+    inputSchema: method.inputSchema,
+    returnType: method.returnType,
+    source: method.source,
+    bridgeRuntime: true,
+  }));
 const version = crypto
   .createHash("sha256")
   .update(JSON.stringify(methods))
@@ -372,10 +389,30 @@ fs.writeFileSync(
     version +
     '";\n',
 );
+const hostVersion = crypto
+  .createHash("sha256")
+  .update(JSON.stringify(hostMethods))
+  .digest("hex");
+const hostChars = Array.from(JSON.stringify(hostMethods));
+const hostChunks = [];
+for (let i = 0; i < hostChars.length; i += 3000)
+  hostChunks.push('R"HOST(' + hostChars.slice(i, i + 3000).join("") + ')HOST"');
+const hostOutput = path.join(output, "../../bridge/generated");
+fs.mkdirSync(hostOutput, { recursive: true });
+fs.writeFileSync(
+  path.join(hostOutput, "host_commands.hpp"),
+  "// 由 MXU 桌面命令注册表生成，供宿主内注入桥适配未映射的本机命令。\n#pragma once\ninline constexpr const char* kMaaHostCommands=\n" +
+    hostChunks.join("\n") +
+    ';\ninline constexpr const char* kMaaHostCommandsVersion="' +
+    hostVersion +
+    '";\n',
+);
 console.log(
   JSON.stringify({
     commands: methods.length,
+    hostCommands: hostMethods.length,
     catalogVersion: version,
+    hostVersion,
     sourceUnchanged: true,
   }),
 );

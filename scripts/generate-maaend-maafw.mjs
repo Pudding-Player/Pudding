@@ -293,7 +293,7 @@ function classifyParam(fn, param, index, params) {
     type === "MaaCustomRecognitionCallback" ||
     type === "MaaCustomActionCallback"
   )
-    return { kind: "unsupported-callback", hidden: true, unsupported: true };
+    return { kind: "callback-pointer", hidden: true };
 
   if (
     type === "*const ::std::os::raw::c_char" ||
@@ -305,14 +305,14 @@ function classifyParam(fn, param, index, params) {
   if (type === "*mut ::std::os::raw::c_void") {
     if (/^hWnd$/i.test(name)) return { kind: "window-handle" };
     if (name === "controller_arg")
-      return { kind: "unsupported-callback", hidden: true, unsupported: true };
+      return { kind: "callback-pointer", hidden: true };
     throw Error(`未分类的 void* 参数：${fn.name}.${name}`);
   }
   if (
     type === "*const MaaCustomControllerCallbacks" ||
     type === "*mut MaaCustomControllerCallbacks"
   )
-    return { kind: "unsupported-callback", hidden: true, unsupported: true };
+    return { kind: "callback-pointer", hidden: true };
 
   if (INT_KINDS[type]) return { kind: INT_KINDS[type], rustType: type };
 
@@ -703,6 +703,7 @@ function buildMetadata(functions) {
     const required = [];
     const hidden = new Set();
     let unsupported = null;
+    let hasCallback = false;
     let outArray = null;
     for (let index = 0; index < fn.params.length; index++) {
       const raw = fn.params[index];
@@ -712,9 +713,7 @@ function buildMetadata(functions) {
       } catch (error) {
         throw Error(error.message + " @ " + fn.signature);
       }
-      if (classified.unsupported)
-        unsupported =
-          "需要宿主进程内的自定义回调代码，JSON 接口无法提供；请改用 Agent 进程或自定义控制器库。";
+      if (classified.kind === "callback-pointer") hasCallback = true;
       if (classified.kind === "out-array") {
         if (outArray) throw Error("多个输出数组：" + fn.name);
         outArray = {
@@ -754,6 +753,14 @@ function buildMetadata(functions) {
         properties[raw.name] = schema;
         required.push(raw.name);
       }
+    }
+    if (hasCallback) {
+      properties.callback = {
+        type: "object",
+        description:
+          "桥侧回调配置：识别/自定义动作支持 {mode:'http',url:'http://127.0.0.1:端口/路径'} 或 {mode:'fixed',return:true,box:[x,y,w,h],detail:'...'}；自定义控制器仅支持 {mode:'http',url:'...'}。",
+      };
+      required.push("callback");
     }
     for (let index = 0; index < fn.params.length; index++) {
       const raw = fn.params[index];
