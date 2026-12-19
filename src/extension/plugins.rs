@@ -365,7 +365,7 @@ impl PluginManager {
         )
     }
 
-    /// 目录按顺序扫描，先出现的占住 id，重复 id 记失败。
+    /// 目录按顺序扫描，随包插件优先于用户旧副本，其余重复 id 记失败。
     pub fn load(
         &mut self,
         directories: &[PathBuf],
@@ -387,6 +387,7 @@ impl PluginManager {
         connect_external: impl Fn(&str) -> bool,
     ) -> Result<()> {
         let mut ids = HashSet::new();
+        let mut product_ids = HashSet::new();
         for root in directories {
             if !root.exists() {
                 continue;
@@ -419,6 +420,16 @@ impl PluginManager {
                         continue;
                     }
                 };
+                // 独立插件改为随包分发后，旧导入目录仍保留用户文件。
+                // 产品根由配置加载器排在首位，只装载这一份正式实现。
+                if self.product_root.as_ref() == Some(root) {
+                    if is_path_component(&manifest.id) {
+                        product_ids.insert(manifest.id.clone());
+                    }
+                } else if product_ids.contains(&manifest.id) {
+                    log::debug!("插件 {} 使用随包版本，保留用户目录中的旧副本", manifest.id);
+                    continue;
+                }
                 if let Some(replacement) = self.connection_overrides.get(&manifest.id)
                     && let Ok(Some(next)) = read_manifest::<PluginManifest>(replacement)
                     && next.id == manifest.id

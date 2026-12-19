@@ -41,4 +41,6 @@ GitHub Actions 与显式 `--locked` 构建使用锁定 SHA；拒绝未提交的�
 
 构建、暂存和最终输出位置见[输出与数据](development.md#输出与数据)。临时资源只在登记的 target 子目录内；本地配置、令牌、用户数据、宿主工具和开发夹具不进入安装包。
 
+从独立导入插件升级到随包版本时，加载器优先使用产品目录中的同 ID 插件，保留用户目录中的旧文件及数据，不重复启动提供者；其他用户插件之间的重复 ID 仍报告冲突。
+
 UI 更新流程为先在 Pudding-UI 提交并发布，再在主仓更新 packages/ui 的 gitlink 与 pnpm-lock.yaml。CI 的 checkout 初始化子模块，产品构建只使用固定提交。独立 UI 预览的框架包由 [Moduloom](https://github.com/Moduloom/moduloom) 提供，独立预览工作区锁定 Release URL 与完整性校验。
