@@ -85,6 +85,16 @@ GitHub Actions 需要配置 `R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`CLOUD
 4. 每个标签分别提供插件 ZIP、原始上游源码 tar.gz、各自的 SHA-256 文件和 `version.json`。插件包不包含第三方程序、第三方源码或用户数据。全部插件 ZIP、校验文件和版本清单匿名回读核对后，一次提交所选插件索引，再同步 CNB 并回读。源码附件随后单独同步并复核，镜像未就绪时客户端按清单回退到上游固定提交。既有标签和附件不覆盖，后续更新使用新插件版本。上传中断可重跑失败作业。若分发脚本已修订，在原构建产物保留期内填写 `package_run` 续接原运行 ID。工作流要求同一主仓、同一手动工作流、原构建成功、原提交仍在主分支历史中且桥锁定清单不变。
 5. 插件分发不发布 Windows 主程序，不切换 `stable` 或 `test`，不设置主程序 Latest。插件详情中的「检查更新」读取所选插件的版本清单。「查看新版」打开 CNB 发布页。独立插件先停用，再导入新版目录。随包的 BetterGI 使用发布页说明更新。
 
+## 代码签名政策
+
+Pudding 正在准备申请 [SignPath Foundation](https://signpath.org/) 的开源项目签名计划。Pudding 0.4.0 的 Windows 安装包未签名。计划获批并启用后，[SignPath.io](https://signpath.io/) 将免费提供代码签名服务，SignPath Foundation 将提供证书。
+
+- 签名范围仅包括 GitHub 托管运行器从本仓库公开源码构建的 Pudding Windows 主程序和安装器。
+- [项目维护者](https://github.com/orgs/Pudding-Player/people)负责源码提交和外部贡献审核。[组织所有者](https://github.com/orgs/Pudding-Player/people?query=role%3Aowner)逐次批准正式签名请求。参与签名的账户须启用双因素认证。
+- 签名和时间戳验证通过后，再从最终安装包生成 SHA-256 校验文件和发布清单。
+
+各版本安装包见 [GitHub 发布页](https://github.com/Pudding-Player/Pudding/releases)。客户端的数据使用与统计开关见[隐私政策](privacy.md)。
+
 ## Windows 自签名
 
 本机首次执行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-windows.ps1 -Action Initialize`，创建 RSA 3072 / SHA-256 代码签名证书。证书固定保存在当前用户 Windows 证书库 `Cert:\CurrentUser\My`，私钥不可导出，不写入仓库、安装载荷或发布清单。重复执行复用原证书；公开证书导出到 `target/release/Pudding.cer`，仅含公钥。不要删除或重建证书来处理普通构建失败。

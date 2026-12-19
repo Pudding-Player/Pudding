@@ -19,6 +19,13 @@
 3. 在「工具与扩展」启用所需插件，再从软件支持或「设置 → 连接」建立连接。
 4. 使用说明见[官网指南](https://pudding.restless-nh3.com/docs/guide)。
 
+<details>
+<summary>安装时为什么会显示「未知发布者」？</summary>
+
+Pudding 0.4.0 的 Windows 安装包没有数字签名，因此 Windows 可能显示「未知发布者」。如果你不确定安装包的来源，请先取消安装，再从[官网](https://pudding.restless-nh3.com)或 [GitHub 发布页](https://github.com/Pudding-Player/Pudding/releases/latest)重新下载。
+
+</details>
+
 ## 它能做什么
 
 用自然语言提出目标，Pudding 负责检索资料、配置任务、调用工具和核对结果；游戏操作由接入的脚本工具执行。
@@ -63,21 +70,9 @@ pnpm run dist
 - [文档导航](docs/README.md) —— 配置与数据、运行内核、扩展开发、快捷任务、发布与更新
 - [仓库与构建链路](docs/repositories.md) —— 桥仓锁定、本地开发环境与正式构建
 - [BGI 桥说明](https://github.com/Pudding-Player/Pudding-BGI-Bridge/blob/main/bgi-bridge/README.md) &emsp; [宿主契约](docs/bgi/host-contracts.md) &emsp; [配置恢复](docs/bgi/config-recovery.md)
-- [贡献指南](.github/CONTRIBUTING.md) &emsp; [安全说明](.github/SECURITY.md)
-
-## Code signing policy
-
-Pudding 正在准备申请 [SignPath Foundation](https://signpath.org/) 的开源项目签名计划。获批启用后，代码签名由 [SignPath.io](https://signpath.io/) 免费提供，证书由 SignPath Foundation 提供。
-
-- 签名范围为从本仓库公开源码在 GitHub 托管运行器上构建的 Pudding Windows 主程序和安装器。
-- [项目维护者](https://github.com/orgs/Pudding-Player/people)负责源码提交和外部贡献审核，[组织所有者](https://github.com/orgs/Pudding-Player/people?query=role%3Aowner)逐次批准正式签名请求。参与签名的账户须启用双因素认证。
-- 签名和时间戳验证通过后，从最终安装包生成 SHA-256 和发布清单。现有发布的签名状态以下载的文件为准。 [下载 Windows 安装包](https://github.com/Pudding-Player/Pudding/releases/latest)
-- 客户端的数据使用与统计开关见[隐私政策](docs/privacy.md)。
+- [贡献指南](.github/CONTRIBUTING.md) &emsp; [界面组件](https://github.com/Pudding-Player/Pudding-UI)
+- [隐私政策](docs/privacy.md) &emsp; [安全说明](.github/SECURITY.md) &emsp; [代码签名政策](docs/distribution.md#代码签名政策)
 
 ## 许可
 
 本项目以 [GPL v3](LICENSE) 发布，Copyright © 2026 Pudding contributors。BetterGI 等宿主工具、第三方依赖与外部资源是独立项目，分别遵循其原许可与资源使用条件。
-
-## 共享 UI
-
-[Pudding UI](https://github.com/Pudding-Player/Pudding-UI) 独立维护组件源码。主仓在 packages/ui 固定子模块提交，构建时先编译 @pudding/ui，再打包主窗口与托盘。已有检出执行 git submodule update --init packages/ui 获取固定版本。独立预览和 [Moduloom 框架](https://github.com/Moduloom/moduloom) 接入说明见 UI 仓库。
