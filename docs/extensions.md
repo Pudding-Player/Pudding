@@ -346,7 +346,7 @@ PowerShell 命令默认等待进程退出或用户停止。需要限制单条命
 插件拉起的子进程（MCP Server 与 Adapter）共用同一套隔离：
 
 - 清空继承的环境变量（只保留 `PATH`、`SystemRoot`、`WINDIR`、`TEMP`、`TMP`，见[配置与数据存放](./configuration.md)的密钥一节）。
-- 套上带 `KILL_ON_JOB_CLOSE` 与 512 MiB 单进程内存上限的 Windows Job Object。
+- Windows Job Object 保留 `KILL_ON_JOB_CLOSE`。一般插件和工作区子进程的单进程内存上限为 512 MB。产品目录中按 ID 部署、使用包内程序且提供连接控制的桌面插件，其子进程还要加载完整界面和识别库，单进程上限为 4096 MB。此类插件还会接收 Windows 系统盘、程序目录和用户目录变量，其他变量仍默认排除。
 
 ## 大型插件的渐进式披露
 

@@ -650,11 +650,19 @@ impl PluginManager {
                 McpClient::in_process(server, implementation.clone())?
             } else if let Some(entry) = runner {
                 let executable = entry.packaged_file(directory)?;
+                // 仅产品目录中由 ID 定位、且入口在包内的桌面连接插件可以带起完整 GUI。
+                let bundled_desktop = manifest.supports_connection()
+                    && executable.is_some()
+                    && self
+                        .product_root
+                        .as_ref()
+                        .is_some_and(|root| root.join(&manifest.id) == directory);
                 McpClient::start_at(
                     server,
                     Some(directory),
                     executable.as_deref(),
                     self.plugin_data_dir(&manifest.id).as_deref(),
+                    bundled_desktop,
                 )?
             } else {
                 McpClient::start_at(
@@ -662,6 +670,7 @@ impl PluginManager {
                     None,
                     None,
                     self.plugin_data_dir(&manifest.id).as_deref(),
+                    false,
                 )?
             };
             if let Some(instructions) = client.instructions() {

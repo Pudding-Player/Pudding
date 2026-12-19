@@ -1360,14 +1360,22 @@ impl AppController {
     ) -> Result<Value> {
         let result = self.plugin_control(id, action, arguments, false)?;
         if result.get("ok").and_then(Value::as_bool) != Some(true) {
-            return Err(Error::Tool(
-                result
-                    .pointer("/error/message")
-                    .and_then(Value::as_str)
-                    .filter(|message| !message.is_empty())
-                    .unwrap_or("插件控制操作失败。")
-                    .to_string(),
-            ));
+            let message = result
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .filter(|message| !message.is_empty())
+                .unwrap_or("插件控制操作失败。");
+            // 启动请求已发出时，控制工具可能给出带结果状态的结构化失败回执。
+            // 只在连接界面提取可读原因，原始工具回执及重试语义保持不变。
+            if action == "connect"
+                && let Some((_, raw)) = message.split_once("MCP 工具返回失败：")
+                && let Ok(receipt) = serde_json::from_str::<Value>(raw)
+                && let Some(reason) = receipt.pointer("/error/message").and_then(Value::as_str)
+                && !reason.trim().is_empty()
+            {
+                return Err(Error::Tool(reason.to_owned()));
+            }
+            return Err(Error::Tool(message.to_owned()));
         }
         Ok(result.get("value").cloned().unwrap_or(Value::Null))
     }

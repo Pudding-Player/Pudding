@@ -15,6 +15,29 @@ pub fn isolate_environment(command: &mut Command) {
     }
 }
 
+/// Windows 桌面运行库会以这些目录展开已知文件夹和用户配置路径。
+/// 仍按名称筛选，不转发模型、代理或其他应用的凭据。
+#[cfg(windows)]
+pub(crate) fn desktop_directories(command: &mut Command) {
+    for key in [
+        "SystemDrive",
+        "ProgramData",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "CommonProgramFiles",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "PUBLIC",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+}
+
 /// 防止后台子进程打开控制台窗口。
 pub fn hide_console(command: &mut Command) {
     #[cfg(target_os = "windows")]
@@ -35,18 +58,33 @@ pub struct ProcessConstraint {
 /// 把子进程放进 Job 对象：限制内存占用，本进程退出时连同它派生的进程一起终止。
 #[cfg(target_os = "windows")]
 pub fn constrain_process(child: &Child) -> Result<ProcessConstraint> {
-    constrain(child, None)
+    constrain(child, None, false)
+}
+
+/// 桌面软件和它的图形、推理库会继承提供者的单进程额度。
+pub(crate) fn constrain_provider(
+    child: &Child,
+    bundled_desktop: bool,
+) -> Result<ProcessConstraint> {
+    #[cfg(windows)]
+    if bundled_desktop {
+        return constrain(child, None, true);
+    }
+    #[cfg(not(windows))]
+    let _ = bundled_desktop;
+    constrain_process(child)
 }
 
 #[cfg(target_os = "windows")]
 pub(in crate::runtime) fn constrain_workspace_process(child: &Child) -> Result<ProcessConstraint> {
-    constrain(child, crate::runtime::trace::current())
+    constrain(child, crate::runtime::trace::current(), false)
 }
 
 #[cfg(target_os = "windows")]
 fn constrain(
     child: &Child,
     trace: Option<crate::runtime::trace::Trace>,
+    bundled_desktop: bool,
 ) -> Result<ProcessConstraint> {
     use std::os::windows::io::{FromRawHandle, RawHandle};
     use windows_sys::Win32::System::JobObjects::{
@@ -66,7 +104,11 @@ fn constrain(
     let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
     limits.BasicLimitInformation.LimitFlags =
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
-    limits.ProcessMemoryLimit = 512 * 1024 * 1024;
+    limits.ProcessMemoryLimit = if bundled_desktop {
+        4096usize.saturating_mul(1024 * 1024)
+    } else {
+        512 * 1024 * 1024
+    };
     let configured = unsafe {
         SetInformationJobObject(
             job,

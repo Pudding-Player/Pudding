@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::Cell,
     fs,
     io::{self, BufRead, Read, Write},
     net::TcpListener,
@@ -34,6 +35,7 @@ const CONFIG: &str = "bridge.config.json";
 const MAX_INPUT: u64 = 256 * 1024;
 thread_local! { static POSSIBLE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 thread_local! { static INPUT_REJECTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! { static DISCONNECTED: Cell<bool> = const { Cell::new(false) }; }
 
 fn rejected_versions() -> &'static Mutex<Vec<String>> {
     static REJECTED: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
@@ -41,7 +43,10 @@ fn rejected_versions() -> &'static Mutex<Vec<String>> {
 }
 
 fn mutating_path(path: &str) -> bool {
-    if matches!(path, "/runtime/catalog" | "/runtime/describe" | "/runtime/read") {
+    if matches!(
+        path,
+        "/runtime/catalog" | "/runtime/describe" | "/runtime/read"
+    ) {
         return false;
     }
     if path == profile_text("stopPath") {
@@ -120,7 +125,10 @@ impl Connection {
                 return Err("当前宿主未返回可核对的目录版本，操作未提交。".into());
             }
             for field in ["catalogHash", "catalogVersion"] {
-                if !path.starts_with("/runtime/") && args[field].is_string() && args[field] != version {
+                if !path.starts_with("/runtime/")
+                    && args[field].is_string()
+                    && args[field] != version
+                {
                     INPUT_REJECTED.with(|rejected| rejected.set(true));
                     return Err("业务参数中的目录版本与当前宿主不一致，未提交；请使用本次宿主目录返回的版本，不使用统一 API 目录版本替代。".into());
                 }
@@ -346,7 +354,7 @@ fn service_process() -> Option<u32> {
     None
 }
 #[cfg(windows)]
-fn targets() -> Result<Vec<u32>> {
+fn targets() -> Result<(Vec<u32>, bool)> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
         System::Diagnostics::ToolHelp::{
@@ -364,6 +372,7 @@ fn targets() -> Result<Vec<u32>> {
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         let mut found = Vec::new();
+        let mut running = false;
         let mut next = Process32FirstW(snapshot, &mut entry);
         while next != 0 {
             let count = entry
@@ -372,6 +381,14 @@ fn targets() -> Result<Vec<u32>> {
                 .position(|c| *c == 0)
                 .unwrap_or(entry.szExeFile.len());
             let name = String::from_utf16_lossy(&entry.szExeFile[..count]);
+            // 已启动的专用程序可能还在加载主窗口，不能重复启动。通用 Python 需匹配窗口或服务。
+            running |= profile()["launcher"]["programs"]
+                .as_array()
+                .is_some_and(|programs| {
+                    programs
+                        .iter()
+                        .any(|p| p.as_str().is_some_and(|v| name.eq_ignore_ascii_case(v)))
+                });
             // 固定为宿主 GUI；不选择 CLI、Python 或其他进程。
             if profile()["processNames"]
                 .as_array()
@@ -383,6 +400,7 @@ fn targets() -> Result<Vec<u32>> {
                 })
                 && (service == Some(entry.th32ProcessID) || window_matches(entry.th32ProcessID))
             {
+                running = true;
                 let modules = CreateToolhelp32Snapshot(
                     TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32,
                     entry.th32ProcessID,
@@ -413,12 +431,12 @@ fn targets() -> Result<Vec<u32>> {
             next = Process32NextW(snapshot, &mut entry);
         }
         CloseHandle(snapshot);
-        Ok(found)
+        Ok((found, running))
     }
 }
 
 #[cfg(not(windows))]
-fn targets() -> Result<Vec<u32>> {
+fn targets() -> Result<(Vec<u32>, bool)> {
     Err("宿主图形界面连接仅支持 Windows。".into())
 }
 
@@ -451,6 +469,135 @@ fn image_tag() -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(bytes))[..16].to_string())
 }
 
+#[cfg(windows)]
+fn launch_desktop(silent: bool) -> Result<()> {
+    use std::{
+        os::windows::ffi::OsStrExt,
+        ptr::{null, null_mut},
+    };
+    use windows_sys::Win32::{
+        Storage::FileSystem::GetDriveTypeW,
+        UI::{
+            Shell::ShellExecuteW,
+            WindowsAndMessaging::{SW_SHOWMINNOACTIVE, SW_SHOWNORMAL},
+        },
+    };
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().chain(Some(0)).collect()
+    }
+    let spec = &profile()["launcher"];
+    let name = spec["name"].as_str().expect("软件名称");
+    let paths = |key: &str| {
+        spec[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+    };
+    let select = |folder: &Path| {
+        if !folder.is_absolute() || !paths("files").all(|f| folder.join(f).is_file()) {
+            return None;
+        }
+        if paths("files").any(|file| no_link(&folder.join(file)).is_err()) {
+            return None;
+        }
+        for exe in paths("programs") {
+            let program = folder.join(exe);
+            if program.is_file() {
+                return Some((program, folder.to_owned(), None));
+            }
+        }
+        for exe in paths("python") {
+            let program = folder.join(exe);
+            if program.is_file() && program.parent()?.parent()?.join("pyvenv.cfg").is_file() {
+                return Some((program, folder.join("src"), spec["module"].as_str()));
+            }
+        }
+        None
+    };
+    let mut locations = Vec::new();
+    // 非标准安装位置只接受本机目录，程序名、模块和参数均由插件固定。
+    let location = data_dir()?.join("host-directory.txt");
+    if location.is_file() {
+        let saved =
+            fs::read_to_string(&location).map_err(|_| format!("无法读取{name}安装目录。"))?;
+        locations.push(PathBuf::from(saved.trim_start_matches('\u{feff}').trim()));
+    } else {
+        if let Some(index) = spec["index"].as_str()
+            && let Some(local) = std::env::var_os("LOCALAPPDATA")
+        {
+            let file = PathBuf::from(local).join(index);
+            if let Some(data) = fs::read(file)
+                .ok()
+                .and_then(|s| serde_json::from_slice::<Value>(&s).ok())
+            {
+                locations.extend(
+                    data["installs"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v["path"].as_str())
+                        .map(PathBuf::from),
+                );
+            }
+        }
+        for drive in 'C'..='Z' {
+            let root = PathBuf::from(format!("{drive}:\\"));
+            if unsafe { GetDriveTypeW(wide(&root).as_ptr()) } == 3 {
+                locations.extend(paths("folders").map(|folder| root.join(folder)));
+            }
+        }
+    }
+    let (program, cwd, module) = locations
+        .iter()
+        .filter(|dir| {
+            let Some(std::path::Component::Prefix(prefix)) = dir.components().next() else {
+                return false;
+            };
+            let std::path::Prefix::Disk(letter) = prefix.kind() else {
+                return false;
+            };
+            let root = PathBuf::from(format!("{}:\\", char::from(letter)));
+            unsafe { GetDriveTypeW(wide(&root).as_ptr()) == 3 }
+        })
+        .find_map(|dir| select(dir))
+        .ok_or_else(|| format!("找不到{name}的安装目录，请先打开{name}再连接。"))?;
+    no_link(&program)?;
+    let args = module
+        .map(|m| format!("-B -m {m}"))
+        .or_else(|| {
+            spec["trayArgument"]
+                .as_str()
+                .filter(|_| silent)
+                .map(String::from)
+        })
+        .map(|s| s.encode_utf16().chain(Some(0)).collect::<Vec<_>>());
+    let code = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            null(),
+            wide(&program).as_ptr(),
+            args.as_ref().map_or(null(), |s| s.as_ptr()),
+            wide(&cwd).as_ptr(),
+            if silent {
+                SW_SHOWMINNOACTIVE
+            } else {
+                SW_SHOWNORMAL
+            },
+        )
+    } as isize;
+    if code <= 32 {
+        return Err(format!("无法打开{name}，请检查软件安装位置和运行权限。"));
+    }
+    POSSIBLE_WRITES.with(|count| count.set(count.get() + 1));
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn launch_desktop(_: bool) -> Result<()> {
+    Err("自动启动仅支持 Windows。".into())
+}
+
 fn connect(args: &Value) -> Result<Value> {
     if let Ok(connection) = load()
         && let Ok(status) = connection.status()
@@ -472,27 +619,47 @@ fn connect(args: &Value) -> Result<Value> {
             thread::sleep(Duration::from_millis(100));
         }
     }
-    let candidates = targets()?;
+    let (mut candidates, running) = targets()?;
     let selected = args.get("pid").and_then(Value::as_u64);
-    let pid =
-        if let Some(selected) = selected {
-            let selected = u32::try_from(selected).map_err(|_| "进程编号无效。")?;
-            if !candidates.contains(&selected) {
-                return Err("指定进程不是已就绪的宿主图形界面，或当前权限无法读取。".into());
+    let mut launched = false;
+    if candidates.is_empty() && selected.is_none() && (running || args["startIfNotRunning"] == true)
+    {
+        if !running {
+            launch_desktop(args["launchSilently"] == true)?;
+            launched = true;
+        }
+        let deadline = Instant::now() + Duration::from_secs(if launched { 30 } else { 8 });
+        while candidates.is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(400));
+            candidates = targets()?.0;
+        }
+        if candidates.is_empty() {
+            return Err(format!(
+                "{}还没有准备好，请确认主界面已打开，再点击连接。",
+                profile()["launcher"]["name"].as_str().unwrap_or("软件")
+            ));
+        }
+    }
+    let pid = if let Some(selected) = selected {
+        let selected = u32::try_from(selected).map_err(|_| "进程编号无效。")?;
+        if !candidates.contains(&selected) {
+            return Err("指定进程不是已就绪的宿主图形界面，或当前权限无法读取。".into());
+        }
+        selected
+    } else {
+        match candidates.as_slice() {
+            [pid] => *pid,
+            [] => {
+                return Err(format!(
+                    "{}尚未打开。请先打开软件，或在连接设置中开启「软件未运行时启动」。",
+                    profile()["launcher"]["name"].as_str().unwrap_or("软件")
+                ));
             }
-            selected
-        } else {
-            match candidates.as_slice() {
-                [pid] => *pid,
-                [] => return Err(
-                    "未找到可连接的宿主图形界面。请打开宿主，并使 Pudding 与宿主的运行权限一致。"
-                        .into(),
-                ),
-                _ => {
-                    return Err(format!("有多个宿主图形界面，请用 pid 选择：{candidates:?}"));
-                }
+            _ => {
+                return Err(format!("有多个宿主图形界面，请用 pid 选择：{candidates:?}"));
             }
-        };
+        }
+    };
     let root = data_dir()?;
     no_link(&root)?;
     fs::create_dir_all(&root).map_err(|_| "无法创建插件数据目录。")?;
@@ -576,7 +743,9 @@ fn connect(args: &Value) -> Result<Value> {
     if status["policyRevision"] != POLICY || status["nativeImage"] != image_tag()? {
         return Err("宿主仍载有旧桥，请重新打开宿主后连接。".into());
     }
-    Ok(json!({"connected":true,"targetPid":pid,"version":status["hostVersion"],"status":status}))
+    Ok(
+        json!({"connected":true,"launched":launched,"targetPid":pid,"version":status["hostVersion"],"status":status}),
+    )
 }
 
 fn connection_status() -> Value {
@@ -590,7 +759,7 @@ fn connection_status() -> Value {
         Ok((connection, status)) => {
             json!({"connected":true,"targetPid":connection.target_pid,"version":status["hostVersion"],"status":status})
         }
-        Err(message) => json!({"connected":false,"message":message}),
+        Err(message) => json!({"connected":false,"reason":message,"message":message}),
     }
 }
 
@@ -843,8 +1012,8 @@ fn tools() -> Value {
         tool("connection.status", "查看宿主连接状态", json!({}), &[]),
         tool(
             "connection.connect",
-            "连接已经运行的宿主图形界面",
-            json!({"pid":{"type":"integer","minimum":1}}),
+            "连接现有软件。仅在明确允许启动、未选择进程且软件没有运行时打开图形界面。",
+            json!({"pid":{"type":"integer","minimum":1},"startIfNotRunning":{"type":"boolean","default":false},"launchSilently":{"type":"boolean","default":false}}),
             &[],
         ),
         tool(
@@ -1449,9 +1618,19 @@ fn call(params: &Value) -> Result<Value> {
         .ok_or("未登记的工具，操作未提交。")?;
     validate_input(&definition["inputSchema"], &args)?;
     match name {
-        "connection.status" => Ok(connection_status()),
-        "connection.connect" => connect(&args),
+        "connection.status" => {
+            let mut state = connection_status();
+            if DISCONNECTED.get() && state["connected"] == false {
+                state["enabled"] = json!(false);
+            }
+            Ok(state)
+        }
+        "connection.connect" => {
+            DISCONNECTED.set(false);
+            connect(&args)
+        }
         "connection.disconnect" => {
+            DISCONNECTED.set(true);
             let connection = match load() {
                 Ok(c) => c,
                 Err(_) => return Ok(json!({"connected":false})),
@@ -1593,11 +1772,7 @@ mod tests {
             .iter()
             .find(|tool| tool["name"] == "api.invoke")
             .unwrap()["inputSchema"];
-        for method in [
-            "tool.status",
-            "tool.config.read",
-            "setting.sample.get",
-        ] {
+        for method in ["tool.status", "tool.config.read", "setting.sample.get"] {
             assert!(
                 validate_input(
                     schema,

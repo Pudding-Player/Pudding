@@ -136,7 +136,7 @@ pub struct McpClient {
 
 impl McpClient {
     pub fn start(manifest: &McpServerManifest) -> Result<Arc<Self>> {
-        Self::start_at(manifest, None, None, None)
+        Self::start_at(manifest, None, None, None, false)
     }
 
     pub(super) fn start_at(
@@ -144,6 +144,7 @@ impl McpClient {
         directory: Option<&Path>,
         executable: Option<&Path>,
         plugin_data: Option<&Path>,
+        bundled_desktop: bool,
     ) -> Result<Arc<Self>> {
         manifest.validate()?;
         crate::runtime::executor().block_on(async {
@@ -162,12 +163,17 @@ impl McpClient {
                         .stderr(Stdio::null())
                         .kill_on_drop(true);
                     crate::runtime::host::process::isolate_environment(&mut command);
+                    #[cfg(windows)]
+                    if bundled_desktop {
+                        crate::runtime::host::process::desktop_directories(&mut command);
+                    }
                     crate::runtime::host::process::hide_console(&mut command);
                     if let Some(path) = plugin_data {
                         command.env("PUDDING_PLUGIN_DATA_DIR", path);
                     }
                     let mut child = command.spawn()?;
-                    let constraint = crate::runtime::host::process::constrain_process(&child)?;
+                    let constraint =
+                        crate::runtime::host::process::constrain_provider(&child, bundled_desktop)?;
                     let input = child
                         .stdin
                         .take()
