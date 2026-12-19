@@ -19,13 +19,6 @@
 3. 在「工具与扩展」启用所需插件，再从软件支持或「设置 → 连接」建立连接。
 4. 使用说明见[官网指南](https://pudding.restless-nh3.com/docs/guide)。
 
-<details>
-<summary>安装时为什么会显示「未知发布者」？</summary>
-
-Pudding 0.4.0 的 Windows 安装包没有数字签名，因此 Windows 可能显示「未知发布者」。如果你不确定安装包的来源，请先取消安装，再从[官网](https://pudding.restless-nh3.com)或 [GitHub 发布页](https://github.com/Pudding-Player/Pudding/releases/latest)重新下载。
-
-</details>
-
 ## 它能做什么
 
 用自然语言提出目标，Pudding 负责检索资料、配置任务、调用工具和核对结果；游戏操作由接入的脚本工具执行。
@@ -71,7 +64,7 @@ pnpm run dist
 - [仓库与构建链路](docs/repositories.md) —— 桥仓锁定、本地开发环境与正式构建
 - [BGI 桥说明](https://github.com/Pudding-Player/Pudding-BGI-Bridge/blob/main/bgi-bridge/README.md) &emsp; [宿主契约](docs/bgi/host-contracts.md) &emsp; [配置恢复](docs/bgi/config-recovery.md)
 - [贡献指南](.github/CONTRIBUTING.md) &emsp; [界面组件](https://github.com/Pudding-Player/Pudding-UI)
-- [隐私政策](docs/privacy.md) &emsp; [安全说明](.github/SECURITY.md) &emsp; [代码签名政策](docs/distribution.md#代码签名政策)
+- [隐私政策](docs/privacy.md) &emsp; [安全说明](.github/SECURITY.md)
 
 ## 许可
 
