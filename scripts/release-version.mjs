@@ -44,7 +44,7 @@ if (
     );
     await appendFile(
       process.env.GITHUB_ENV,
-      `VERSION=${config.version}\nRELEASE_TAG=${config.tag}\nRELEASE_CHANNEL=${config.channel}\n`,
+      `VERSION=${config.version}\nRELEASE_CHANNEL=${config.channel}\n`,
     );
   }
   console.log(JSON.stringify(config));

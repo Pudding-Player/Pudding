@@ -122,6 +122,8 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          # UI 组件独立定版，仅在发布主程序时传入主程序标签。
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: |
           $assets = @("dist/Pudding-$env:VERSION-setup.exe", "dist/Pudding-$env:VERSION-setup.exe.sha256", "dist/Pudding-$env:VERSION-release.json")
           $notes = "web/src/app/release-notes/changelog-$env:VERSION.md"

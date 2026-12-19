@@ -35,11 +35,11 @@
 | 工具 | 游戏 | 桥源码 | 状态 |
 | --- | --- | --- | --- |
 | [BetterGI](https://github.com/babalae/better-genshin-impact) | 原神 | [Pudding-BGI-Bridge](https://github.com/Pudding-Player/Pudding-BGI-Bridge) | 随主程序提供，[CNB 0.1.5](https://cnb.cool/pudding-player/Pudding/-/releases/tag/bgi-v0.1.5) |
-| [三月七小助手](https://github.com/moesnow/March7thAssistant) | 崩坏：星穹铁道 | [Pudding-March7th-Bridge](https://github.com/Pudding-Player/Pudding-March7th-Bridge) | 单独导入，[CNB 0.4.0](https://cnb.cool/pudding-player/Pudding/-/releases/tag/march7th-v0.4.0) |
-| [ZZZ一条龙](https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon) | 绝区零 | [Pudding-ZZZ-Bridge](https://github.com/Pudding-Player/Pudding-ZZZ-Bridge) | 单独导入，[CNB 0.6.0](https://cnb.cool/pudding-player/Pudding/-/releases/tag/zzz-v0.6.0) |
-| [MaaEnd](https://github.com/MaaEnd/MaaEnd) | 明日方舟：终末地 | [Pudding-MAAEnd-Bridge](https://github.com/Pudding-Player/Pudding-MAAEnd-Bridge) | 单独导入，[CNB 0.4.0](https://cnb.cool/pudding-player/Pudding/-/releases/tag/maaend-v0.4.0) |
+| [三月七小助手](https://github.com/moesnow/March7thAssistant) | 崩坏：星穹铁道 | [Pudding-March7th-Bridge](https://github.com/Pudding-Player/Pudding-March7th-Bridge) | 随主程序提供，[CNB 0.5.0+1](https://cnb.cool/pudding-player/Pudding/-/releases/tag/march7th-v0.5.0+1) |
+| [ZZZ一条龙](https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon) | 绝区零 | [Pudding-ZZZ-Bridge](https://github.com/Pudding-Player/Pudding-ZZZ-Bridge) | 随主程序提供，[CNB 0.7.0+1](https://cnb.cool/pudding-player/Pudding/-/releases/tag/zzz-v0.7.0+1) |
+| [MaaEnd](https://github.com/MaaEnd/MaaEnd) | 明日方舟：终末地 | [Pudding-MAAEnd-Bridge](https://github.com/Pudding-Player/Pudding-MAAEnd-Bridge) | 随主程序提供，[CNB 0.5.0+1](https://cnb.cool/pudding-player/Pudding/-/releases/tag/maaend-v0.5.0+1) |
 
-各工具由原项目维护。独立插件需要支持新版清单的 Pudding。下载 Windows x64 插件 ZIP，核对 SHA-256 后解压，在「工具与扩展 → 插件」导入包含 `.pudding-plugin` 的目录。BetterGI 随产品提供，独立更新按发布页说明操作。历史客户端 0.3.0 需要先升级主程序。
+Pudding 0.4.0 内置以上四个插件。对应的脚本工具由各自项目维护，需要另行安装。打开「工具与扩展 → 插件」，选择插件即可检查更新，也可以在「软件源码」中下载对应版本的源码。
 
 <details>
 <summary><b>从源码构建</b></summary>
