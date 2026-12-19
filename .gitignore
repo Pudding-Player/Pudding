@@ -15,6 +15,7 @@ __pycache__/
 /android/.kotlin/
 /android/local.properties
 /android/**/build/
+/packages/ui-android/.gradle/
 /packages/ui-android/build/
 
 # Application data and credentials
