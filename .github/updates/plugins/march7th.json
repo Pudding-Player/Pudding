@@ -1,15 +1,16 @@
 {
   "id": "march7th",
-  "version": "0.4.0",
-  "releaseUrl": "https://cnb.cool/pudding-player/Pudding/-/releases/tag/march7th-v0.4.0",
-  "downloadUrl": "https://cnb.cool/pudding-player/Pudding/-/releases/download/march7th-v0.4.0/march7th-0.4.0-win-x64.zip",
+  "version": "0.5.0+1",
+  "releaseUrl": "https://cnb.cool/pudding-player/Pudding/-/releases/tag/march7th-v0.5.0+1",
+  "downloadUrl": "https://cnb.cool/pudding-player/Pudding/-/releases/download/march7th-v0.5.0+1/march7th-0.5.0+1-win-x64.zip",
   "notes": [
-    "展开流程中的条件、循环和等待步骤，查看计划下次触发时间。",
-    "查看分步耗时和各账号轮换结果，可跳过当前轮换账号。"
+    "支持随 Pudding 启动并连接三月七小助手，后台启动时收至托盘。",
+    "修复主窗口已出现、任务控制器仍在初始化时连接失败的问题。",
+    "按当前软件版本查询任务、流程、计划和运行记录，修改设置后回读核对。"
   ],
   "name": "三月七小助手",
   "platform": "win-x64",
-  "revision": "e40add2998c34b0a6bc6da5a70e2ff9a09971333",
+  "revision": "c1c5c8ee3477e04c2e54c31b4fdecfcda0385980",
   "versionUrl": "https://cnb.cool/pudding-player/Pudding/-/git/raw/main/.github/updates/plugins/march7th.json",
   "officialSource": {
     "repository": "moesnow/March7thAssistant",
@@ -19,11 +20,11 @@
     "bytes": 51377817,
     "sha256": "7209a38644990a9349eb7fcf905f4e1089e8d5706ba120c4b960998b4ef783a7",
     "urls": [
-      "https://cnb.cool/pudding-player/Pudding/-/releases/download/march7th-v0.4.0/march7th-0.4.0-source.tar.gz",
+      "https://cnb.cool/pudding-player/Pudding/-/releases/download/march7th-v0.5.0+1/march7th-0.5.0+1-source.tar.gz",
       "https://codeload.github.com/moesnow/March7thAssistant/tar.gz/97f5386c66e9d1dc7364da80671e1d7dd2b8b67c"
     ]
   },
-  "size": 557884,
-  "sha256": "6452b9d9fc8b01d0d8ad74491c114edae7c8c08ef67f1d119520d3c05cc4a206",
-  "bundled": false
+  "size": 2784760,
+  "sha256": "40ad13102446723cac3584d1bcf880a1d03f2cf75b7128586210254bd97f8d2b",
+  "bundled": true
 }
