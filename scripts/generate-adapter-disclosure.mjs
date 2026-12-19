@@ -320,7 +320,8 @@ for (const id of plugins) {
         "utf8",
       );
     const old = existsSync(path) ? readFileSync(path, "utf8") : "";
-    if (old !== text) {
+    // Windows 检出可能转换 Rust 源码换行，生成器的首行始终使用 LF。
+    if (old.replaceAll("\r\n", "\n") !== text.replaceAll("\r\n", "\n")) {
       if (check) throw Error("Stale native provider: " + path);
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, text);
