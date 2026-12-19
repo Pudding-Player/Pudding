@@ -469,6 +469,59 @@ fn image_tag() -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(bytes))[..16].to_string())
 }
 
+// 一条龙完整发行包把解释器封装在启动器内。只收起本次新进程创建的窗口，
+// 每个窗口处理一次，后续用户从任务栏还原时不干预，也不确认任何资源下载。
+#[cfg(windows)]
+fn launch_minimized(program: &Path, cwd: &Path) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_SHOWMINNOACTIVE,
+            ShowWindowAsync,
+        },
+    };
+    struct Windows {
+        id: u32,
+        seen: std::collections::HashSet<usize>,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, data: isize) -> i32 {
+        let windows = unsafe { &mut *(data as *mut Windows) };
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid == windows.id
+            && unsafe { IsWindowVisible(hwnd) } != 0
+            && windows.seen.insert(hwnd as usize)
+            && unsafe { IsIconic(hwnd) } == 0
+        {
+            unsafe { ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE) };
+        }
+        1
+    }
+    let mut child = Command::new(program)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_remove("PUDDING_PLUGIN_DATA_DIR")
+        .creation_flags(0x08000000)
+        .spawn()
+        .map_err(|_| "未能打开软件的发行版启动器。")?;
+    thread::spawn(move || {
+        let mut windows = Windows {
+            id: child.id(),
+            seen: Default::default(),
+        };
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+            unsafe { EnumWindows(Some(visit), &mut windows as *mut Windows as isize) };
+            thread::sleep(Duration::from_millis(60));
+        }
+    });
+    POSSIBLE_WRITES.with(|n| n.set(n.get() + 1));
+    Ok(())
+}
+
 #[cfg(windows)]
 fn launch_desktop(silent: bool) -> Result<()> {
     use std::{
@@ -487,6 +540,7 @@ fn launch_desktop(silent: bool) -> Result<()> {
     }
     let spec = &profile()["launcher"];
     let name = spec["name"].as_str().expect("软件名称");
+    let backend = spec["backgroundModule"].as_str().filter(|_| silent);
     let paths = |key: &str| {
         spec[key]
             .as_array()
@@ -499,6 +553,34 @@ fn launch_desktop(silent: bool) -> Result<()> {
             return None;
         }
         if paths("files").any(|file| no_link(&folder.join(file)).is_err()) {
+            return None;
+        }
+        // 源码版优先采用官方后台模块。独立发行版没有 python.exe，使用包内启动器。
+        if let Some(module) = backend {
+            if let Some(exe) = spec["runtimeLauncher"].as_str()
+                && folder.join(exe).is_file()
+                && folder.join(".runtime").is_dir()
+            {
+                return Some((folder.join(exe), folder.to_owned(), None));
+            }
+            let entry = folder
+                .join("src")
+                .join(module.replace('.', "/"))
+                .with_extension("py");
+            if !entry.is_file() || no_link(&entry).is_err() {
+                return None;
+            }
+            for path in paths("python") {
+                let python = folder.join(path).with_file_name("python.exe");
+                let env = python.parent()?.parent()?;
+                if python.is_file()
+                    && env.join("pyvenv.cfg").is_file()
+                    && env.join("Lib/site-packages/uvicorn").is_dir()
+                    && env.join("Lib/site-packages/mcp").is_dir()
+                {
+                    return Some((python, folder.to_owned(), Some(module)));
+                }
+            }
             return None;
         }
         for exe in paths("programs") {
@@ -561,8 +643,57 @@ fn launch_desktop(silent: bool) -> Result<()> {
             unsafe { GetDriveTypeW(wide(&root).as_ptr()) == 3 }
         })
         .find_map(|dir| select(dir))
-        .ok_or_else(|| format!("找不到{name}的安装目录，请先打开{name}再连接。"))?;
+        .ok_or_else(|| {
+            if backend.is_some() {
+                format!("未找到{name}的本机后台服务或运行环境，请检查软件安装。")
+            } else {
+                format!("找不到{name}的安装目录，请先打开{name}再连接。")
+            }
+        })?;
     no_link(&program)?;
+    if backend.is_some() && module.is_none() {
+        return launch_minimized(&program, &cwd);
+    }
+    if let Some(module) = backend {
+        use std::os::windows::process::CommandExt;
+        let port = profile()["servicePort"]
+            .as_u64()
+            .ok_or("缺少本机服务端口。")?;
+        if service_process().is_some() {
+            return Err(format!("{name}的本机服务端口已占用，请检查已打开的实例。"));
+        }
+        let mut process = Command::new(&program);
+        process
+            .current_dir(&cwd)
+            .env("PYTHONPATH", cwd.join("src"))
+            .env_remove("PUDDING_PLUGIN_DATA_DIR")
+            .args(["-B", "-m", module, "--host", "127.0.0.1", "--port"])
+            .arg(port.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x08000000);
+        let mut child = process
+            .spawn()
+            .map_err(|_| format!("无法启动{name}的本机后台服务。"))?;
+        POSSIBLE_WRITES.with(|count| count.set(count.get() + 1));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while service_process().is_none() {
+            if let Some(code) = child
+                .try_wait()
+                .map_err(|_| format!("无法读取{name}后台服务状态。"))?
+            {
+                return Err(format!(
+                    "{name}后台服务启动后退出（{code}），请检查软件依赖。"
+                ));
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("{name}后台服务还在初始化，请稍后查看连接状态。"));
+            }
+            thread::sleep(Duration::from_millis(350));
+        }
+        return Ok(());
+    }
     let args = module
         .map(|m| format!("-B -m {m}"))
         .or_else(|| {
