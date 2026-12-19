@@ -174,8 +174,8 @@ foreach ($id in $Plugin) {
     foreach ($asset in $assets) {
         if ($asset -isnot [string] -or $files.ContainsKey($asset)) { throw "Invalid or duplicate plugin asset: $asset" }
         $files[$asset] = Get-PackageAsset $source $asset
-        if ($asset -eq 'version.json') { Assert-VersionMetadata $files[$asset] $manifest }
     }
+    if ($files.ContainsKey('version.json')) { Assert-VersionMetadata $files['version.json'] $manifest }
     Assert-NoLink (Join-Path $source 'skills')
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $source 'skills') -Recurse -File) {
         if ($pluginIconPath -and $file.FullName -eq $files[$pluginIconPath]) { continue }
