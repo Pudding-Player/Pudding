@@ -157,7 +157,16 @@ foreach ($id in $Plugin) {
                 $files[$product.Relative.Substring($prefix.Length)] = $product.Source
             }
         }
-        $assets = @('README.md', 'version.json') | Where-Object { !$files.ContainsKey($_) }
+        $assetNames = @('README.md', 'version.json')
+        # 独立包保留清单声明的诊断入口；安装器只使用产品文件清单。
+        $deliveryPath = Join-Path $source 'bridge/delivery.json'
+        if (Test-Path -LiteralPath $deliveryPath -PathType Leaf) {
+            Assert-NoLink $deliveryPath
+            $delivery = Get-Content -LiteralPath $deliveryPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($delivery.files -isnot [array]) { throw "Invalid plugin asset list: $deliveryPath" }
+            $assetNames += $delivery.files
+        }
+        $assets = $assetNames | Select-Object -Unique | Where-Object { !$files.ContainsKey($_) }
     } else {
         $deliveryPath = Join-Path $source 'bridge/delivery.json'
         Assert-NoLink $deliveryPath
