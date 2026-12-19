@@ -447,26 +447,31 @@ public:
         Object contract;
         if(!value)return contract;
         auto kind = TypeName(value);
+        auto valueType = Own(type(value));
+        auto valueModule = valueType ? ApiTypeAttribute(valueType.get(), "__module__") : Own(nullptr);
+        const bool cachedProperty = kind == "cached_property" && valueModule && String(valueModule.get()) == "functools";
         if (Is(value, functionType) || ApiClass(value) || kind == "method_descriptor" || kind == "builtin_function_or_method" || kind == "staticmethod" || kind == "classmethod") return contract;
         Text(contract, L"name", name); Text(contract, L"kind", "field");
         Text(contract, L"valueType", kind); Text(contract, L"effect", "readOnly"); Flag(contract,L"sensitive",Sensitive(name));
-        Flag(contract,L"directData",kind!="property"&&kind!="Property"&&kind.find("descriptor")==std::string::npos);
+        Flag(contract,L"directData",!cachedProperty&&kind!="property"&&kind!="Property"&&kind.find("descriptor")==std::string::npos);
         Flag(contract, L"writable", true);
-        if (kind == "property") {
-            auto getter = Own(attr(value, "fget")); auto setter = Own(attr(value, "fset"));
+        if (kind == "property" || cachedProperty) {
+            auto getter = Own(attr(value, cachedProperty ? "func" : "fget"));
+            auto setter = cachedProperty ? Own(nullptr) : Own(attr(value, "fset"));
             if (!getter || getter.get() == none || !ApiOwned(getter.get())) { clear(); return Object{}; }
             Text(contract, L"effect", "hostCommand");
+            Flag(contract, L"evaluatedProperty", true);
             Flag(contract, L"writable", setter && setter.get() != none && ApiOwned(setter.get()));
         }
         std::ostringstream fingerprint; fingerprint << owner << ':' << name << ':' << kind;
-        if (kind == "property") fingerprint << ':' << value;
+        if (kind == "property" || cachedProperty) fingerprint << ':' << value;
         Text(contract, L"contractFingerprint", fingerprint.str());
         return contract;
     }
     Obj ReadApiField(Obj owner, const std::string& name, bool evaluate = false) {
         auto value=ApiChild(owner,name);
         if(value){auto contract=ApiField(owner,name,value);if(!contract.GetNamedBoolean(L"directData",false)) {
-            if (!evaluate || TypeName(value) != "property" || ApiClass(owner)) throw std::invalid_argument("字段没有可求值的读取契约");
+            if (!evaluate || !contract.GetNamedBoolean(L"evaluatedProperty",false) || ApiClass(owner)) throw std::invalid_argument("字段没有可求值的读取契约");
             value=attr(owner,name.c_str());
         } else inc(value);}
         if (!value) { clear(); throw std::runtime_error("宿主字段读取失败"); }

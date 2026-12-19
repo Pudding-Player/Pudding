@@ -14,6 +14,8 @@ Python 本体映射维护在各桥 `provider/runtime-bindings.json`，作为 `re
 
 Python 参数可以按真实参数名传递，也可以使用 `{$args: [...], $kwargs: {...}}` 表达位置参数、默认参数及可变参数。复杂对象返回 `{$object: objectId}`，可作为后续参数。`runtime.objects.call/await/poll/release` 分别调用返回对象、将协程提交到现有事件循环、查询结果和释放引用。`runtime.modules.import` 显式加载宿主自有命名空间内的模块，加载会执行其初始化代码；搜索不主动导入模块。写调用均核对条目自己的 `catalogVersion`，与业务目录版本分开。
 
+宿主自己的 `property` 和标准 `functools.cached_property` 在搜索时只读声明，通过绑定实例的 `api.invoke` 显式求值。缓存属性不能当作普通字段返回描述符或直接替换；求值后可继续查询真实配置对象及其成员。配置保存仍使用宿主方法，字段赋值本身不代表已持久化。
+
 三个插件均使用 `api.search` 检索、`api.describe` 查看参数、`api.read` 读取、`api.invoke` 提交。按 `group=tasks` 检索当前任务入口，`task.<ID>.start` 从各宿主的任务或应用声明生成。执行前用条目自己的 `catalogVersion` 核对映射，展开后保留底层工具的实例、选中条目及版本约束。新任务无需在主程序逐个登记。
 
 Python 桥默认按业务、本体的顺序合并分页，显式指定 `group=runtime` 跳过业务目录。运行时目录失败时，仍可用的业务结果附带 `partial` 和 `runtimeError`。MaaEnd 的同名分组来自 MXU 桌面命令版本登记表与注入到宿主进程的 MaaFramework C API 目录；`metadataOnly` 或带 `unavailableReason` 的条目不能直接执行。

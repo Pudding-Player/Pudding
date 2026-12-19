@@ -791,6 +791,11 @@ fn invoke_tool(properties: Value) -> Value {
             r"^app\..+\.config\.set$",
             app_schema("config.update", &["appId", "catalogHash"]),
         ),
+        (
+            profile()["applicationCatalog"] == true && profile_text("id") == "zzz",
+            r"^app\..+\.config\.load$",
+            app_schema("config.load", &["appId", "catalogHash"]),
+        ),
     ] {
         if enabled {
             let selector = json!({"pattern":pattern});
@@ -909,6 +914,7 @@ fn application_methods(
     let mut seen = std::collections::HashSet::new();
     let get = app_schema("config.read", &["appId"]);
     let set = app_schema("config.update", &["appId", "catalogHash"]);
+    let load = app_schema("config.load", &["appId", "catalogHash"]);
     for app in snapshot["apps"].as_array().ok_or("宿主未返回应用目录。")? {
         let id = app["appId"]
             .as_str()
@@ -921,10 +927,16 @@ fn application_methods(
         for (op, tool, effect, schema) in [
             ("get", "config.read", "readOnly", &get),
             ("set", "config.update", "configurationWrite", &set),
+            ("load", "config.load", "localWrite", &load),
         ] {
+            if op == "load" && profile_text("id") != "zzz" {
+                continue;
+            }
+            let supported = app["supportsConfig"] != false;
             methods.push(json!({"methodId":format!("app.{id}.config.{op}"),"group":"settings","displayName":label,
-                "summary":if op=="get" {"读取指定实例已加载的应用配置及 configHash"} else {"按读取时的 configHash 更新指定实例已有字段并回读"},
-                "tool":tool,"effect":effect,"inputSchema":schema,"callable":true,"appId":id,"currentInstanceIdx":instance,
+                "summary":if op=="get" {"读取指定实例已加载的应用配置及 configHash；未加载时先显式调用 config.load"} else if op=="load" {"通过宿主官方工厂加载指定实例与分组的配置并回读，可能创建默认配置文件，不启动任务"} else {"按读取时的 configHash 更新指定实例已有字段并回读"},
+                "tool":tool,"effect":effect,"inputSchema":schema,"callable":supported,"appId":id,"currentInstanceIdx":instance,
+                "unavailableReason":if supported {Value::Null} else {json!("宿主工厂没有独立应用配置；请从 runtime 目录查询宿主共享设置对象")},
                 "source":"runtime:applicationFactoryMap","executionMode":"inline"}));
         }
         // 只有宿主明确登记为独立应用或整组入口才生成启动方法。内部应用不升级为可启动项。

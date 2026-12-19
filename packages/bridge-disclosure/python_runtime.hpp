@@ -71,7 +71,7 @@ template<class PyObject> class PythonRuntime {
                 Object schema; Text(schema, L"type", "object"); Flag(schema, L"additionalProperties", false);
                 schema.Insert(L"properties", Object{}); entry.Insert(L"inputSchema", schema);
                 Text(entry, L"fieldOperation", "get"); Text(entry, L"methodId", id + ".get");
-                const bool readable=contract.GetNamedBoolean(L"directData",false) || (Text(contract,L"valueType")=="property" && !view.ApiClass(owner));Flag(entry,L"callable",readable);
+                const bool readable=contract.GetNamedBoolean(L"directData",false) || (contract.GetNamedBoolean(L"evaluatedProperty",false) && !view.ApiClass(owner));Flag(entry,L"callable",readable);
                 if (!readable) Text(entry,L"unavailableReason","当前字段是未支持的描述符或未绑定的类属性");
                 if(readable&&entry.HasKey(L"unavailableReason"))entry.Remove(L"unavailableReason");
                 bindings_.emplace(id + ".get", Binding{owner, entry,Text(contract,L"contractFingerprint")});

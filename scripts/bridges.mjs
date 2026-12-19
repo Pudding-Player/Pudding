@@ -323,6 +323,13 @@ function productFiles() {
       Source: manifest,
     });
     const prefix = `plugins/${bridge.id}`;
+    // 随包插件同样携带说明和独立版本元数据，使用同一份正式源码。
+    for (const name of ["README.md", "version.json"]) {
+      const asset = resolve(source, name);
+      noLinks(asset);
+      if (lstatSync(asset, { throwIfNoEntry: false })?.isFile())
+        files.push({ Relative: `${prefix}/${name}`, Source: asset });
+    }
     const icon = pluginIconPath(source, metadata);
     if (icon)
       files.push({

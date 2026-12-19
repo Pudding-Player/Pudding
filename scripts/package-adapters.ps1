@@ -157,7 +157,7 @@ foreach ($id in $Plugin) {
                 $files[$product.Relative.Substring($prefix.Length)] = $product.Source
             }
         }
-        $assets = @('README.md', 'version.json')
+        $assets = @('README.md', 'version.json') | Where-Object { !$files.ContainsKey($_) }
     } else {
         $deliveryPath = Join-Path $source 'bridge/delivery.json'
         Assert-NoLink $deliveryPath

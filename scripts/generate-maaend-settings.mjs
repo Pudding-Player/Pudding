@@ -156,9 +156,22 @@ function describe(scope, type, selected) {
       Object.assign(schema, { minimum: 0 });
     const file = member.getSourceFile();
     const location = file.getLineAndCharacterOfPosition(member.getStart());
-    const comment = member
-      .getFullText()
-      .slice(0, member.getStart() - member.getFullStart())
+    // getFullText 的前导 trivia 会包含上一字段的行尾注释，不能错配成当前字段说明。
+    const precedingLine = file.getLineAndCharacterOfPosition(member.pos).line;
+    const endingLine = file.getLineAndCharacterOfPosition(member.end).line;
+    const comments = [
+      ...(ts.getLeadingCommentRanges(file.text, member.pos) || []).filter(
+        (range) =>
+          file.getLineAndCharacterOfPosition(range.pos).line > precedingLine,
+      ),
+      ...(ts.getTrailingCommentRanges(file.text, member.end) || []).filter(
+        (range) =>
+          file.getLineAndCharacterOfPosition(range.pos).line === endingLine,
+      ),
+    ];
+    const comment = comments
+      .map((range) => file.text.slice(range.pos, range.end))
+      .join("\n")
       .replace(/\r/g, "")
       .replace(/\/\*\*?|\*\/|\/\/|^\s*\*\s?/gm, "")
       .trim();
