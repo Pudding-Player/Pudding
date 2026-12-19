@@ -66,9 +66,9 @@ impl OfficialSource {
         Ok(())
     }
 
-    fn artifacts(&self) -> Result<Vec<Artifact>> {
+    fn artifacts(&self, app: &str, plugin_version: &str) -> Result<Vec<Artifact>> {
         self.validate()?;
-        Ok(self
+        let mut artifacts: Vec<_> = self
             .urls
             .iter()
             .map(|url| Artifact {
@@ -76,7 +76,30 @@ impl OfficialSource {
                 bytes: self.bytes,
                 sha256: self.sha256.clone(),
             })
-            .collect())
+            .collect();
+        // 旧安装包会保留同版插件，部分清单的 CNB 附件路径遗漏了构建号。
+        // 仅匹配官方旧路径，优先尝试完整版本，仍按插件原有大小和摘要校验。
+        if let Some((base, _)) = plugin_version.split_once('+')
+            && semver::Version::parse(plugin_version).is_ok()
+        {
+            let mirror = |v: &str| {
+                format!(
+                    "https://cnb.cool/pudding-player/Pudding/-/releases/download/{app}-v{v}/{app}-{v}-source.tar.gz"
+                )
+            };
+            let full = mirror(plugin_version);
+            if self.urls[0] == mirror(base) && !self.urls.contains(&full) {
+                artifacts.insert(
+                    0,
+                    Artifact {
+                        url: full,
+                        bytes: self.bytes,
+                        sha256: self.sha256.clone(),
+                    },
+                );
+            }
+        }
+        Ok(artifacts)
     }
 }
 
@@ -645,7 +668,7 @@ impl Support {
         Self::validate_app(app)?;
         let official = source.filter(|source| source.sha256 == digest);
         let artifacts = match official {
-            Some(source) => source.artifacts()?,
+            Some(source) => source.artifacts(app, connection)?,
             None => vec![
                 Self::latest_releases(self.compatible_releases(app, connection)?)
                     .into_iter()
