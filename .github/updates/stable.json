@@ -1,9 +1,9 @@
 {
-  "version": "0.3.0",
+  "version": "0.4.0",
   "channel": "stable",
-  "size": 21056512,
-  "sha256": "c1410e60308dc5a839e663d2406ba9b0d4dc42f57533cf93a5d0f2596388331c",
-  "notes": "# 0.3.0\r\n\r\n- 品牌调整\r\n",
-  "publishedAt": "2026-11-10T14:07:18Z",
-  "url": "https://github.com/Pudding-Player/Pudding/releases/download/v0.3.0/Pudding-0.3.0-setup.exe"
+  "size": 30542336,
+  "sha256": "29ca31acd73aea0e955ee4a55fabcb0e2ee61b0accdca163ad68212d0885218a",
+  "notes": "## 0.4.0 四款助手统一连接\r\n\r\n### 软件连接\r\n\r\n- 安装包内置 BetterGI、三月七小助手、绝区零一条龙和 MaaEnd 插件，可分别设置自动连接、后台启动和断线重连。\r\n- 侧栏显示已连接的软件，点击图标即可查看状态和插件功能。\r\n- 在插件详情中可单独检查更新，按需下载对应版本的软件源码，并控制是否允许助手查阅。\r\n\r\n### 对话与任务\r\n\r\n- 执行过程中可补充要求，查看阶段进展和工具操作，结束后可展开回看。\r\n- 快捷任务可回到创建它的对话，软件离线时也能先编排定时任务。\r\n- 记忆按插件区分，停用插件后不再调取相关记忆。\r\n\r\n### 其他\r\n\r\n- 支持在同一局域网内用手机浏览器访问 Pudding，查看对话和管理任务。\r\n- 软件更新支持自动、GitHub 和 CNB 三种下载线路，可在后台下载并于下次启动时使用新版。\r\n",
+  "publishedAt": "2026-12-19T10:14:39Z",
+  "url": "https://github.com/Pudding-Player/Pudding/releases/download/v0.4.0/Pudding-0.4.0-setup.exe"
 }
