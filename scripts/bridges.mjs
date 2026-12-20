@@ -323,6 +323,26 @@ function productFiles() {
       Source: manifest,
     });
     const prefix = `plugins/${bridge.id}`;
+    // 兼容其他宿主的声明随原插件交付，仍使用同一份清单版本、技能与二进制。
+    const bundle = resolve(source, "package.json");
+    noLinks(bundle);
+    if (lstatSync(bundle, { throwIfNoEntry: false })?.isFile()) {
+      const pkg = JSON.parse(readFileSync(bundle, "utf8"));
+      if (pkg.dsh?.bundle) {
+        const patch = resolve(source, "cordis.patch.yml");
+        noLinks(patch);
+        if (
+          pkg.version !== metadata.version ||
+          pkg.dsh.bundle.patch !== "./cordis.patch.yml" ||
+          !lstatSync(patch, { throwIfNoEntry: false })?.isFile()
+        )
+          throw Error(`Invalid DSH bundle: ${bridge.id}`);
+        files.push(
+          { Relative: `${prefix}/package.json`, Source: bundle },
+          { Relative: `${prefix}/cordis.patch.yml`, Source: patch },
+        );
+      }
+    }
     // 随包插件同样携带说明和独立版本元数据，使用同一份正式源码。
     for (const name of ["README.md", "version.json"]) {
       const asset = resolve(source, name);
