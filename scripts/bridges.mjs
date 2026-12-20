@@ -341,6 +341,13 @@ function productFiles() {
           { Relative: `${prefix}/package.json`, Source: bundle },
           { Relative: `${prefix}/cordis.patch.yml`, Source: patch },
         );
+        if (pkg.main === "./dsh.mjs") {
+          const entry = resolve(source, "dsh.mjs");
+          noLinks(entry);
+          if (!lstatSync(entry).isFile())
+            throw Error(`Invalid DSH entry: ${bridge.id}`);
+          files.push({ Relative: `${prefix}/dsh.mjs`, Source: entry });
+        }
       }
     }
     // 随包插件同样携带说明和独立版本元数据，使用同一份正式源码。

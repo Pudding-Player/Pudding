@@ -235,6 +235,9 @@ foreach ($id in $Plugin) {
         $destination = Join-Path $directory $relative
         Assert-NoLink $files[$relative]
         Assert-NoLink $destination
+        # 已启动的提供程序可能被宿主占用。相同文件无需重写，内容变化时仍按原流程更新。
+        if ((Test-Path -LiteralPath $destination -PathType Leaf) -and
+            (Get-Sha256 $destination) -eq (Get-Sha256 $files[$relative])) { continue }
         New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($destination)) -Force | Out-Null
         Copy-Item -LiteralPath $files[$relative] -Destination $destination -Force
     }
