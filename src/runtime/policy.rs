@@ -100,13 +100,11 @@ pub(super) fn expanded_output(
     input: u64,
     output: u64,
 ) -> Option<u64> {
-    let previous = model.options.max_output_tokens.unwrap_or_else(|| {
-        if output == 0 || model.protocol == crate::config::ModelProtocol::AnthropicMessages {
-            output_reserve(model)
-        } else {
-            output
-        }
-    });
+    let previous = if output > 0 && model.requested_output_tokens().is_none() {
+        output
+    } else {
+        output_reserve(model)
+    };
     // 服务端已经在请求上限之前停止，继续提高请求值不会增加可用输出。
     if output != 0 && output < previous {
         return None;
@@ -115,16 +113,20 @@ pub(super) fn expanded_output(
     let available = window
         .saturating_sub(THRESHOLD_BUFFER.min(window / 8))
         .saturating_sub(input.max(estimated));
-    let next = previous.saturating_mul(2).min(available);
+    let next = previous
+        .saturating_mul(2)
+        .min(available)
+        .min(model.output_capacity().unwrap_or(u64::MAX))
+        .min(super::output::learned_limit(model).unwrap_or(u64::MAX));
     (next > previous).then_some(next)
 }
 
 pub fn output_reserve(model: &crate::config::ModelConfig) -> u64 {
     let window = model.options.context_window.max(1);
     model
-        .options
-        .max_output_tokens
+        .requested_output_tokens()
         .unwrap_or_else(|| model.automatic_output_tokens())
+        .min(super::output::learned_limit(model).unwrap_or(u64::MAX))
         .min(window.saturating_sub(512).max(1))
 }
 
@@ -135,7 +137,7 @@ pub(super) fn fit_output(model: &mut crate::config::ModelConfig, window: u64, in
         .saturating_sub(input)
         .saturating_sub(THRESHOLD_BUFFER.min(window / 8));
     let limit = desired.min(available);
-    if limit < desired {
+    if limit < desired && model.requested_output_tokens().is_some() {
         model.options.max_output_tokens = Some(limit);
     }
     limit

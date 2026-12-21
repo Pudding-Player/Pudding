@@ -2626,10 +2626,99 @@ async fn auto_context_recovers_provider_output_limit_without_summarizing() {
             .iter()
             .map(|r| r["max_tokens"].as_u64().unwrap())
             .collect::<Vec<_>>(),
-        [64000, 32000, 16000]
+        [64000, 16000]
     );
     assert!(!run.context_compacted);
     assert_eq!(run.result.as_deref(), Some("已适配"));
+}
+
+#[tokio::test]
+async fn provider_output_rejection_works_for_auxiliary_and_later_requests() {
+    let fixture = ModelFixture::new(|request| {
+        if request["max_tokens"].as_u64().unwrap() > 7000 {
+            (
+                422,
+                json!({"error":{"param":"max_tokens","message":"Value must be between 1 and 7000"}}),
+            )
+        } else {
+            (200, answer("响应"))
+        }
+    });
+    let supervisor = supervisor(&fixture);
+    let run = supervisor
+        .submit("继续", None, "output-limit", Some(30), None)
+        .unwrap();
+    let mut model = supervisor.model_for(&run).unwrap();
+    model.options.max_output_tokens = Some(12000);
+    let prompt = [message(Role::User, "核对")];
+    let cancel = CancellationToken::new();
+    supervisor
+        .complete_auxiliary(&run, "compaction", model.clone(), &prompt, &cancel)
+        .await
+        .unwrap();
+    gateway::complete(model.clone(), &prompt, &[], &cancel, |_| Ok(()))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .task_requests()
+            .iter()
+            .map(|r| r["max_tokens"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [12000, 7000, 7000]
+    );
+    assert_eq!(policy::output_reserve(&model), 7000);
+    model.model = "other".into();
+    assert_eq!(policy::output_reserve(&model), 12000);
+}
+
+#[test]
+fn provider_output_rejects_only_the_affected_parameter() {
+    let config: ModelConfig=serde_json::from_value(json!({"id":"fixture","name":"fixture","model":"m","protocol":"openai-chat","baseUrl":"http://localhost"})).unwrap();
+    let mut negotiation = output::Negotiation::new(&config);
+    let mut body = json!({"max_tokens":30000,"tools":[{"name":"example"}]});
+    assert!(!negotiation.adjust(
+        &mut body,
+        "max_tokens is too large for the remaining context window"
+    ));
+    assert!(!negotiation.adjust(&mut body, "max_tokens must be at least 50000"));
+    assert!(negotiation.adjust(
+        &mut body,
+        "max_tokens is not supported, use max_completion_tokens instead"
+    ));
+    assert_eq!(
+        body,
+        json!({"max_completion_tokens":30000,"tools":[{"name":"example"}]})
+    );
+    assert!(!negotiation.adjust(
+        &mut body,
+        "max_completion_tokens is not supported, use max_tokens instead"
+    ));
+    for (mut request, path, reason) in [
+        (
+            json!({"max_output_tokens":30000}),
+            "/max_output_tokens",
+            "max_output_tokens must be at most 16,384",
+        ),
+        (
+            json!({"generationConfig":{"maxOutputTokens":30000}}),
+            "/generationConfig/maxOutputTokens",
+            "maxOutputTokens 不能超过 16384",
+        ),
+        (
+            json!({"options":{"num_predict":30000}}),
+            "/options/num_predict",
+            "num_predict range [1, 16384]",
+        ),
+        (
+            json!({"max_tokens":30000}),
+            "/max_tokens",
+            "max_tokens: 30000 > 16384, which is the maximum allowed",
+        ),
+    ] {
+        assert!(negotiation.adjust(&mut request, reason), "{reason}");
+        assert_eq!(request.pointer(path).unwrap(), 16384);
+    }
 }
 
 #[tokio::test]
@@ -2678,7 +2767,7 @@ fn auto_context_migrates_old_default_once_and_supports_clearing() {
     let loaded = AppConfig::load(&path).unwrap();
     assert_eq!(loaded.version, 6);
     assert_eq!(loaded.models[0].options.max_output_tokens, None);
-    assert_eq!(policy::output_reserve(&loaded.models[0]), 64_000);
+    assert_eq!(policy::output_reserve(&loaded.models[0]), 128_000);
     assert_eq!(loaded.models[1].options.max_output_tokens, Some(16384));
     let mut input = model("auto", 8192);
     input["maxOutputTokens"] = json!(8192);
@@ -2690,11 +2779,21 @@ fn auto_context_migrates_old_default_once_and_supports_clearing() {
         Some(8192)
     );
     input["maxOutputTokens"] = Value::Null;
+    input["providerOutputLimit"] = json!(32768);
+    AppConfig::save_model(&path, &input).unwrap();
+    let reloaded = AppConfig::load(&path).unwrap();
+    assert_eq!(reloaded.models[0].options.max_output_tokens, None);
+    assert_eq!(
+        reloaded.models[0].options.provider_output_limit,
+        Some(32768)
+    );
+    input.as_object_mut().unwrap().remove("providerOutputLimit");
+    input["baseUrl"] = json!("http://localhost:12345");
     AppConfig::save_model(&path, &input).unwrap();
     assert_eq!(
         AppConfig::load(&path).unwrap().models[0]
             .options
-            .max_output_tokens,
+            .provider_output_limit,
         None
     );
 }

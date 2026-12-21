@@ -11,6 +11,7 @@ pub mod gateway;
 pub mod host;
 pub mod memory;
 pub mod operation;
+mod output;
 pub mod policy;
 pub mod questions;
 mod reasoning;
@@ -120,37 +121,6 @@ fn context_overflow_message(message: &str) -> bool {
         || (text.contains("token")
             && text.contains("exceed")
             && (text.contains("input") || text.contains("prompt")))
-}
-
-fn output_limit_rejected(error: &Error) -> bool {
-    let Error::Http(message) = error else {
-        return false;
-    };
-    let text = message.to_lowercase();
-    (text.contains("http 400") || text.contains("http 422"))
-        && [
-            "max_tokens",
-            "max_output_tokens",
-            "max_completion_tokens",
-            "maxoutputtokens",
-        ]
-        .iter()
-        .any(|name| text.contains(name))
-        && [
-            "at most",
-            "less than",
-            "maximum",
-            "must be <=",
-            "exceed",
-            "range",
-            "between",
-            "too large",
-            "不能超过",
-            "不得超过",
-            "范围",
-        ]
-        .iter()
-        .any(|term| text.contains(term))
 }
 
 fn clean_compaction_summary(text: &str) -> String {
@@ -1777,7 +1747,6 @@ impl Supervisor {
         let skill_snapshot = self.skills();
         let mut truncation_recoveries = 0usize;
         let mut adaptive_output = HashMap::<String, u64>::new();
-        let mut provider_caps = HashMap::<String, u64>::new();
         let mut output_retries = 0;
         let mut retry_model = None::<String>;
         let mut active_reasoning = self.reasoning_for_run(run)?;
@@ -2025,10 +1994,6 @@ impl Supervisor {
             }
             if let Some(limit) = overflow_output {
                 model.options.max_output_tokens = Some(limit.min(policy::output_reserve(&model)));
-            }
-            if let Some(limit) = provider_caps.get(&model.id) {
-                model.options.max_output_tokens =
-                    Some((*limit).min(policy::output_reserve(&model)));
             }
             let primary_id = model.id.clone();
             let (base_chars, token_budget) = policy::budget(&policy, &model);
@@ -2673,7 +2638,6 @@ impl Supervisor {
                             candidate.options.max_output_tokens.is_some()
                         };
                         if !fixed
-                            && !provider_caps.contains_key(&candidate.id)
                             && let Some(next) = policy::expanded_output(
                                 &policy,
                                 &candidate,
@@ -2699,25 +2663,6 @@ impl Supervisor {
                     }
                     Err(Error::ModelFormat(reason)) => {
                         retry_format = Some(reason);
-                        break;
-                    }
-                    Err(error) if !emitted && output_limit_rejected(&error) => {
-                        // 服务端拒绝生成参数时缩小本次运行的上限，无需为参数问题反复摘要。
-                        let requested = policy::output_reserve(&candidate);
-                        if requested <= 1024
-                            || provider_caps
-                                .get(&candidate.id)
-                                .is_some_and(|cap| *cap <= requested / 2)
-                        {
-                            return Err(error);
-                        }
-                        let next = (requested / 2).max(1024);
-                        provider_caps.insert(candidate.id.clone(), next);
-                        retry_model = Some(candidate.id.clone());
-                        retry_output = true;
-                        self.journal.emit(run, "model.output_budget.adjusted", json!({
-                            "modelId":candidate.id,"from":requested,"to":next,"reason":"providerLimit"
-                        }))?;
                         break;
                     }
                     Err(error) if !emitted && context_overflow(&error) && budget_scale > 1 => {

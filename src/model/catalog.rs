@@ -177,6 +177,11 @@ fn strip_compat_suffix(base: &str) -> Option<String> {
 }
 
 pub(crate) fn parse_catalog(body: &Value) -> ModelCatalog {
+    fn capacity(value: &Value) -> Option<u64> {
+        value
+            .as_u64()
+            .or_else(|| value.as_str()?.trim().parse().ok())
+    }
     let mut catalog = ModelCatalog::default();
     let mut push = |value: &str, item: &Value| {
         let id = value.trim().trim_start_matches("models/");
@@ -191,9 +196,12 @@ pub(crate) fn parse_catalog(body: &Value) -> ModelCatalog {
             &item["context_window"],
             &item["contextWindow"],
             &item["inputTokenLimit"],
+            &item["max_input_tokens"],
+            &item["top_provider"]["context_length"],
+            &item["limit"]["context"],
         ]
         .into_iter()
-        .filter_map(Value::as_u64)
+        .filter_map(capacity)
         .find(|value| (8192..=2_000_000).contains(value));
         if let Some(window) = window {
             catalog
@@ -209,12 +217,15 @@ pub(crate) fn parse_catalog(body: &Value) -> ModelCatalog {
             &item["max_completion_tokens"],
             &item["top_provider"]["max_completion_tokens"],
             &item["limit"]["output"],
+            &item["limits"]["max_output_tokens"],
+            &item["capabilities"]["max_output_tokens"],
+            &item["maxCompletionTokens"],
             &item["max_tokens"],
             &item["maxTokens"],
         ]
         .into_iter()
-        .filter_map(Value::as_u64)
-        .find(|value| *value >= 256);
+        .filter_map(capacity)
+        .find(|value| *value > 0);
         if let Some(output) = output {
             catalog
                 .output_limits

@@ -59,7 +59,7 @@ type ModelForm = {
   contextWindow: number;
   contextWindowManual: boolean;
   maxOutputTokens: number | null;
-  maxOutputManual: boolean;
+  providerOutputLimit: number | null;
   auth: ModelAuthMode;
   promptCache: boolean;
 };
@@ -77,7 +77,7 @@ function emptyForm(id = `model-${Date.now()}`): ModelForm {
     contextWindow: DEFAULT_CONTEXT_WINDOW,
     contextWindowManual: false,
     maxOutputTokens: null,
-    maxOutputManual: false,
+    providerOutputLimit: null,
     auth: "auto",
     promptCache: true,
   };
@@ -102,7 +102,7 @@ function fromPreset(
       preset.id === "ollama" ? preset.contextWindow : DEFAULT_CONTEXT_WINDOW,
     contextWindowManual: false,
     maxOutputTokens: null,
-    maxOutputManual: false,
+    providerOutputLimit: null,
     auth: preset.auth,
     promptCache: true,
   };
@@ -122,7 +122,7 @@ function formFor(model?: ModelInfo): ModelForm {
     contextWindow: model.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
     contextWindowManual: true,
     maxOutputTokens: model.maxOutputTokens ?? null,
-    maxOutputManual: model.maxOutputTokens != null,
+    providerOutputLimit: model.providerOutputLimit ?? null,
     auth: model.auth ?? "auto",
     promptCache: model.promptCache !== false,
   };
@@ -142,26 +142,14 @@ function suggestLimits(form: ModelForm, limits: ModelLimits): ModelForm {
   const contextWindow = form.contextWindowManual
     ? form.contextWindow
     : suggestedContextWindow(model, limits.contextWindows, fallback);
-  if (form.maxOutputManual) return { ...form, contextWindow };
-  const officialDeepSeek =
-    normalizeEndpoint(form.baseUrl) === presetById("deepseek")!.baseUrl &&
-    ["deepseek-flash", "deepseek-v4-pro"].includes(model);
   const reported = limits.outputLimits?.[model];
-  const output =
-    reported != null && Number.isSafeInteger(reported) && reported >= 256
-      ? reported
-      : officialDeepSeek
-        ? 256_000
-        : null;
-  if (output == null) return { ...form, contextWindow, maxOutputTokens: null };
-  // 自动建议至少留一半窗口给输入和工具。手工填写的值由宿主校验。
   return {
     ...form,
     contextWindow,
-    maxOutputTokens: Math.max(
-      256,
-      Math.min(output, 256_000, Math.floor(contextWindow / 2)),
-    ),
+    providerOutputLimit:
+      reported != null && Number.isSafeInteger(reported) && reported > 0
+        ? reported
+        : null,
   };
 }
 
@@ -191,6 +179,7 @@ export function ModelsPage({
   const drafts = useRef(new Map<string, ModelForm>());
   const [catalog, setCatalog] = useState<string[]>([]);
   const [limits, setLimits] = useState<ModelLimits>({});
+  const catalogRevision = useRef(0);
   const [advanced, setAdvanced] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -222,9 +211,12 @@ export function ModelsPage({
         form.contextWindow !==
           (selected.contextWindow ?? DEFAULT_CONTEXT_WINDOW) ||
         form.maxOutputTokens !== (selected.maxOutputTokens ?? null) ||
+        form.providerOutputLimit !== (selected.providerOutputLimit ?? null) ||
         form.auth !== (selected.auth ?? "auto") ||
         form.promptCache !== (selected.promptCache !== false)));
   const resetEditor = (id: string, next: ModelForm) => {
+    catalogRevision.current++;
+    setListing(false);
     setSelectedId(id);
     setForm(next);
     setCatalog([]);
@@ -280,6 +272,8 @@ export function ModelsPage({
       return updated;
     });
   const applyPreset = (presetId: string) => {
+    catalogRevision.current++;
+    setListing(false);
     const next = presetById(presetId);
     setCatalog([]);
     setLimits({});
@@ -298,6 +292,8 @@ export function ModelsPage({
   ) => {
     const reset = key === "baseUrl" || key === "protocol" || key === "apiKey";
     if (reset) {
+      catalogRevision.current++;
+      setListing(false);
       setCatalog([]);
       setLimits({});
     }
@@ -310,6 +306,7 @@ export function ModelsPage({
   };
   const fetchModels = async () => {
     if (guideOpen) return;
+    const revision = ++catalogRevision.current;
     setListing(true);
     message.dismiss();
     try {
@@ -324,10 +321,12 @@ export function ModelsPage({
         auth: form.auth,
         ...(matched && preset.modelsUrl ? { modelsUrl: preset.modelsUrl } : {}),
       });
+      if (revision !== catalogRevision.current) return;
       const models = result.models.filter(Boolean);
       setCatalog(models);
       setLimits(result);
       if (!models.length) {
+        updateForm((draft) => ({ ...draft, providerOutputLimit: null }));
         message.info(t.models.noModels);
         return;
       }
@@ -340,9 +339,10 @@ export function ModelsPage({
       });
       message.success(t.models.fetched(models.length));
     } catch (reason) {
-      message.error(readError(reason));
+      if (revision === catalogRevision.current)
+        message.error(readError(reason));
     } finally {
-      setListing(false);
+      if (revision === catalogRevision.current) setListing(false);
     }
   };
   const save = async (): Promise<boolean> => {
@@ -359,11 +359,7 @@ export function ModelsPage({
     setBusy(true);
     message.dismiss();
     try {
-      const {
-        contextWindowManual: _manual,
-        maxOutputManual: _outputManual,
-        ...modelInput
-      } = form;
+      const { contextWindowManual: _manual, ...modelInput } = form;
       await api.saveModel(modelInput);
       await reload();
       setSelectedId(form.id);
@@ -371,7 +367,6 @@ export function ModelsPage({
       const saved = {
         ...form,
         contextWindowManual: true,
-        maxOutputManual: true,
       };
       drafts.current.set(form.id, saved);
       setForm(saved);
@@ -720,16 +715,11 @@ export function ModelsPage({
                           required
                           value={form.contextWindow}
                           onChange={(event) =>
-                            updateForm((draft) =>
-                              suggestLimits(
-                                {
-                                  ...draft,
-                                  contextWindow: Number(event.target.value),
-                                  contextWindowManual: true,
-                                },
-                                limits,
-                              ),
-                            )
+                            updateForm((draft) => ({
+                              ...draft,
+                              contextWindow: Number(event.target.value),
+                              contextWindowManual: true,
+                            }))
                           }
                         />
                       </FormField>
@@ -737,8 +727,14 @@ export function ModelsPage({
                         <input
                           type="number"
                           min={256}
-                          max={256000}
-                          placeholder={t.models.autoOutput}
+                          max={form.contextWindow - 1024}
+                          placeholder={
+                            form.providerOutputLimit == null
+                              ? t.models.autoOutput
+                              : t.models.autoOutput +
+                                " · " +
+                                form.providerOutputLimit
+                          }
                           value={form.maxOutputTokens ?? ""}
                           onChange={(event) =>
                             updateForm((draft) => ({
@@ -747,7 +743,6 @@ export function ModelsPage({
                                 event.target.value === ""
                                   ? null
                                   : Number(event.target.value),
-                              maxOutputManual: true,
                             }))
                           }
                         />

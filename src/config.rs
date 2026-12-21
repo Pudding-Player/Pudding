@@ -62,6 +62,9 @@ pub struct ModelOptions {
     pub temperature: Option<f64>,
     #[serde(default)]
     pub max_output_tokens: Option<u64>,
+    /// 模型目录声明的能力，独立于用户手填的最大输出。切换地址或模型时失效。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_output_limit: Option<u64>,
     #[serde(default = "default_model_timeout")]
     pub timeout_ms: u64,
     #[serde(default)]
@@ -100,6 +103,7 @@ impl Default for ModelOptions {
         Self {
             temperature: None,
             max_output_tokens: None,
+            provider_output_limit: None,
             timeout_ms: default_model_timeout(),
             reasoning_effort: None,
             thinking: None,
@@ -137,17 +141,56 @@ pub struct ModelConfig {
 }
 
 impl ModelConfig {
-    /// 没有显式上限时，按窗口分配生成空间。小窗口始终留出输入余量。
+    /// 服务端声明优先。官方模型缺少声明时只匹配具体端点与型号，不按厂商统一限额。
+    pub(crate) fn output_capacity(&self) -> Option<u64> {
+        if let Some(limit) = self
+            .options
+            .provider_output_limit
+            .filter(|limit| *limit > 0)
+        {
+            return Some(limit);
+        }
+        let endpoint = url::Url::parse(&self.base_url).ok()?;
+        let name = self.model.to_ascii_lowercase();
+        match (endpoint.host_str()?, name.as_str()) {
+            ("api.deepseek.com", "deepseek-flash" | "deepseek-v4-pro") => Some(256_000),
+            ("open.bigmodel.cn" | "api.z.ai", "glm-5.4" | "glm-5.3-flash" | "glm-5.3-flashx") => {
+                Some(128_000)
+            }
+            ("open.bigmodel.cn" | "api.z.ai", "glm-4.5") => Some(96_000),
+            ("dashscope.aliyuncs.com", "qwen-plus") => Some(32_768),
+            ("api.anthropic.com", "claude-sonnet-4-5" | "claude-sonnet-4-5-20250929") => {
+                Some(64_000)
+            }
+            ("api.openai.com", "gpt-4o") => Some(16_384),
+            _ => None,
+        }
+    }
+
+    /// 未知端点的预留仅是首次估计。Messages 必填，其他协议可由服务端决定。
     pub(crate) fn automatic_output_tokens(&self) -> u64 {
         let window = self.options.context_window;
-        let deepseek = matches!(self.model.as_str(), "deepseek-flash" | "deepseek-v4-pro")
-            && url::Url::parse(&self.base_url)
-                .ok()
-                .is_some_and(|url| url.host_str() == Some("api.deepseek.com"));
-        if deepseek {
-            (window / 2).clamp(1, 256_000)
-        } else {
-            (window / 4).clamp(1, 65_536)
+        self.output_capacity()
+            .unwrap_or_else(|| {
+                if self.protocol == ModelProtocol::AnthropicMessages {
+                    (window / 2).clamp(1, 128_000)
+                } else {
+                    (window / 4).max(1)
+                }
+            })
+            .min(window.saturating_sub(1024).max(1))
+    }
+
+    pub(crate) fn requested_output_tokens(&self) -> Option<u64> {
+        let capacity = self.output_capacity();
+        match (self.options.max_output_tokens, capacity) {
+            (Some(manual), Some(limit)) => Some(manual.min(limit)),
+            (Some(manual), None) => Some(manual),
+            (None, Some(_)) => Some(self.automatic_output_tokens()),
+            (None, None) if self.protocol == ModelProtocol::AnthropicMessages => {
+                Some(self.automatic_output_tokens())
+            }
+            _ => None,
         }
     }
 }
@@ -748,10 +791,8 @@ impl AppConfig {
                 .map(|value| {
                     value
                         .as_u64()
-                        .filter(|value| (256..=256_000).contains(value))
-                        .ok_or_else(|| {
-                            Error::Config("最大输出必须在 256 到 256000 token 之间".into())
-                        })
+                        .filter(|value| *value >= 256)
+                        .ok_or_else(|| Error::Config("最大输出至少需要 256 token".into()))
                 })
                 .transpose()?;
             let auth = input
@@ -761,10 +802,20 @@ impl AppConfig {
             let prompt_cache = input
                 .get("promptCache")
                 .and_then(serde_json::Value::as_bool);
+            let provider_limit = input["providerOutputLimit"].as_u64().filter(|n| *n > 0);
             if let Some(model) = existing {
+                let changed_source = ["protocol", "baseUrl", "model"]
+                    .iter()
+                    .any(|key| model[*key] != input[*key]);
                 if let Some(options) = model["options"].as_object_mut() {
                     options.remove("webProvider");
                     options.remove("webModel");
+                    if changed_source || input.get("providerOutputLimit").is_some() {
+                        options.remove("providerOutputLimit");
+                    }
+                }
+                if let Some(limit) = provider_limit {
+                    model["options"]["providerOutputLimit"] = serde_json::json!(limit);
                 }
                 if let Some(timeout) = timeout {
                     model["options"]["timeoutMs"] = serde_json::json!(timeout);
@@ -793,6 +844,9 @@ impl AppConfig {
                 }
             } else {
                 let mut options = serde_json::json!({"timeoutMs":timeout.unwrap_or(120_000)});
+                if let Some(limit) = provider_limit {
+                    options["providerOutputLimit"] = serde_json::json!(limit);
+                }
                 if let Some(window) = context_window {
                     options["contextWindow"] = serde_json::json!(window);
                 }

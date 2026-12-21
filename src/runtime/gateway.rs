@@ -255,13 +255,8 @@ async fn complete_inner(
     cancel: &CancellationToken,
     mut emit: impl FnMut(StreamEvent<'_>) -> Result<()>,
 ) -> Result<ModelResponse> {
-    // Anthropic 要求显式上限；可省略的协议沿用用户配置或服务端默认值。
-    // 上下文预留是预算估计，不能冒充模型的生成上限。
-    if config.protocol == ModelProtocol::AnthropicMessages
-        && config.options.max_output_tokens.is_none()
-    {
-        config.options.max_output_tokens = Some(super::policy::output_reserve(&config));
-    }
+    let mut output = super::output::Negotiation::new(&config);
+    output.apply(&mut config);
     let model = ProtocolModel::new(config.clone());
     let names = tools
         .iter()
@@ -310,7 +305,7 @@ async fn complete_inner(
             .is_some_and(|host| matches!(host, "127.0.0.1" | "localhost" | "[::1]"))
             && url.path().starts_with("/gateway/")
     });
-    let mut req = client.post(endpoint).json(&body);
+    let mut req = client.post(endpoint);
     for (key, value) in model.headers() {
         req = req.header(key, value);
     }
@@ -320,7 +315,8 @@ async fn complete_inner(
         emit(StreamEvent::Phase("requesting"))?;
         let request = req
             .try_clone()
-            .ok_or_else(|| Error::Config("模型请求无法重试".into()))?;
+            .ok_or_else(|| Error::Config("模型请求无法重试".into()))?
+            .json(&body);
         let result = tokio::select! {
             _ = cancel.cancelled() => return Err(Error::Cancelled),
             result = async {
@@ -330,6 +326,21 @@ async fn complete_inner(
                 }
                 queued.await
             } => result,
+        };
+        // 参数校验失败时只修改生成上限字段。流开始后不会回到这里，也不重放工具。
+        let result = match result {
+            Ok(response) if matches!(response.status().as_u16(), 400 | 422) => {
+                let status = response.status().as_u16();
+                let detail = read_error_detail(response, cancel).await?;
+                if output.adjust(&mut body, &detail) {
+                    emit(StreamEvent::Phase("retrying"))?;
+                    continue;
+                }
+                return Err(Error::Http(format!(
+                    "模型服务返回错误（HTTP {status}）：{detail}"
+                )));
+            }
+            other => other,
         };
         let retry = match &result {
             Ok(response) => {
@@ -445,6 +456,7 @@ async fn complete_inner(
             }
         }
         validate(&result)?;
+        output.accepted();
         if result.reasoning.is_some() {
             emit(StreamEvent::Phase("reasoning"))?;
         }
@@ -565,6 +577,7 @@ async fn complete_inner(
         return Err(Error::ModelProtocol("truncated stream frame".into()));
     }
     let mut result = decoder.finish()?;
+    output.accepted();
     for c in &mut result.tool_calls {
         if let Some(name) = names.get(&c.name) {
             c.name = name.clone();
@@ -759,7 +772,22 @@ fn summarize_error_body(bytes: &[u8]) -> String {
                 .find_map(|pointer| value.pointer(pointer).and_then(Value::as_str))
         })
         .unwrap_or(raw.as_ref());
-    message
+    let param = parsed
+        .as_ref()
+        .and_then(|value| value.pointer("/error/param"))
+        .and_then(Value::as_str)
+        .filter(|param| {
+            matches!(
+                *param,
+                "max_tokens"
+                    | "max_output_tokens"
+                    | "max_completion_tokens"
+                    | "maxOutputTokens"
+                    | "num_predict"
+            )
+        })
+        .unwrap_or_default();
+    format!("{param} {message}")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")

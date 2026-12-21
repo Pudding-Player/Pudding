@@ -141,8 +141,11 @@ pub(super) fn openai_chat_body(
     {
         body["temperature"] = json!(value);
     }
-    if let Some(value) = config.options.max_output_tokens {
-        let field = if uses_max_completion_tokens(stem) {
+    if let Some(value) = config.requested_output_tokens() {
+        let moonshot = url::Url::parse(&config.base_url).ok().is_some_and(|url| {
+            matches!(url.host_str(), Some("api.moonshot.cn" | "api.moonshot.ai"))
+        });
+        let field = if uses_max_completion_tokens(stem) || moonshot {
             "max_completion_tokens"
         } else {
             "max_tokens"
@@ -226,7 +229,7 @@ pub(super) fn responses_body(
     if let Some(value) = config.options.temperature {
         body["temperature"] = json!(value);
     }
-    if let Some(value) = config.options.max_output_tokens {
+    if let Some(value) = config.requested_output_tokens() {
         body["max_output_tokens"] = json!(value);
     }
     if let Some(value) = &config.options.reasoning_effort {
@@ -317,7 +320,7 @@ pub(super) fn anthropic_body(
             converted.push(json!({"role":role,"content":blocks}));
         }
     }
-    let mut body = json!({"model":config.model,"system":system,"max_tokens":config.options.max_output_tokens.unwrap_or_else(||config.automatic_output_tokens()),"messages":converted,"tools":tools.iter().map(|tool| json!({"name":tool.name,"description":tool.description,"input_schema":tool.input_schema})).collect::<Vec<_>>()});
+    let mut body = json!({"model":config.model,"system":system,"max_tokens":config.requested_output_tokens(),"messages":converted,"tools":tools.iter().map(|tool| json!({"name":tool.name,"description":tool.description,"input_schema":tool.input_schema})).collect::<Vec<_>>()});
     if config.options.prompt_cache {
         inject_anthropic_cache(&mut body);
     }
@@ -408,7 +411,14 @@ pub(super) fn gemini_body(
     }
     // 工具定义是 JSON Schema；parameters 是 Gemini 的 Schema 消息，不能承载
     // additionalProperties 等 JSON Schema 关键字。
-    json!({"systemInstruction":{"parts":[{"text":system}]},"contents":contents,"tools":[{"functionDeclarations":tools.iter().map(|tool| json!({"name":tool.name,"description":tool.description,"parametersJsonSchema":tool.input_schema})).collect::<Vec<_>>()}],"generationConfig":{"temperature":config.options.temperature,"maxOutputTokens":config.options.max_output_tokens}})
+    let mut generation = json!({});
+    if let Some(value) = config.requested_output_tokens() {
+        generation["maxOutputTokens"] = json!(value);
+    }
+    if let Some(value) = config.options.temperature {
+        generation["temperature"] = json!(value);
+    }
+    json!({"systemInstruction":{"parts":[{"text":system}]},"contents":contents,"tools":[{"functionDeclarations":tools.iter().map(|tool| json!({"name":tool.name,"description":tool.description,"parametersJsonSchema":tool.input_schema})).collect::<Vec<_>>()}],"generationConfig":generation})
 }
 
 pub(super) fn ollama_body(
@@ -416,7 +426,14 @@ pub(super) fn ollama_body(
     messages: &[Message],
     tools: &[ToolDefinition],
 ) -> Value {
-    json!({"model":config.model,"stream":false,"messages":messages.iter().map(openai_message).collect::<Vec<_>>(),"tools":tools.iter().map(tool_schema).collect::<Vec<_>>(),"options":{"temperature":config.options.temperature,"num_predict":config.options.max_output_tokens}})
+    let mut options = json!({});
+    if let Some(value) = config.requested_output_tokens() {
+        options["num_predict"] = json!(value);
+    }
+    if let Some(value) = config.options.temperature {
+        options["temperature"] = json!(value);
+    }
+    json!({"model":config.model,"stream":false,"messages":messages.iter().map(openai_message).collect::<Vec<_>>(),"tools":tools.iter().map(tool_schema).collect::<Vec<_>>(),"options":options})
 }
 
 fn openai_model_stem(model: &str) -> &str {
@@ -923,6 +940,143 @@ mod tests {
         serde_json::from_value(json!({"id":"fixture","name":"fixture","model":model,
             "protocol":protocol,"baseUrl":"https://example.invalid/v1"}))
         .unwrap()
+    }
+
+    #[test]
+    fn provider_output_matches_protocol_and_isolated_catalog_limits() {
+        use ModelProtocol::*;
+        for (host, name, protocol, path, automatic) in [
+            (
+                "api.deepseek.com",
+                "deepseek-flash",
+                AnthropicMessages,
+                "/max_tokens",
+                Some(256000),
+            ),
+            (
+                "open.bigmodel.cn",
+                "glm-4.5",
+                AnthropicMessages,
+                "/max_tokens",
+                Some(96000),
+            ),
+            (
+                "open.bigmodel.cn",
+                "glm-5.4",
+                AnthropicMessages,
+                "/max_tokens",
+                Some(128000),
+            ),
+            (
+                "open.bigmodel.cn",
+                "glm-5.3-flash",
+                AnthropicMessages,
+                "/max_tokens",
+                Some(128000),
+            ),
+            (
+                "api.moonshot.cn",
+                "kimi-k2.5",
+                AnthropicMessages,
+                "/max_tokens",
+                Some(128000),
+            ),
+            (
+                "api.moonshot.ai",
+                "kimi-k3",
+                OpenaiChat,
+                "/max_completion_tokens",
+                None,
+            ),
+            (
+                "dashscope.aliyuncs.com",
+                "qwen-plus",
+                AnthropicMessages,
+                "/max_tokens",
+                Some(32768),
+            ),
+            (
+                "api.minimaxi.com",
+                "MiniMax-M2.5",
+                AnthropicMessages,
+                "/max_tokens",
+                Some(128000),
+            ),
+            (
+                "api.siliconflow.cn",
+                "deepseek-ai/DeepSeek-V3",
+                AnthropicMessages,
+                "/max_tokens",
+                Some(128000),
+            ),
+            (
+                "openrouter.ai",
+                "anthropic/claude-sonnet-4.5",
+                AnthropicMessages,
+                "/max_tokens",
+                Some(128000),
+            ),
+            (
+                "api.openai.com",
+                "gpt-4o",
+                OpenaiResponses,
+                "/max_output_tokens",
+                Some(16384),
+            ),
+            (
+                "api.anthropic.com",
+                "claude-sonnet-4-5",
+                AnthropicMessages,
+                "/max_tokens",
+                Some(64000),
+            ),
+            (
+                "generativelanguage.googleapis.com",
+                "gemini-2.0-flash",
+                Gemini,
+                "/generationConfig/maxOutputTokens",
+                None,
+            ),
+            (
+                "localhost",
+                "local",
+                OllamaChat,
+                "/options/num_predict",
+                None,
+            ),
+            ("example.invalid", "custom", OpenaiChat, "/max_tokens", None),
+            (
+                "example.invalid",
+                "gpt-5",
+                OpenaiChat,
+                "/max_completion_tokens",
+                None,
+            ),
+            (
+                "example.invalid",
+                "gpt-4o",
+                OpenaiResponses,
+                "/max_output_tokens",
+                None,
+            ),
+        ] {
+            let mut cfg = config(name, protocol);
+            cfg.base_url = format!("https://{host}/v1");
+            cfg.options.context_window = 1_000_000;
+            let get = |cfg: &ModelConfig| {
+                let body = ProtocolModel::new(cfg.clone()).body(&[], &[]).unwrap();
+                body.pointer(path)
+                    .map(|v| v.as_u64().expect("不能发送 null 上限"))
+            };
+            assert_eq!(get(&cfg), automatic, "{host}/{name}");
+            cfg.options.provider_output_limit = Some(345678);
+            assert_eq!(get(&cfg), Some(345678));
+            cfg.options.max_output_tokens = Some(9200);
+            assert_eq!(get(&cfg), Some(9200));
+            cfg.options.provider_output_limit = Some(6144);
+            assert_eq!(get(&cfg), Some(6144));
+            assert_eq!(cfg.options.max_output_tokens, Some(9200));
+        }
     }
 
     #[test]

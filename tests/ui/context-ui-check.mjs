@@ -117,6 +117,7 @@ try {
     event(5, "context.compaction.started"),
   ];
   let catalogRequests = 0;
+  const savedModels = [];
   let eventBatchLimit = 256;
   let eventReads = 0;
   await page.route("**/ipc", async (route) => {
@@ -170,6 +171,10 @@ try {
         contextWindows: { "custom-model": 1_000_000, "large-model": 1_000_000 },
         outputLimits: { "custom-model": 256_000, "large-model": 65_536 },
       };
+    }
+    if (request.method === "model.save") {
+      savedModels.push(request.params.model);
+      result = { saved: true };
     }
     await route.fulfill({
       contentType: "application/json",
@@ -330,7 +335,7 @@ try {
   await page.waitForTimeout(200);
   assert.equal(await outputInput.inputValue(), "16384");
   await outputInput.fill("");
-  assert.equal(await outputInput.getAttribute("placeholder"), "自动");
+  assert.equal(await outputInput.getAttribute("placeholder"), "自动 · 256000");
   assert.equal(
     await outputInput.evaluate((input) => input.checkValidity()),
     true,
@@ -344,8 +349,11 @@ try {
   await page.getByRole("button", { name: "高级选项", exact: true }).click();
   assert.equal(await contextInput.inputValue(), "256000");
   assert.equal(await outputInput.inputValue(), "");
+  assert.equal(await outputInput.getAttribute("placeholder"), "自动");
   await page.getByRole("combobox", { name: "服务商", exact: true }).click();
   await page.getByRole("option", { name: "自定义", exact: true }).click();
+  await page.getByLabel("名称", { exact: true }).fill("模拟服务");
+  await page.locator(".key-field input").fill("fixture-key");
   await page
     .getByLabel("API 地址", { exact: true })
     .fill("http://fixture.invalid/v1");
@@ -359,13 +367,25 @@ try {
     "new model did not adopt reported capacity",
   );
   assert(catalogRequests >= 3);
-  assert.equal(await outputInput.inputValue(), "256000");
+  assert.equal(await outputInput.inputValue(), "");
+  assert.equal(await outputInput.getAttribute("placeholder"), "自动 · 256000");
   await contextInput.fill("32768");
-  assert.equal(await outputInput.inputValue(), "16384");
+  assert.equal(await outputInput.inputValue(), "");
   await contextInput.fill("1000000");
   await page.getByRole("combobox", { name: "模型", exact: true }).click();
   await page.getByRole("option", { name: "large-model", exact: true }).click();
-  assert.equal(await outputInput.inputValue(), "65536");
+  assert.equal(await outputInput.inputValue(), "");
+  assert.equal(await outputInput.getAttribute("placeholder"), "自动 · 65536");
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/ipc") &&
+        response.request().postDataJSON()?.method === "model.save",
+    ),
+    page.getByRole("button", { name: "保存", exact: true }).click(),
+  ]);
+  assert.equal(savedModels.at(-1)?.maxOutputTokens, null);
+  assert.equal(savedModels.at(-1)?.providerOutputLimit, 65536);
   assert.deepEqual(pageErrors, []);
   console.log(
     JSON.stringify({
