@@ -44,6 +44,7 @@ sleepy-doll.config.*.tmp
 *.pfx
 
 # Editor state
+/.codex-attachments/
 .idea/
 .vscode/
 .cursor/

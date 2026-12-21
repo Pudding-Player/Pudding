@@ -8,6 +8,7 @@ const allowedRoot = new Set([
   ".git",
   ".github",
   ".agents",
+  ".codex-attachments",
   ".idea",
   ".vscode",
   ".cursor",
@@ -74,6 +75,8 @@ const listCheckout = (path) => {
     .map((file) => (path === "." ? file : `${path}/${file}`));
 };
 const listed = listCheckout(".");
+if (listed.some((file) => file.startsWith(".codex-attachments/")))
+  errors.push("本地对话附件不得提交到仓库。");
 if (listed.includes(".zcodeignore"))
   errors.push(".zcodeignore is local editor state and must not be tracked.");
 const bridgeLock = JSON.parse(
