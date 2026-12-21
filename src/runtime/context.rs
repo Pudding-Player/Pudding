@@ -548,12 +548,22 @@ impl PackedContext {
     pub fn restore_observations(
         &mut self,
         budget: ContextBudget<'_>,
+        original: impl FnMut(&str, &str) -> Result<Option<String>>,
+    ) -> Result<Vec<String>> {
+        self.restore_with_limits(budget, None, original)
+    }
+
+    pub(super) fn restore_with_limits(
+        &mut self,
+        budget: ContextBudget<'_>,
+        char_limit: Option<usize>,
         mut original: impl FnMut(&str, &str) -> Result<Option<String>>,
     ) -> Result<Vec<String>> {
         if self.needs_model_compaction {
             return Ok(Vec::new());
         }
         let mut used = budget.message_cost(&self.messages);
+        let mut chars = char_limit.map(|_| group_cost(&self.messages));
         let mut restored = Vec::new();
         for index in (0..self.messages.len()).rev() {
             let message = &self.messages[index];
@@ -584,6 +594,16 @@ impl PackedContext {
             if next.saturating_add(budget.margin()) >= budget.compaction_limit() {
                 continue;
             }
+            if let (Some(limit), Some(current)) = (char_limit, chars) {
+                let cap = ContextBudget::Chars(limit);
+                let next_chars = current
+                    .saturating_sub(group_cost(std::slice::from_ref(message)))
+                    .saturating_add(group_cost(std::slice::from_ref(&full)));
+                if next_chars.saturating_add(cap.margin()) >= cap.compaction_limit() {
+                    continue;
+                }
+                chars = Some(next_chars);
+            }
             restored.push(call_id.to_owned());
             self.messages[index] = full;
             used = next;
@@ -604,7 +624,7 @@ impl std::ops::Deref for PackedContext {
     }
 }
 
-/// 无论如何都保留全文的工具结果条数。
+/// 优先保留最近观测。只有单轮确实装不下才将它换成原始回执的引用。
 const KEEP_RECENT_RESULTS: usize = 1;
 
 /// 结果可以随时重新取得的工具。只有这些的正文可以清：写操作与 Job 的结果
@@ -674,9 +694,9 @@ impl ContextBudget<'_> {
         }
     }
 
-    /// 输入预算已扣除输出和协议预留，再保留 10% 供本轮上下文增长。
+    /// 提前腾出 15% 给下一轮工具结果和推理回传，避免等到硬上限才处理。
     fn compaction_limit(self) -> usize {
-        self.limit().saturating_sub(self.limit().div_ceil(10))
+        self.limit().saturating_mul(85) / 100
     }
 
     fn text_cost(self, text: &str) -> usize {
@@ -809,6 +829,32 @@ pub fn used(messages: &[Message]) -> usize {
         .sum()
 }
 
+/// 字符限制只会进一步约束输入，不能代替窗口、工具和外部媒体的 token 预算。
+pub(super) fn build_request(
+    system: &str,
+    history: Vec<Message>,
+    budget: ContextBudget<'_>,
+    char_limit: Option<usize>,
+) -> Result<PackedContext> {
+    let mut packed = build(system.into(), history, budget)?;
+    if let Some(limit) = char_limit {
+        let chars = ContextBudget::Chars(limit);
+        if group_cost(&packed.messages).saturating_add(chars.margin()) > limit {
+            let cleared = packed.cleared_results;
+            packed = build(
+                system.into(),
+                packed.messages.into_iter().skip(1).collect(),
+                chars,
+            )?;
+            packed.cleared_results += cleared;
+            packed.tokens = budget.message_cost(&packed.messages) as u64;
+            packed.needs_model_compaction |=
+                packed.tokens.saturating_add(budget.margin() as u64) > budget.limit() as u64;
+        }
+    }
+    Ok(packed)
+}
+
 /// 构造一轮模型上下文。程序只会微压缩可重新读取的旧工具结果；如果完整历史
 /// 仍然超预算，就返回 `needs_model_compaction`，由调用方交给模型生成语义摘要。
 /// 这里绝不删除、截取或拼接对话正文来冒充压缩。
@@ -838,7 +884,8 @@ pub fn build(
                 .any(|m| m.role == Role::Tool && m.tool_call_id.as_ref() == Some(&c.id))
         })
     });
-    let mut total = budget.text_cost(&system)
+    let system = message(Role::System, system);
+    let mut total = budget.message_cost(std::slice::from_ref(&system))
         + groups
             .iter()
             .map(|group| budget.message_cost(group))
@@ -889,14 +936,13 @@ pub fn build(
         .take(KEEP_RECENT_RESULTS)
         .collect();
     let latest_batch = recent.iter().map(|(gi, _)| *gi).max();
-    for (gi, mi, cleared) in clearable
-        .into_iter()
-        .filter(|(gi, mi, _)| !recent.contains(&(*gi, *mi)))
-    {
+    for (gi, mi, cleared) in clearable {
         if total + budget.margin() <= soft_limit {
             break;
         }
-        if Some(gi) == latest_batch && total + budget.margin() <= budget.limit() {
+        if (Some(gi) == latest_batch || recent.contains(&(gi, mi)))
+            && total + budget.margin() <= budget.limit()
+        {
             continue;
         }
         let m = &mut groups[gi][mi];
@@ -906,7 +952,9 @@ pub fn build(
         cleared_results += 1;
     }
 
-    let needs_model_compaction = total + budget.margin() > budget.limit() && groups.len() > 1;
+    // 单个完整工具轮次也能分段摘要，只有用户原文不能用摘要代替。
+    let needs_model_compaction = total + budget.margin() > budget.limit()
+        && (groups.len() > 1 || groups.first().is_some_and(|g| g[0].role != Role::User));
     if total + budget.margin() > budget.limit() && !needs_model_compaction {
         return Err(Error::Conflict(format!(
             "当前消息超过上下文预算（可用 {} {}），请缩短内容或调整模型上下文设置",
@@ -917,7 +965,7 @@ pub fn build(
             }
         )));
     }
-    let mut result = vec![message(Role::System, system)];
+    let mut result = vec![system];
     result.extend(groups.into_iter().flatten());
     let tokens = match budget {
         ContextBudget::TokensWithHints(_, hints) => {
@@ -1170,6 +1218,35 @@ mod tests {
             .unwrap()
             .needs_model_compaction
         );
+    }
+
+    #[test]
+    fn auto_context_keeps_a_recoverable_latest_read_and_compacts_large_writes() {
+        let mut assistant = message(Role::Assistant, "");
+        assistant.tool_calls.push(crate::model::ToolCall {
+            name: "workspace.read".into(),
+            id: "read".into(),
+            arguments: json!({}),
+        });
+        let mut result = message(
+            Role::Tool,
+            json!({"ok":true,"value":{"text":"大".repeat(20_000)}}).to_string(),
+        );
+        result.tool_call_id = Some("read".into());
+        let budget = ContextBudget::Tokens(4096);
+        let packed = build(
+            "规则".into(),
+            vec![assistant.clone(), result.clone()],
+            budget,
+        )
+        .unwrap();
+        assert_eq!(packed.cleared_results, 1);
+        assert!(!packed.needs_model_compaction);
+        assert!(packed.messages[2].content.contains("observation.read"));
+        assistant.tool_calls[0].name = "workspace.write".into();
+        let write = build_request("规则", vec![assistant, result], budget, Some(100_000)).unwrap();
+        assert!(write.needs_model_compaction);
+        assert_eq!(write.cleared_results, 0);
     }
 
     #[test]

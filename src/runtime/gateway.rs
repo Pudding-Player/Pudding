@@ -84,6 +84,23 @@ impl Drop for Draft {
 }
 
 fn model_output_error(value: &Value) -> Option<Error> {
+    // 兼容端点可能只在 error.code/type 或 SSE 的 response.failed 中报告超窗。
+    // 只提取归类，不把上游报文里的输入原文带回日志。
+    if let Some(error) = value
+        .get("error")
+        .or_else(|| value.pointer("/response/error"))
+        && !error.is_null()
+    {
+        let detail = ["code", "type", "message"]
+            .into_iter()
+            .filter_map(|key| error[key].as_str())
+            .chain(error.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if super::context_overflow_message(&detail) {
+            return Some(Error::ModelProtocol("模型上下文超过可用窗口".into()));
+        }
+    }
     (value["error"]["type"] == "invalid_model_output" && value["error"]["tools_executed"] == false)
         .then(|| {
             Error::ModelFormat(
@@ -418,6 +435,9 @@ async fn complete_inner(
     emit(StreamEvent::Phase("receiving"))?;
     if !content_type.contains("event-stream") && !content_type.contains("ndjson") {
         let raw = read_json_with_trace(response, cancel, body_trace.as_mut()).await?;
+        if let Some(error) = model_output_error(&raw) {
+            return Err(error);
+        }
         let mut result = parse_response(config.protocol, &raw)?;
         for c in &mut result.tool_calls {
             if let Some(name) = names.get(&c.name) {

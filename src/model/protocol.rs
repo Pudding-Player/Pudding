@@ -317,7 +317,7 @@ pub(super) fn anthropic_body(
             converted.push(json!({"role":role,"content":blocks}));
         }
     }
-    let mut body = json!({"model":config.model,"system":system,"max_tokens":config.options.max_output_tokens.unwrap_or(8192),"messages":converted,"tools":tools.iter().map(|tool| json!({"name":tool.name,"description":tool.description,"input_schema":tool.input_schema})).collect::<Vec<_>>()});
+    let mut body = json!({"model":config.model,"system":system,"max_tokens":config.options.max_output_tokens.unwrap_or_else(||config.automatic_output_tokens()),"messages":converted,"tools":tools.iter().map(|tool| json!({"name":tool.name,"description":tool.description,"input_schema":tool.input_schema})).collect::<Vec<_>>()});
     if config.options.prompt_cache {
         inject_anthropic_cache(&mut body);
     }

@@ -478,6 +478,7 @@ const zh = {
     window: "上下文与输出",
     contextLabel: "上下文长度",
     maxOutputLabel: "最大输出",
+    autoOutput: "自动",
     setDefault: "设为默认",
     deleteNote: (name: string) =>
       `删除「${name}」。已绑定它的对话会改用默认模型。`,
@@ -1174,6 +1175,7 @@ const en: Dict = {
     window: "Context and output",
     contextLabel: "Context length",
     maxOutputLabel: "Max output",
+    autoOutput: "Auto",
     setDefault: "Set as default",
     deleteNote: (name: string) =>
       `Delete “${name}”? Chats bound to it will fall back to the default model.`,

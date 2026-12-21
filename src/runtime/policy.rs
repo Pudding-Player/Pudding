@@ -124,8 +124,21 @@ pub fn output_reserve(model: &crate::config::ModelConfig) -> u64 {
     model
         .options
         .max_output_tokens
-        .unwrap_or_else(|| 8_192.min((window / 4).max(1)))
+        .unwrap_or_else(|| model.automatic_output_tokens())
         .min(window.saturating_sub(512).max(1))
+}
+
+/// 请求发送前按这一次的实际输入估算收紧上限，不回写模型设置。
+pub(super) fn fit_output(model: &mut crate::config::ModelConfig, window: u64, input: u64) -> u64 {
+    let desired = output_reserve(model);
+    let available = window
+        .saturating_sub(input)
+        .saturating_sub(THRESHOLD_BUFFER.min(window / 8));
+    let limit = desired.min(available);
+    if limit < desired {
+        model.options.max_output_tokens = Some(limit);
+    }
+    limit
 }
 
 /// Auxiliary reasoning shares the user's output cap, not the whole main window.
@@ -173,10 +186,19 @@ pub fn budget(policy: &RuntimeConfig, model: &crate::config::ModelConfig) -> (us
 
 pub fn input_token_budget(policy: &RuntimeConfig, model: &crate::config::ModelConfig) -> u64 {
     let window = window(policy, model);
-    let reserve = output_reserve(model);
+    // 上限是允许生成的最大值。长输入可以借用输出空间，不让大上限挤掉用户原文。
+    let reserve = output_reserve(model).min(window / 4);
     window
         .saturating_sub(reserve)
         .saturating_sub(THRESHOLD_BUFFER.min(window / 8))
+}
+
+/// 历史压完后，当前指令仍放不下时允许临时借用输出预留。保留安全缓冲和最小生成空间。
+pub(super) fn maximum_input(policy: &RuntimeConfig, model: &crate::config::ModelConfig) -> u64 {
+    let window = window(policy, model);
+    window
+        .saturating_sub(THRESHOLD_BUFFER.min(window / 8))
+        .saturating_sub(output_reserve(model).min(1024).min(window / 4))
 }
 
 impl RuntimeConfig {
@@ -226,6 +248,16 @@ mod tests {
             "model":"m","baseUrl":"http://localhost","options":{"contextWindow":window}}),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn auto_context_fits_output_to_available_space_without_expanding_caps() {
+        let mut current = model(256_000);
+        assert_eq!(output_reserve(&current), 64_000);
+        current.options.max_output_tokens = Some(190_000);
+        assert_eq!(fit_output(&mut current, 256_000, 170_000), 73_000);
+        assert_eq!(current.options.max_output_tokens, Some(73_000));
+        assert_eq!(fit_output(&mut current, 256_000, 3000), 73_000);
     }
 
     #[test]

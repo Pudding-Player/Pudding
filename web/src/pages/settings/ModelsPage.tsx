@@ -58,7 +58,7 @@ type ModelForm = {
   timeoutMs: number;
   contextWindow: number;
   contextWindowManual: boolean;
-  maxOutputTokens: number;
+  maxOutputTokens: number | null;
   maxOutputManual: boolean;
   auth: ModelAuthMode;
   promptCache: boolean;
@@ -76,7 +76,7 @@ function emptyForm(id = `model-${Date.now()}`): ModelForm {
     timeoutMs: 120000,
     contextWindow: DEFAULT_CONTEXT_WINDOW,
     contextWindowManual: false,
-    maxOutputTokens: 8192,
+    maxOutputTokens: null,
     maxOutputManual: false,
     auth: "auto",
     promptCache: true,
@@ -101,7 +101,7 @@ function fromPreset(
     contextWindow:
       preset.id === "ollama" ? preset.contextWindow : DEFAULT_CONTEXT_WINDOW,
     contextWindowManual: false,
-    maxOutputTokens: preset.maxOutputTokens,
+    maxOutputTokens: null,
     maxOutputManual: false,
     auth: preset.auth,
     promptCache: true,
@@ -121,7 +121,7 @@ function formFor(model?: ModelInfo): ModelForm {
     timeoutMs: model.timeoutMs ?? 120000,
     contextWindow: model.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
     contextWindowManual: true,
-    maxOutputTokens: model.maxOutputTokens ?? 8192,
+    maxOutputTokens: model.maxOutputTokens ?? null,
     maxOutputManual: model.maxOutputTokens != null,
     auth: model.auth ?? "auto",
     promptCache: model.promptCache !== false,
@@ -152,7 +152,8 @@ function suggestLimits(form: ModelForm, limits: ModelLimits): ModelForm {
       ? reported
       : officialDeepSeek
         ? 256_000
-        : 8192;
+        : null;
+  if (output == null) return { ...form, contextWindow, maxOutputTokens: null };
   // 自动建议至少留一半窗口给输入和工具。手工填写的值由宿主校验。
   return {
     ...form,
@@ -220,7 +221,7 @@ export function ModelsPage({
         form.timeoutMs !== (selected.timeoutMs ?? 120000) ||
         form.contextWindow !==
           (selected.contextWindow ?? DEFAULT_CONTEXT_WINDOW) ||
-        form.maxOutputTokens !== (selected.maxOutputTokens ?? 8192) ||
+        form.maxOutputTokens !== (selected.maxOutputTokens ?? null) ||
         form.auth !== (selected.auth ?? "auto") ||
         form.promptCache !== (selected.promptCache !== false)));
   const resetEditor = (id: string, next: ModelForm) => {
@@ -737,12 +738,15 @@ export function ModelsPage({
                           type="number"
                           min={256}
                           max={256000}
-                          required
-                          value={form.maxOutputTokens}
+                          placeholder={t.models.autoOutput}
+                          value={form.maxOutputTokens ?? ""}
                           onChange={(event) =>
                             updateForm((draft) => ({
                               ...draft,
-                              maxOutputTokens: Number(event.target.value),
+                              maxOutputTokens:
+                                event.target.value === ""
+                                  ? null
+                                  : Number(event.target.value),
                               maxOutputManual: true,
                             }))
                           }

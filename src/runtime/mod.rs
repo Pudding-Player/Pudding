@@ -93,20 +93,64 @@ fn plan_outcome(output: &Value, execution: Option<&ToolExecution>) -> &'static s
 }
 
 fn context_overflow(error: &Error) -> bool {
-    let text = match error {
+    match error {
         Error::Http(message) | Error::ModelProtocol(message) | Error::Conflict(message) => {
-            message.to_lowercase()
+            context_overflow_message(message)
         }
-        _ => return false,
-    };
+        _ => false,
+    }
+}
+
+fn context_overflow_message(message: &str) -> bool {
+    let text = message.to_lowercase();
+    if text.contains("http 429") || text.contains("rate limit") || text.contains("rate_limit") {
+        return false;
+    }
     text.contains("prompt is too long")
+        || text.contains("prompt too long")
         || text.contains("input is too long")
         || text.contains("context length")
+        || text.contains("context_length_exceeded")
         || text.contains("context window")
         || text.contains("context_window_exceeded")
         || text.contains("maximum_context_length")
         || text.contains("http 413")
-        || (text.contains("token") && text.contains("exceed"))
+        || (text.contains("上下文")
+            && (text.contains("超过") || text.contains("过长") || text.contains("超出")))
+        || (text.contains("token")
+            && text.contains("exceed")
+            && (text.contains("input") || text.contains("prompt")))
+}
+
+fn output_limit_rejected(error: &Error) -> bool {
+    let Error::Http(message) = error else {
+        return false;
+    };
+    let text = message.to_lowercase();
+    (text.contains("http 400") || text.contains("http 422"))
+        && [
+            "max_tokens",
+            "max_output_tokens",
+            "max_completion_tokens",
+            "maxoutputtokens",
+        ]
+        .iter()
+        .any(|name| text.contains(name))
+        && [
+            "at most",
+            "less than",
+            "maximum",
+            "must be <=",
+            "exceed",
+            "range",
+            "between",
+            "too large",
+            "不能超过",
+            "不得超过",
+            "范围",
+        ]
+        .iter()
+        .any(|term| text.contains(term))
 }
 
 fn clean_compaction_summary(text: &str) -> String {
@@ -727,14 +771,8 @@ impl Supervisor {
                 None => config.active()?,
             },
         };
-        let (context_chars, _) = policy::budget(&config.runtime, selected);
-        let prompt_chars = prompt.chars().count();
-        let reserved = config.agent.system_prompt.chars().count() + 8192;
-        if prompt_chars + reserved > context_chars {
-            return Err(Error::Config(format!(
-                "消息过长：本次 {prompt_chars} 字符，加上系统提示超过上下文预算 {context_chars} 字符"
-            )));
-        }
+        // 输入、工具与系统提示在组装请求时统一计量。这里按字符预扣固定值会误拒
+        // 小窗口的短消息和实际可容纳的英文、代码，且绕过了自动压缩。
         Ok((conversation, duration, selected.id.clone()))
     }
 
@@ -1425,8 +1463,8 @@ impl Supervisor {
             json!({"throughMessageId":plan.through_message_id}),
         )?;
         let mut output_reserve = policy::auxiliary_output_reserve(model)
-            .min(token_budget / 4)
-            .max(1);
+            .min(token_budget / 8)
+            .clamp(1, 16_384);
         let fixed_cost = context::estimate_tokens(CONTEXT_COMPACTION_PROMPT) + 256;
         let chunk_budget = token_budget.saturating_sub(output_reserve * 2 + fixed_cost + 512);
         if chunk_budget < 256 {
@@ -1435,6 +1473,9 @@ impl Supervisor {
             ));
         }
         let mut summary_model = model.clone();
+        if summary_model.options.reasoning_effort.is_none() {
+            crate::model::configure_auxiliary_reasoning(&mut summary_model);
+        }
         summary_model.options.max_output_tokens = Some(output_reserve);
         let hints = context::InputHints {
             references: self.input_references.read().unwrap().clone(),
@@ -1450,6 +1491,9 @@ impl Supervisor {
         let mut refining = false;
         let _guard = self.model_gate.read().await;
         while let Some(chunk) = chunks.pop_front() {
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
             let messages = vec![
                 message(Role::System, CONTEXT_COMPACTION_PROMPT),
                 context::summary_message(&summary),
@@ -1489,8 +1533,7 @@ impl Supervisor {
                 Err(error)
                     if context_overflow(&error) && context::estimate_tokens(&chunk) > 256 =>
                 {
-                    output_reserve = (output_reserve / 2).max(1);
-                    summary_model.options.max_output_tokens = Some(output_reserve);
+                    // 先减少输入。同步对半砍输出会让长历史的后续摘要只剩几个 token。
                     let pieces = context::split_compaction_text(
                         &chunk,
                         context::estimate_tokens(&chunk) / 2,
@@ -1734,6 +1777,7 @@ impl Supervisor {
         let skill_snapshot = self.skills();
         let mut truncation_recoveries = 0usize;
         let mut adaptive_output = HashMap::<String, u64>::new();
+        let mut provider_caps = HashMap::<String, u64>::new();
         let mut output_retries = 0;
         let mut retry_model = None::<String>;
         let mut active_reasoning = self.reasoning_for_run(run)?;
@@ -1742,6 +1786,7 @@ impl Supervisor {
         let mut missing_delivery_states = HashSet::new();
         let mut budget_scale = 100usize;
         let mut force_compaction = false;
+        let mut overflow_output = None::<u64>;
         let mut response_latency = None::<Duration>;
         let mut format_pending = false;
         let mut recovering_timeout = false;
@@ -1978,8 +2023,14 @@ impl Supervisor {
             if !explicit_output {
                 model.options.max_output_tokens = adaptive_output.get(&model.id).copied();
             }
+            if let Some(limit) = overflow_output {
+                model.options.max_output_tokens = Some(limit.min(policy::output_reserve(&model)));
+            }
+            if let Some(limit) = provider_caps.get(&model.id) {
+                model.options.max_output_tokens =
+                    Some((*limit).min(policy::output_reserve(&model)));
+            }
             let primary_id = model.id.clone();
-            let output_reserve = policy::output_reserve(&model);
             let (base_chars, token_budget) = policy::budget(&policy, &model);
             let char_budget = (base_chars.saturating_mul(budget_scale) / 100).max(4096);
             let attachment_text = attachments.render(char_budget / 3);
@@ -2184,23 +2235,21 @@ impl Supervisor {
             let focus_tokens = focus.as_ref().map_or(0, |message| {
                 context::estimate_messages_tokens(std::slice::from_ref(message))
             });
-            let context_budget = if policy.context_chars.is_some() {
-                context::ContextBudget::Chars(
-                    char_budget
-                        .saturating_sub(definitions_json.chars().count())
-                        .saturating_sub(focus.as_ref().map_or(0, |m| m.content.chars().count())),
-                )
-            } else {
-                let input_budget = policy::input_token_budget(&policy, &model)
-                    .saturating_mul(budget_scale as u64)
-                    / 100;
+            let char_limit = policy.context_chars.map(|_| {
+                char_budget
+                    .saturating_sub(definitions_json.chars().count())
+                    .saturating_sub(focus.as_ref().map_or(0, |m| m.content.chars().count()))
+            });
+            let overhead = context::estimate_tokens(&definitions_json) + 1024 + focus_tokens;
+            let request_budget = |tokens: u64| {
                 context::ContextBudget::TokensWithHints(
-                    input_budget.saturating_sub(
-                        context::estimate_tokens(&definitions_json) + 1024 + focus_tokens,
-                    ) as usize,
+                    (tokens.saturating_mul(budget_scale as u64) / 100).saturating_sub(overhead)
+                        as usize,
                     &input_hints,
                 )
             };
+            let context_budget = request_budget(policy::input_token_budget(&policy, &model));
+            let maximum_budget = request_budget(policy::maximum_input(&policy, &model));
             if let Some(goal) = self.journal.goal(&run.id)? {
                 let receipts = self.journal.goal_receipts(&run.id, goal.revision)?;
                 let (query, clues) = memory::recall_query(&goal, &receipts);
@@ -2240,22 +2289,44 @@ impl Supervisor {
             };
             let mut context_activity =
                 trace::Trace::new(&self.journal, run).activity("context-build", "装配模型上下文");
-            let mut packed = context::build(system.clone(), presentation_history, context_budget)?;
+            // 硬上限内始终保留当前用户原文；正常预算决定是否应先压缩较早历史。
+            let pack =
+                |messages| context::build_request(&system, messages, maximum_budget, char_limit);
+            let mut packed = pack(presentation_history)?;
             // 微压缩仍放在 build 内；达到提前触发线就生成摘要，硬输入上限
             // 仅负责兜底。摘要成功后从 SQLite 边界重新装载，避免内存历史
             // 与崩溃恢复路径出现两套语义。
-            for _ in 0..4 {
+            // 只处理本次装配开始时已有的消息，防止把压缩后补回的工作资料再次压缩。
+            // 只要摘要边界确实前进，就继续消化多批超长历史。
+            let mut frontier = None;
+            let mut last_boundary = None;
+            loop {
                 // 交付复核使用固定的本轮观测，摘要普通历史不会缩小该视图。
-                let preemptive = !reviewing && packed.should_compact(context_budget);
+                let preemptive = !reviewing
+                    && (packed.should_compact(context_budget)
+                        || char_limit.is_some_and(|limit| {
+                            packed.should_compact(context::ContextBudget::Chars(limit))
+                        }));
                 if !packed.needs_model_compaction && !preemptive && !force_compaction {
                     break;
                 }
-                let (previous, entries) = self.journal.history_window(run)?;
+                if cancel.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                let (previous, mut entries) = self.journal.history_window(run)?;
+                let Some(last) = entries.last() else { break };
+                let end = *frontier.get_or_insert((last.sort_key, last.id));
+                entries.retain(|entry| (entry.sort_key, entry.id) <= end);
                 let Some(compaction) =
                     context::plan_compaction(&entries, previous.as_ref(), context_budget)
                 else {
                     break;
                 };
+                let boundary = (compaction.through_sort_key, compaction.through_message_id);
+                if last_boundary.is_some_and(|prior| boundary <= prior) {
+                    break;
+                }
+                last_boundary = Some(boundary);
                 trace::Trace::new(&self.journal, run)
                     .observe(
                         "compact",
@@ -2277,7 +2348,7 @@ impl Supervisor {
                 } else {
                     history.clone()
                 };
-                packed = context::build(system.clone(), presentation_history, context_budget)?;
+                packed = pack(presentation_history)?;
             }
             if packed.needs_model_compaction {
                 return Err(Error::Conflict(
@@ -2291,8 +2362,7 @@ impl Supervisor {
                     let mut candidate = history.clone();
                     candidate.push(reference.clone());
                     let candidate = self.project_memory_context(&candidate)?;
-                    if let Ok(with_memory) =
-                        context::build(system.clone(), candidate.clone(), context_budget)
+                    if let Ok(with_memory) = pack(candidate.clone())
                         && !with_memory.needs_model_compaction
                         && !with_memory.should_compact(context_budget)
                     {
@@ -2303,11 +2373,14 @@ impl Supervisor {
                 }
                 memory_attached = true;
             }
-            let restored =
-                packed.restore_observations(context_budget, |call_id, artifact_id| {
+            let restored = packed.restore_with_limits(
+                context_budget,
+                char_limit,
+                |call_id, artifact_id| {
                     self.journal
                         .read_observation_artifact(run, call_id, artifact_id)
-                })?;
+                },
+            )?;
             if !restored.is_empty() {
                 self.journal.emit(
                     run,
@@ -2353,10 +2426,12 @@ impl Supervisor {
             let model_config = self.config.read().unwrap().clone();
             // 只看当前这一轮的上下文占用；历轮用量只作记录，不设闸门。轮次与
             // 工具次数分别由 max_decisions 和 max_tools 约束。
-            if estimated + output_reserve > token_budget {
-                return Err(Error::Conflict(format!(
-                    "当前上下文约 {estimated} token，加上输出预留 {output_reserve} 超过上限 {token_budget}"
-                )));
+            let calibrated_input = estimated.saturating_mul(100).div_ceil(budget_scale as u64);
+            let output_reserve = policy::fit_output(&mut model, token_budget, calibrated_input);
+            if output_reserve == 0 {
+                return Err(Error::Conflict(
+                    "当前模型窗口无法同时容纳必要输入、工具定义和输出。".into(),
+                ));
             }
             run.decisions += 1;
             let previously_estimated = run.usage_estimated;
@@ -2386,9 +2461,9 @@ impl Supervisor {
             let mut last_error = None;
             let mut retry_output = false;
             let mut retry_format = None;
-            for (index, candidate) in candidates.into_iter().enumerate() {
+            for (index, mut candidate) in candidates.into_iter().enumerate() {
                 let candidate_window = candidate.options.context_window.min(token_budget);
-                if estimated.saturating_add(policy::output_reserve(&candidate)) > candidate_window {
+                if policy::fit_output(&mut candidate, candidate_window, calibrated_input) == 0 {
                     self.journal.emit(run, "model.fallback.skipped",
                         json!({"modelId":candidate.id,"reason":"contextWindowTooSmall","requiredInput":estimated,"window":candidate_window}))?;
                     last_error = Some(Error::Config(format!(
@@ -2598,6 +2673,7 @@ impl Supervisor {
                             candidate.options.max_output_tokens.is_some()
                         };
                         if !fixed
+                            && !provider_caps.contains_key(&candidate.id)
                             && let Some(next) = policy::expanded_output(
                                 &policy,
                                 &candidate,
@@ -2625,7 +2701,30 @@ impl Supervisor {
                         retry_format = Some(reason);
                         break;
                     }
+                    Err(error) if !emitted && output_limit_rejected(&error) => {
+                        // 服务端拒绝生成参数时缩小本次运行的上限，无需为参数问题反复摘要。
+                        let requested = policy::output_reserve(&candidate);
+                        if requested <= 1024
+                            || provider_caps
+                                .get(&candidate.id)
+                                .is_some_and(|cap| *cap <= requested / 2)
+                        {
+                            return Err(error);
+                        }
+                        let next = (requested / 2).max(1024);
+                        provider_caps.insert(candidate.id.clone(), next);
+                        retry_model = Some(candidate.id.clone());
+                        retry_output = true;
+                        self.journal.emit(run, "model.output_budget.adjusted", json!({
+                            "modelId":candidate.id,"from":requested,"to":next,"reason":"providerLimit"
+                        }))?;
+                        break;
+                    }
                     Err(error) if !emitted && context_overflow(&error) && budget_scale > 1 => {
+                        // 服务端常将请求的最大输出一并计入窗口，即使历史已压完也要缩小总量。
+                        let reserve = policy::output_reserve(&candidate);
+                        overflow_output = Some(reserve.div_ceil(2));
+                        retry_model = Some(candidate.id.clone());
                         last_error = Some(error);
                         break;
                     }
@@ -2703,6 +2802,8 @@ impl Supervisor {
                     last_error.unwrap_or_else(|| Error::Http("all configured models failed".into()))
                 })?;
             recovering_timeout = false;
+            overflow_output = None;
+            force_compaction = false;
             output_retries = 0;
             retry_model = None;
             run.hide_web_search = !candidate_web_search;

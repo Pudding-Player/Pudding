@@ -329,6 +329,12 @@ try {
   await page.getByRole("button", { name: "获取模型", exact: true }).click();
   await page.waitForTimeout(200);
   assert.equal(await outputInput.inputValue(), "16384");
+  await outputInput.fill("");
+  assert.equal(await outputInput.getAttribute("placeholder"), "自动");
+  assert.equal(
+    await outputInput.evaluate((input) => input.checkValidity()),
+    true,
+  );
   assert.equal(
     await contextInput.inputValue(),
     "750000",
@@ -337,6 +343,7 @@ try {
   await page.evaluate(() => window.showModels([]));
   await page.getByRole("button", { name: "高级选项", exact: true }).click();
   assert.equal(await contextInput.inputValue(), "256000");
+  assert.equal(await outputInput.inputValue(), "");
   await page.getByRole("combobox", { name: "服务商", exact: true }).click();
   await page.getByRole("option", { name: "自定义", exact: true }).click();
   await page

@@ -2537,6 +2537,169 @@ async fn oversized_tool_history_is_compacted_without_losing_input_or_pairing() {
 }
 
 #[tokio::test]
+async fn auto_context_consumes_more_than_four_windows_and_keeps_recent_goal() {
+    let fixture = ModelFixture::new(|r| {
+        if r["messages"][0]["content"] == CONTEXT_COMPACTION_PROMPT {
+            let text = r["messages"].to_string();
+            let markers: Vec<_> = (0..7)
+                .map(|i| format!("证据{i}"))
+                .filter(|m| text.contains(m))
+                .collect();
+            (200, answer(&format!("旧任务记录 {}", markers.join(" "))))
+        } else {
+            (200, answer("已继续"))
+        }
+    });
+    let supervisor = supervisor(&fixture);
+    let mut prior = supervisor
+        .submit("旧任务", Some("long-context"), "prior", Some(60), None)
+        .unwrap();
+    for i in 0..7 {
+        supervisor
+            .journal
+            .append_message(
+                &prior,
+                &message(Role::Assistant, format!("证据{i}{}", "资料".repeat(5500))),
+            )
+            .unwrap();
+    }
+    supervisor
+        .journal
+        .save(&mut prior, RunState::Answered)
+        .unwrap();
+    let mut run = supervisor
+        .submit(
+            "继续核对，禁止写入",
+            Some("long-context"),
+            "continue",
+            Some(60),
+            None,
+        )
+        .unwrap();
+    supervisor
+        .session(&mut run, &CancellationToken::new())
+        .await
+        .unwrap();
+    let requests = fixture.task_requests();
+    assert!(
+        requests
+            .iter()
+            .filter(|r| r["messages"][0]["content"] == CONTEXT_COMPACTION_PROMPT)
+            .count()
+            > 4
+    );
+    let sent = requests.last().unwrap()["messages"].to_string();
+    for i in 0..7 {
+        assert!(sent.contains(&format!("证据{i}")));
+    }
+    assert!(sent.contains("继续核对，禁止写入"));
+    assert_eq!(run.result.as_deref(), Some("已继续"));
+}
+
+#[tokio::test]
+async fn auto_context_recovers_provider_output_limit_without_summarizing() {
+    let fixture = ModelFixture::new(|request| {
+        if request["max_tokens"].as_u64().unwrap() > 16000 {
+            return (
+                400,
+                json!({"error":{"message":"max_tokens must be at most 16000"}}),
+            );
+        }
+        (200, answer("已适配"))
+    });
+    let supervisor = supervisor(&fixture);
+    {
+        let mut config = supervisor.config.write().unwrap();
+        config.models[0].options.max_output_tokens = Some(64000);
+        config.models[0].options.context_window = 256000;
+    }
+    let mut run = supervisor
+        .submit("继续", None, "provider-limit", Some(30), None)
+        .unwrap();
+    supervisor
+        .session(&mut run, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .task_requests()
+            .iter()
+            .map(|r| r["max_tokens"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [64000, 32000, 16000]
+    );
+    assert!(!run.context_compacted);
+    assert_eq!(run.result.as_deref(), Some("已适配"));
+}
+
+#[tokio::test]
+async fn auto_context_handles_code_only_overflow_and_tightens_output() {
+    let mut first = true;
+    let fixture = ModelFixture::new(move |request| {
+        if request["messages"][0]["content"] == CONTEXT_COMPACTION_PROMPT {
+            return (200, answer("工作资料"));
+        }
+        if std::mem::take(&mut first) {
+            (
+                400,
+                json!({"error":{"code":"context_length_exceeded","message":"invalid request"}}),
+            )
+        } else {
+            (200, answer("继续成功"))
+        }
+    });
+    let supervisor = supervisor(&fixture);
+    let mut run = supervisor
+        .submit("继续", None, "overflow-code", Some(30), None)
+        .unwrap();
+    supervisor
+        .session(&mut run, &CancellationToken::new())
+        .await
+        .unwrap();
+    let sent = fixture.task_requests();
+    assert_eq!(sent.last().unwrap()["max_tokens"], 512);
+    assert_eq!(run.result.as_deref(), Some("继续成功"));
+    assert_eq!(
+        supervisor.config.read().unwrap().models[0]
+            .options
+            .max_output_tokens,
+        Some(1024)
+    );
+}
+
+#[test]
+fn auto_context_migrates_old_default_once_and_supports_clearing() {
+    let root = crate::test_root("auto-output");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("config.json");
+    let model = |id: &str, limit: u64| json!({"id":id,"name":id,"model":"m","protocol":"anthropic-messages","baseUrl":"http://localhost","options":{"maxOutputTokens":limit}});
+    let config = json!({"version":5,"models":[model("auto",8192),model("manual",16384)],"activeModel":"auto","agent":{"systemPrompt":""},"storage":{"database":"data/pudding.db"}});
+    std::fs::write(&path, config.to_string()).unwrap();
+    let loaded = AppConfig::load(&path).unwrap();
+    assert_eq!(loaded.version, 6);
+    assert_eq!(loaded.models[0].options.max_output_tokens, None);
+    assert_eq!(policy::output_reserve(&loaded.models[0]), 64_000);
+    assert_eq!(loaded.models[1].options.max_output_tokens, Some(16384));
+    let mut input = model("auto", 8192);
+    input["maxOutputTokens"] = json!(8192);
+    AppConfig::save_model(&path, &input).unwrap();
+    assert_eq!(
+        AppConfig::load(&path).unwrap().models[0]
+            .options
+            .max_output_tokens,
+        Some(8192)
+    );
+    input["maxOutputTokens"] = Value::Null;
+    AppConfig::save_model(&path, &input).unwrap();
+    assert_eq!(
+        AppConfig::load(&path).unwrap().models[0]
+            .options
+            .max_output_tokens,
+        None
+    );
+}
+
+#[tokio::test]
 async fn server_context_overflow_forces_summary_even_when_estimate_fits() {
     let mut rejected = false;
     let fixture = ModelFixture::new(move |request| {

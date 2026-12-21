@@ -16,7 +16,6 @@ export type ModelPreset = {
   keyUrl?: string;
   platformUrl?: string;
   contextWindow: number;
-  maxOutputTokens: number;
   timeoutMs: number;
 };
 
@@ -24,7 +23,6 @@ export const DEFAULT_CONTEXT_WINDOW = 256_000;
 
 const DEFAULTS = {
   contextWindow: DEFAULT_CONTEXT_WINDOW,
-  maxOutputTokens: 8192,
   timeoutMs: 120_000,
 };
 
@@ -41,7 +39,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     keyUrl: "https://platform.deepseek.com/api_keys",
     platformUrl: "https://platform.deepseek.com",
     contextWindow: 1_000_000,
-    maxOutputTokens: 8192,
     timeoutMs: DEFAULTS.timeoutMs,
   },
   {
@@ -56,7 +53,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     keyUrl: "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
     platformUrl: "https://bigmodel.cn",
     contextWindow: 128_000,
-    maxOutputTokens: 8192,
     timeoutMs: DEFAULTS.timeoutMs,
   },
   {
@@ -70,7 +66,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     keyUrl: "https://platform.kimi.com/console/api-keys",
     platformUrl: "https://platform.kimi.com",
     contextWindow: 256_000,
-    maxOutputTokens: 8192,
     timeoutMs: DEFAULTS.timeoutMs,
   },
   {
@@ -86,7 +81,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
       "https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key",
     platformUrl: "https://bailian.console.aliyun.com/",
     contextWindow: 131_072,
-    maxOutputTokens: 8192,
     timeoutMs: DEFAULTS.timeoutMs,
   },
   {
@@ -100,7 +94,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     keyUrl: "https://platform.minimax.cn/console/access?tab=api-keys",
     platformUrl: "https://platform.minimax.cn",
     contextWindow: 1_000_000,
-    maxOutputTokens: 8192,
     timeoutMs: 300_000,
   },
   {
@@ -115,7 +108,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     keyUrl: "https://cloud.siliconflow.cn/account/ak",
     platformUrl: "https://cloud.siliconflow.cn",
     contextWindow: 128_000,
-    maxOutputTokens: 8192,
     timeoutMs: DEFAULTS.timeoutMs,
   },
   {
@@ -129,7 +121,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     keyUrl: "https://openrouter.ai/keys",
     platformUrl: "https://openrouter.ai",
     contextWindow: 200_000,
-    maxOutputTokens: 8192,
     timeoutMs: DEFAULTS.timeoutMs,
   },
   {
@@ -143,7 +134,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     keyUrl: "https://platform.openai.com/api-keys",
     platformUrl: "https://platform.openai.com",
     contextWindow: 128_000,
-    maxOutputTokens: 8192,
     timeoutMs: DEFAULTS.timeoutMs,
   },
   {
@@ -158,7 +148,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     keyUrl: "https://platform.claude.com/settings/keys",
     platformUrl: "https://platform.claude.com",
     contextWindow: 200_000,
-    maxOutputTokens: 8192,
     timeoutMs: DEFAULTS.timeoutMs,
   },
   {
@@ -172,7 +161,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     keyUrl: "https://aistudio.google.com/apikey",
     platformUrl: "https://aistudio.google.com",
     contextWindow: 1_000_000,
-    maxOutputTokens: 8192,
     timeoutMs: DEFAULTS.timeoutMs,
   },
   {
@@ -186,7 +174,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     platformUrl: "https://ollama.com",
     needsKey: false,
     contextWindow: 32_768,
-    maxOutputTokens: 8192,
     timeoutMs: DEFAULTS.timeoutMs,
   },
   {
@@ -199,7 +186,6 @@ export const MODEL_PRESETS: readonly ModelPreset[] = [
     auth: "auto",
     needsKey: true,
     contextWindow: DEFAULTS.contextWindow,
-    maxOutputTokens: DEFAULTS.maxOutputTokens,
     timeoutMs: DEFAULTS.timeoutMs,
   },
 ];

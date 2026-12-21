@@ -9,7 +9,7 @@ export interface ModelInfo {
   active: boolean;
   timeoutMs?: number;
   contextWindow?: number;
-  maxOutputTokens?: number;
+  maxOutputTokens?: number | null;
   auth?: "auto" | "apiKey" | "bearer";
   promptCache?: boolean;
   apiKey?: string | null;
@@ -24,7 +24,7 @@ export interface ModelInput {
   apiKey: string;
   timeoutMs?: number;
   contextWindow?: number;
-  maxOutputTokens?: number;
+  maxOutputTokens?: number | null;
   auth?: string;
   promptCache?: boolean;
 }

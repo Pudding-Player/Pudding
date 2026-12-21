@@ -136,6 +136,22 @@ pub struct ModelConfig {
     pub options: ModelOptions,
 }
 
+impl ModelConfig {
+    /// 没有显式上限时，按窗口分配生成空间。小窗口始终留出输入余量。
+    pub(crate) fn automatic_output_tokens(&self) -> u64 {
+        let window = self.options.context_window;
+        let deepseek = matches!(self.model.as_str(), "deepseek-flash" | "deepseek-v4-pro")
+            && url::Url::parse(&self.base_url)
+                .ok()
+                .is_some_and(|url| url.host_str() == Some("api.deepseek.com"));
+        if deepseek {
+            (window / 2).clamp(1, 256_000)
+        } else {
+            (window / 4).clamp(1, 65_536)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentConfig {
@@ -415,6 +431,26 @@ impl AppConfig {
             atomic_write(path, &value)?;
             log::info!("配置已从 4 迁移到 5，运行轮次与工具上限默认不限制");
         }
+        // 旧设置页会为所有模型写入同一个默认值。仅迁移一次，之后手填的 8192 保持原意。
+        if value["version"] == 5 {
+            for model in value["models"].as_array_mut().into_iter().flatten() {
+                if let Some(options) = model
+                    .get_mut("options")
+                    .and_then(serde_json::Value::as_object_mut)
+                    && options
+                        .get("maxOutputTokens")
+                        .and_then(serde_json::Value::as_u64)
+                        == Some(8192)
+                {
+                    options.remove("maxOutputTokens");
+                }
+            }
+            value["version"] = serde_json::json!(6);
+            let candidate: Self = serde_json::from_value(value.clone())?;
+            candidate.validate()?;
+            atomic_write(path, &value)?;
+            log::info!("配置已迁移到 6，旧版默认最大输出改为自动");
+        }
         let base = path
             .canonicalize()?
             .parent()
@@ -493,8 +529,8 @@ impl AppConfig {
 
     pub fn validate(&self) -> Result<()> {
         self.runtime.validate()?;
-        if !(1..=5).contains(&self.version) {
-            return Err(Error::Config("version must be 1, 2, 3, 4 or 5".into()));
+        if !(1..=6).contains(&self.version) {
+            return Err(Error::Config("配置版本必须在 1 到 6 之间".into()));
         }
         if self.models.is_empty() {
             if !self.active_model.is_empty() {
@@ -708,6 +744,7 @@ impl AppConfig {
                 .transpose()?;
             let max_output = input
                 .get("maxOutputTokens")
+                .filter(|value| !value.is_null())
                 .map(|value| {
                     value
                         .as_u64()
@@ -737,6 +774,10 @@ impl AppConfig {
                 }
                 if let Some(max_output) = max_output {
                     model["options"]["maxOutputTokens"] = serde_json::json!(max_output);
+                } else if input.get("maxOutputTokens").is_some()
+                    && let Some(options) = model["options"].as_object_mut()
+                {
+                    options.remove("maxOutputTokens");
                 }
                 if let Some(prompt_cache) = prompt_cache {
                     model["options"]["promptCache"] = serde_json::json!(prompt_cache);
