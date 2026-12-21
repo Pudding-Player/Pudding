@@ -31,6 +31,7 @@ const COMPAT_SUFFIXES: &[&str] = &[
 pub struct ModelCatalog {
     pub models: Vec<String>,
     pub context_windows: std::collections::BTreeMap<String, u64>,
+    pub output_limits: std::collections::BTreeMap<String, u64>,
 }
 
 pub fn list_remote_models(config: &ModelConfig, models_url: Option<&str>) -> Result<ModelCatalog> {
@@ -200,6 +201,26 @@ pub(crate) fn parse_catalog(body: &Value) -> ModelCatalog {
                 .entry(id.to_string())
                 .or_insert(window);
         }
+        // 模型列表里的输出能力与上下文窗口是两个独立字段。
+        let output = [
+            &item["max_output_tokens"],
+            &item["maxOutputTokens"],
+            &item["outputTokenLimit"],
+            &item["max_completion_tokens"],
+            &item["top_provider"]["max_completion_tokens"],
+            &item["limit"]["output"],
+            &item["max_tokens"],
+            &item["maxTokens"],
+        ]
+        .into_iter()
+        .filter_map(Value::as_u64)
+        .find(|value| *value >= 256);
+        if let Some(output) = output {
+            catalog
+                .output_limits
+                .entry(id.to_string())
+                .or_insert(output);
+        }
     };
     if let Some(items) = body["data"].as_array() {
         for item in items {
@@ -226,11 +247,15 @@ mod tests {
     #[test]
     fn catalog_preserves_reported_capacity_and_ignores_invalid_limits() {
         let catalog = parse_catalog(&json!({"data":[
-            {"id":"large","context_length":1_000_000,"top_provider":{"context_length":32000}},
-            {"id":"small","context_window":32768},
-            {"id":"unknown"}, {"id":"invalid","context_length":0},
+            {"id":"large","context_length":1_000_000,"max_output_tokens":256000,"top_provider":{"context_length":32000}},
+            {"id":"small","context_window":32768,"top_provider":{"max_completion_tokens":4096}},
+            {"id":"unknown"}, {"id":"invalid","context_length":0,"max_tokens":0},
             {"id":"large","context_length":128000}
-        ],"models":[{"name":"models/gemini","inputTokenLimit":1048576}]}));
+        ],"models":[{"name":"models/gemini","inputTokenLimit":1048576,"outputTokenLimit":65536}]}));
+        assert_eq!(catalog.output_limits["large"], 256000);
+        assert_eq!(catalog.output_limits["small"], 4096);
+        assert_eq!(catalog.output_limits["gemini"], 65536);
+        assert_eq!(catalog.output_limits.len(), 3);
         assert_eq!(
             catalog.models,
             vec!["large", "small", "unknown", "invalid", "gemini"]

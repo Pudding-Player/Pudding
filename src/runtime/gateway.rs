@@ -821,9 +821,7 @@ pub(crate) fn wire_name(name: &str) -> String {
     format!("{}_{}", readable, &super::types::hash(&json!(name))[..8])
 }
 
-pub fn output_truncated(reason: Option<&str>) -> bool {
-    matches!(reason, Some("max_tokens" | "max_output_tokens" | "length"))
-}
+pub use crate::model::output_truncated;
 
 pub fn validate(r: &ModelResponse) -> Result<()> {
     let truncated = output_truncated(r.finish_reason.as_deref());
@@ -833,10 +831,8 @@ pub fn validate(r: &ModelResponse) -> Result<()> {
             output_tokens: r.usage.output_tokens.unwrap_or(0),
         });
     }
-    if truncated && !r.tool_calls.is_empty() {
-        return Err(Error::ModelProtocol(
-            "工具调用所在的模型回复被截断，未执行任何调用".into(),
-        ));
+    if !r.tool_calls.is_empty() {
+        crate::model::check_tool_completion(r.finish_reason.as_deref())?;
     }
     if !truncated
         && !matches!(
@@ -849,15 +845,11 @@ pub fn validate(r: &ModelResponse) -> Result<()> {
         ));
     }
     if r.text.trim().is_empty() && r.tool_calls.is_empty() {
-        return Err(Error::ModelProtocol(
-            if truncated && r.reasoning.is_some() {
-                "模型在思考阶段耗尽输出预算，本轮没有产生可见回复".into()
-            } else if r.reasoning.is_some() {
-                "模型只返回了思考内容，没有可见回复".into()
-            } else {
-                "empty model response".into()
-            },
-        ));
+        return Err(Error::ModelProtocol(if r.reasoning.is_some() {
+            "模型只返回了思考内容，没有可见回复".into()
+        } else {
+            "empty model response".into()
+        }));
     }
     let mut ids = std::collections::HashSet::new();
     for c in &r.tool_calls {
@@ -1273,6 +1265,9 @@ impl Decoder {
         let result = if let Some(r) = self.final_response {
             r
         } else {
+            if !self.calls.is_empty() {
+                crate::model::check_tool_completion(self.reason.as_deref())?;
+            }
             let calls = self
                 .calls
                 .into_values()
@@ -1301,6 +1296,35 @@ impl Decoder {
 #[cfg(test)]
 mod tool_mask_tests {
     use super::*;
+
+    #[test]
+    fn exhausted_reasoning_stream_distinguishes_empty_and_partial_calls() {
+        let mut decoder = Decoder::new(ModelProtocol::AnthropicMessages);
+        decoder.push(json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":8192}})).unwrap();
+        decoder.push(json!({"type":"message_stop"})).unwrap();
+        assert!(matches!(
+            decoder.finish(),
+            Err(Error::OutputBudget {
+                output_tokens: 8192,
+                ..
+            })
+        ));
+        let mut decoder = Decoder::new(ModelProtocol::OpenaiChat);
+        decoder.push(json!({"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"{"}}]},"finish_reason":"length"}]})).unwrap();
+        assert!(matches!(decoder.finish(), Err(Error::ModelProtocol(_))));
+        let chat = json!({"choices":[{"message":{"tool_calls":[{"function":{"arguments":"{"}}]},"finish_reason":"length"}]});
+        let responses = json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"function_call","arguments":"{"}]});
+        for (protocol, raw) in [
+            (ModelProtocol::OpenaiChat, chat),
+            (ModelProtocol::OpenaiResponses, responses),
+        ] {
+            assert!(matches!(
+                parse_response(protocol, &raw),
+                Err(Error::ModelProtocol(_))
+            ));
+        }
+        assert!(output_truncated(Some("MAX_TOKENS")));
+    }
 
     #[test]
     fn streamed_chat_reasoning_keeps_native_field_and_whitespace() {

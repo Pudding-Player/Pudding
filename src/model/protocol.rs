@@ -601,6 +601,23 @@ pub(crate) fn usage_from_ollama(raw: &Value) -> Usage {
     }
 }
 
+pub fn output_truncated(reason: Option<&str>) -> bool {
+    matches!(
+        reason,
+        Some("max_tokens" | "MAX_TOKENS" | "max_output_tokens" | "length")
+    )
+}
+
+/// 截断的工具参数可能不是完整 JSON。必须先检查结束原因，避免进入格式纠错重试。
+pub(crate) fn check_tool_completion(reason: Option<&str>) -> Result<()> {
+    if output_truncated(reason) {
+        return Err(Error::ModelProtocol(
+            "工具调用所在的模型回复被截断，未执行任何调用".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn parse_arguments(value: &Value) -> Result<Value> {
     if value.is_object() {
         return Ok(value.clone());
@@ -748,6 +765,7 @@ pub(crate) fn parse_response(protocol: ModelProtocol, raw: &Value) -> Result<Mod
                 .into_iter()
                 .flatten()
                 .map(|call| {
+                    check_tool_completion(choice["finish_reason"].as_str())?;
                     Ok(ToolCall {
                         id: string(&call["id"]),
                         name: string(&call["function"]["name"]),
@@ -776,6 +794,11 @@ pub(crate) fn parse_response(protocol: ModelProtocol, raw: &Value) -> Result<Mod
                 .iter()
                 .filter(|item| item["type"] == "function_call")
                 .map(|call| {
+                    if raw["status"] == "incomplete" {
+                        return Err(Error::ModelProtocol(
+                            "工具调用所在的响应不完整，未执行任何调用".into(),
+                        ));
+                    }
                     Ok(ToolCall {
                         id: string(&call["call_id"]),
                         name: string(&call["name"]),

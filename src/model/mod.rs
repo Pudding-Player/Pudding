@@ -173,10 +173,11 @@ mod catalog;
 mod protocol;
 
 pub use catalog::list_remote_models;
+pub use protocol::output_truncated;
 
 pub(crate) use protocol::{
-    parse_response, usage_from_anthropic, usage_from_gemini, usage_from_ollama,
-    usage_from_openai_chat, usage_from_openai_responses,
+    check_tool_completion, parse_response, usage_from_anthropic, usage_from_gemini,
+    usage_from_ollama, usage_from_openai_chat, usage_from_openai_responses,
 };
 
 pub struct ProtocolModel {

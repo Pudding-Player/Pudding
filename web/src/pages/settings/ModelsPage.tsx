@@ -59,6 +59,7 @@ type ModelForm = {
   contextWindow: number;
   contextWindowManual: boolean;
   maxOutputTokens: number;
+  maxOutputManual: boolean;
   auth: ModelAuthMode;
   promptCache: boolean;
 };
@@ -76,6 +77,7 @@ function emptyForm(id = `model-${Date.now()}`): ModelForm {
     contextWindow: DEFAULT_CONTEXT_WINDOW,
     contextWindowManual: false,
     maxOutputTokens: 8192,
+    maxOutputManual: false,
     auth: "auto",
     promptCache: true,
   };
@@ -100,6 +102,7 @@ function fromPreset(
       preset.id === "ollama" ? preset.contextWindow : DEFAULT_CONTEXT_WINDOW,
     contextWindowManual: false,
     maxOutputTokens: preset.maxOutputTokens,
+    maxOutputManual: false,
     auth: preset.auth,
     promptCache: true,
   };
@@ -119,17 +122,46 @@ function formFor(model?: ModelInfo): ModelForm {
     contextWindow: model.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
     contextWindowManual: true,
     maxOutputTokens: model.maxOutputTokens ?? 8192,
+    maxOutputManual: model.maxOutputTokens != null,
     auth: model.auth ?? "auto",
     promptCache: model.promptCache !== false,
   };
 }
 
-function contextSuggestion(form: ModelForm, reported: Record<string, number>) {
+type ModelLimits = {
+  contextWindows?: Record<string, number>;
+  outputLimits?: Record<string, number>;
+};
+
+function suggestLimits(form: ModelForm, limits: ModelLimits): ModelForm {
   const fallback =
     form.preset === "ollama"
       ? presetById("ollama")!.contextWindow
       : DEFAULT_CONTEXT_WINDOW;
-  return suggestedContextWindow(form.model, reported, fallback);
+  const model = form.model.trim();
+  const contextWindow = form.contextWindowManual
+    ? form.contextWindow
+    : suggestedContextWindow(model, limits.contextWindows, fallback);
+  if (form.maxOutputManual) return { ...form, contextWindow };
+  const officialDeepSeek =
+    normalizeEndpoint(form.baseUrl) === presetById("deepseek")!.baseUrl &&
+    ["deepseek-flash", "deepseek-v4-pro"].includes(model);
+  const reported = limits.outputLimits?.[model];
+  const output =
+    reported != null && Number.isSafeInteger(reported) && reported >= 256
+      ? reported
+      : officialDeepSeek
+        ? 256_000
+        : 8192;
+  // 自动建议至少留一半窗口给输入和工具。手工填写的值由宿主校验。
+  return {
+    ...form,
+    contextWindow,
+    maxOutputTokens: Math.max(
+      256,
+      Math.min(output, 256_000, Math.floor(contextWindow / 2)),
+    ),
+  };
 }
 
 export function ModelsPage({
@@ -157,9 +189,7 @@ export function ModelsPage({
   const [form, setForm] = useState<ModelForm>(() => formFor(selected));
   const drafts = useRef(new Map<string, ModelForm>());
   const [catalog, setCatalog] = useState<string[]>([]);
-  const [contextWindows, setContextWindows] = useState<Record<string, number>>(
-    {},
-  );
+  const [limits, setLimits] = useState<ModelLimits>({});
   const [advanced, setAdvanced] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -172,7 +202,7 @@ export function ModelsPage({
     selectedId: string;
     form: ModelForm;
     catalog: string[];
-    contextWindows: Record<string, number>;
+    limits: ModelLimits;
     advanced: boolean;
     showKey: boolean;
   } | null>(null);
@@ -197,7 +227,7 @@ export function ModelsPage({
     setSelectedId(id);
     setForm(next);
     setCatalog([]);
-    setContextWindows({});
+    setLimits({});
     setAdvanced(false);
     setShowKey(false);
     message.dismiss();
@@ -222,7 +252,7 @@ export function ModelsPage({
       selectedId,
       form,
       catalog,
-      contextWindows,
+      limits,
       advanced,
       showKey,
     };
@@ -251,7 +281,7 @@ export function ModelsPage({
   const applyPreset = (presetId: string) => {
     const next = presetById(presetId);
     setCatalog([]);
-    setContextWindows({});
+    setLimits({});
     if (!next) {
       updateForm((draft) => ({ ...emptyForm(draft.id), apiKey: draft.apiKey }));
       return;
@@ -264,19 +294,19 @@ export function ModelsPage({
   const change = (
     key: "name" | "protocol" | "model" | "baseUrl" | "apiKey",
     value: string,
-  ) =>
-    updateForm((draft) => ({
-      ...draft,
-      [key]: value,
-      ...(key === "model" && !draft.contextWindowManual
-        ? {
-            contextWindow: contextSuggestion(
-              { ...draft, model: value },
-              contextWindows,
-            ),
-          }
-        : {}),
-    }));
+  ) => {
+    const reset = key === "baseUrl" || key === "protocol" || key === "apiKey";
+    if (reset) {
+      setCatalog([]);
+      setLimits({});
+    }
+    updateForm((draft) => {
+      const next = { ...draft, [key]: value };
+      return key === "model" || reset
+        ? suggestLimits(next, reset ? {} : limits)
+        : next;
+    });
+  };
   const fetchModels = async () => {
     if (guideOpen) return;
     setListing(true);
@@ -295,8 +325,7 @@ export function ModelsPage({
       });
       const models = result.models.filter(Boolean);
       setCatalog(models);
-      const reported = result.contextWindows ?? {};
-      setContextWindows(reported);
+      setLimits(result);
       if (!models.length) {
         message.info(t.models.noModels);
         return;
@@ -306,15 +335,7 @@ export function ModelsPage({
           !draft.model || !models.includes(draft.model)
             ? models[0]!
             : draft.model;
-        return {
-          ...draft,
-          model,
-          ...(!draft.contextWindowManual
-            ? {
-                contextWindow: contextSuggestion({ ...draft, model }, reported),
-              }
-            : {}),
-        };
+        return suggestLimits({ ...draft, model }, result);
       });
       message.success(t.models.fetched(models.length));
     } catch (reason) {
@@ -337,12 +358,20 @@ export function ModelsPage({
     setBusy(true);
     message.dismiss();
     try {
-      const { contextWindowManual: _manual, ...modelInput } = form;
+      const {
+        contextWindowManual: _manual,
+        maxOutputManual: _outputManual,
+        ...modelInput
+      } = form;
       await api.saveModel(modelInput);
       await reload();
       setSelectedId(form.id);
       drafts.current.delete(selectedId);
-      const saved = { ...form, contextWindowManual: true };
+      const saved = {
+        ...form,
+        contextWindowManual: true,
+        maxOutputManual: true,
+      };
       drafts.current.set(form.id, saved);
       setForm(saved);
       message.success(t.models.saved);
@@ -690,11 +719,16 @@ export function ModelsPage({
                           required
                           value={form.contextWindow}
                           onChange={(event) =>
-                            updateForm((draft) => ({
-                              ...draft,
-                              contextWindow: Number(event.target.value),
-                              contextWindowManual: true,
-                            }))
+                            updateForm((draft) =>
+                              suggestLimits(
+                                {
+                                  ...draft,
+                                  contextWindow: Number(event.target.value),
+                                  contextWindowManual: true,
+                                },
+                                limits,
+                              ),
+                            )
                           }
                         />
                       </FormField>
@@ -702,13 +736,14 @@ export function ModelsPage({
                         <input
                           type="number"
                           min={256}
-                          max={128000}
+                          max={256000}
                           required
                           value={form.maxOutputTokens}
                           onChange={(event) =>
                             updateForm((draft) => ({
                               ...draft,
                               maxOutputTokens: Number(event.target.value),
+                              maxOutputManual: true,
                             }))
                           }
                         />
@@ -807,7 +842,7 @@ export function ModelsPage({
           if (previous) {
             resetEditor(previous.selectedId, previous.form);
             setCatalog(previous.catalog);
-            setContextWindows(previous.contextWindows);
+            setLimits(previous.limits);
             setAdvanced(previous.advanced);
             setShowKey(previous.showKey);
             beforeGuide.current = null;

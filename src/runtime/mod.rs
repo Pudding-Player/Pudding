@@ -55,6 +55,8 @@ const DELTA_BATCH_CHARS: usize = 240;
 const DELTA_BATCH_INTERVAL: Duration = Duration::from_millis(150);
 /// 输出被截断后最多再续写几次。
 const MAX_TRUNCATION_RECOVERIES: usize = 3;
+/// 没有正文也没有调用时只能重新决策，限制连续空转和计费。
+const MAX_EMPTY_OUTPUT_RETRIES: usize = 2;
 
 /// 摘要是历史的检查点，不是另一位 Agent。结构沿用成熟代码 Agent 的 compact
 /// 约定：目标、约束、事实、已完成工作、错误、待办与继续点都必须明确写回。
@@ -1731,7 +1733,9 @@ impl Supervisor {
         let mut memory_attached = false;
         let skill_snapshot = self.skills();
         let mut truncation_recoveries = 0usize;
-        let mut adaptive_output = None;
+        let mut adaptive_output = HashMap::<String, u64>::new();
+        let mut output_retries = 0;
+        let mut retry_model = None::<String>;
         let mut active_reasoning = self.reasoning_for_run(run)?;
         let mut reviewed_goal = None;
         let mut reviewed_presentations = HashSet::new();
@@ -1778,6 +1782,8 @@ impl Supervisor {
             run.goal_revision = current_goal.as_ref().map(|g| g.revision);
             if closing_revision != run.goal_revision {
                 closing_revision = run.goal_revision;
+                output_retries = 0;
+                retry_model = None;
                 recovering_timeout = false;
                 stalled_turns = 0;
                 completion = completion::CompletionReview::default();
@@ -1821,6 +1827,13 @@ impl Supervisor {
             self.restore_goal_context(run, &mut history)?;
             let current = self.config.read().unwrap().clone();
             let mut model = self.model_for(run)?;
+            // 备用模型耗尽预算时，按它自己的窗口重新组装请求。
+            if let Some(id) = &retry_model
+                && current.agent.fallback_models.contains(id)
+                && let Some(fallback) = current.models.iter().find(|m| &m.id == id)
+            {
+                model = fallback.clone();
+            }
             let web_search = Self::web_search_available(&current, Some(&model));
             let skill_environment = self.skill_environment_for_search(&current, web_search);
             let skill_context = skill_environment.context();
@@ -1920,6 +1933,10 @@ impl Supervisor {
             if let Some(effort) = &active_reasoning {
                 model.options.reasoning_effort = Some(effort.clone());
             }
+            // 复用协议层已支持的低推理档，只作用于恢复请求，保留显式档位和关闭思考的设置。
+            if output_retries > 0 && model.options.reasoning_effort.is_none() {
+                crate::model::configure_auxiliary_reasoning(&mut model);
+            }
             let remaining = Duration::from_secs((run.deadline - unix_now()).max(1) as u64);
             // 接近空闲期限时优先整理已取得的证据，模型连接由网关按进展检测。
             let reserve = response_latency
@@ -1958,9 +1975,10 @@ impl Supervisor {
                 stalled_turns = 0;
             }
             let explicit_output = model.options.max_output_tokens.is_some();
-            if !explicit_output && let Some(reserve) = adaptive_output {
-                model.options.max_output_tokens = Some(reserve);
+            if !explicit_output {
+                model.options.max_output_tokens = adaptive_output.get(&model.id).copied();
             }
+            let primary_id = model.id.clone();
             let output_reserve = policy::output_reserve(&model);
             let (base_chars, token_budget) = policy::budget(&policy, &model);
             let char_budget = (base_chars.saturating_mul(budget_scale) / 100).max(4096);
@@ -1984,6 +2002,13 @@ impl Supervisor {
                     },
                 )
             };
+            // 只影响恢复请求，参与上下文预算，不写进对话或下一次正常决策。
+            if output_retries > 0 {
+                system.push_str("\n\n[输出恢复] 上次请求在产生有效正文或工具调用前已耗尽输出，未执行该次请求的工具。沿用已有回执，不重复已完成的操作。缩短思考，优先直接给出结果。仍需操作时只提交下一步必需的完整调用。");
+                if output_retries > 1 {
+                    system.push_str("请先完成最小可独立核验的一步，长内容分段处理，不复述背景。");
+                }
+            }
             if scoped_receipt && delivery_review.is_none() {
                 system.push_str("\n\n");
                 system.push_str(RECEIPT_DELIVERY_REVIEW);
@@ -2349,7 +2374,8 @@ impl Supervisor {
                     .cloned()
             }));
             let mut seen_models = HashSet::new();
-            candidates.retain(|candidate| seen_models.insert(hash(&json!(candidate))));
+            candidates.retain(|candidate| seen_models.insert(candidate.id.clone()));
+            let candidate_count = candidates.len();
             let mut response = None;
             // 对肯定要经过交付复核或仍有未读范围的请求只公布阶段，避免内部候选先行外发。
             let pending_review = (delivery_review.is_some() && !reviewing)
@@ -2446,7 +2472,7 @@ impl Supervisor {
                     "foreground",
                     &candidate,
                     estimated,
-                    output_reserve,
+                    policy::output_reserve(&candidate),
                 )?;
                 let request_trace = trace::Trace::new(&self.journal, run).with_request(&request_id);
                 let mut gateway_activity = request_trace.activity("model-gateway", "模型请求");
@@ -2471,7 +2497,7 @@ impl Supervisor {
                             if text.is_empty() {
                                 return Ok(());
                             }
-                            emitted = true;
+                            emitted |= !text.trim().is_empty();
                             if pending_review {
                                 return Ok(());
                             }
@@ -2521,7 +2547,7 @@ impl Supervisor {
                 // A cancelled or failed request still owns the text the user
                 // has already seen. Persist it before the terminal run event,
                 // so reconnecting or starting the next run cannot erase it.
-                if result.is_err() && !partial_text.is_empty() {
+                if result.is_err() && !partial_text.trim().is_empty() {
                     self.journal
                         .append_message(run, &message(Role::Assistant, &partial_text))?;
                     draft.commit(json!({"text":partial_text,"interrupted":true}))?;
@@ -2549,32 +2575,50 @@ impl Supervisor {
                         response = Some((candidate.clone(), value, candidate_web_search, draft));
                         break;
                     }
-                    Err(error @ Error::OutputBudget { .. }) if !emitted && !explicit_output => {
-                        let Error::OutputBudget {
+                    Err(
+                        error @ Error::OutputBudget {
                             input_tokens,
                             output_tokens,
-                        } = &error
-                        else {
-                            unreachable!()
-                        };
-                        let reserve = policy::output_reserve(&candidate);
-                        let available = policy::input_token_budget(&policy, &candidate)
-                            .saturating_add(reserve)
-                            .saturating_sub((*input_tokens).max(estimated));
-                        let previous_limit = candidate
-                            .options
-                            .max_output_tokens
-                            .unwrap_or(*output_tokens)
-                            .max(1);
-                        let next = previous_limit
-                            .saturating_add((*output_tokens).max(previous_limit))
-                            .min(available);
-                        if next <= previous_limit {
+                        },
+                    ) if !emitted => {
+                        if input_tokens > 0 {
+                            run.input_tokens = run.input_tokens - estimated + input_tokens;
+                        }
+                        if output_tokens > 0 {
+                            run.output_tokens = run.output_tokens - output_reserve + output_tokens;
+                        }
+                        run.usage_estimated =
+                            previously_estimated || input_tokens == 0 || output_tokens == 0;
+                        if output_retries >= MAX_EMPTY_OUTPUT_RETRIES {
                             return Err(error);
                         }
-                        adaptive_output = Some(next);
+                        let fixed = if candidate.id == primary_id {
+                            explicit_output
+                        } else {
+                            candidate.options.max_output_tokens.is_some()
+                        };
+                        if !fixed
+                            && let Some(next) = policy::expanded_output(
+                                &policy,
+                                &candidate,
+                                estimated,
+                                input_tokens,
+                                output_tokens,
+                            )
+                        {
+                            adaptive_output.insert(candidate.id.clone(), next);
+                            self.journal.emit(run, "model.output_budget.adjusted", json!({
+                                "modelId":candidate.id,"from":candidate.options.max_output_tokens.unwrap_or(output_tokens),
+                                "to":next,"observedOutput":output_tokens,"reason":"truncatedWithoutVisibleResult"
+                            }))?;
+                        }
+                        output_retries += 1;
+                        retry_model = Some(candidate.id.clone());
                         retry_output = true;
-                        self.journal.emit(run, "model.output_budget.adjusted", json!({"from":previous_limit,"to":next,"observedOutput":output_tokens,"reason":"truncatedWithoutVisibleResult"}))?;
+                        self.journal.emit(run, "model.output_budget.retry", json!({
+                            "requestId":request_id,"modelId":candidate.id,"retry":output_retries,
+                            "observedOutput":output_tokens,"fixedLimit":fixed,"toolsExecuted":false
+                        }))?;
                         break;
                     }
                     Err(Error::ModelFormat(reason)) => {
@@ -2587,7 +2631,7 @@ impl Supervisor {
                     }
                     Err(error)
                         if !emitted
-                            && index + 1 < model_config.agent.fallback_models.len() + 1
+                            && index + 1 < candidate_count
                             && matches!(error, Error::Http(_) | Error::Timeout(_)) =>
                     {
                         self.journal.emit(
@@ -2659,6 +2703,8 @@ impl Supervisor {
                     last_error.unwrap_or_else(|| Error::Http("all configured models failed".into()))
                 })?;
             recovering_timeout = false;
+            output_retries = 0;
+            retry_model = None;
             run.hide_web_search = !candidate_web_search;
             let protocol = answer_model.protocol;
             // 历史或兼容端点可能沿用已知工具的网络名；只还原本地已有契约，执行权限仍逐项复核。

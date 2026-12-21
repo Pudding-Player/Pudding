@@ -92,6 +92,33 @@ pub struct Grant {
 /// 触发修剪前留的缓冲。
 const THRESHOLD_BUFFER: u64 = 13_000;
 
+/// 只有服务端默认上限可以自适应。用户保存的上限即使等于预设值也不能改写。
+pub(super) fn expanded_output(
+    policy: &RuntimeConfig,
+    model: &crate::config::ModelConfig,
+    estimated: u64,
+    input: u64,
+    output: u64,
+) -> Option<u64> {
+    let previous = model.options.max_output_tokens.unwrap_or_else(|| {
+        if output == 0 || model.protocol == crate::config::ModelProtocol::AnthropicMessages {
+            output_reserve(model)
+        } else {
+            output
+        }
+    });
+    // 服务端已经在请求上限之前停止，继续提高请求值不会增加可用输出。
+    if output != 0 && output < previous {
+        return None;
+    }
+    let window = window(policy, model);
+    let available = window
+        .saturating_sub(THRESHOLD_BUFFER.min(window / 8))
+        .saturating_sub(input.max(estimated));
+    let next = previous.saturating_mul(2).min(available);
+    (next > previous).then_some(next)
+}
+
 pub fn output_reserve(model: &crate::config::ModelConfig) -> u64 {
     let window = model.options.context_window.max(1);
     model
@@ -199,6 +226,22 @@ mod tests {
             "model":"m","baseUrl":"http://localhost","options":{"contextWindow":window}}),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn exhausted_reasoning_respects_window_and_provider_cutoff() {
+        let mut model = model(256_000);
+        let policy = RuntimeConfig {
+            max_tokens: Some(32_768),
+            ..Default::default()
+        };
+        assert_eq!(
+            expanded_output(&policy, &model, 10_000, 16_000, 8192),
+            Some(12_672)
+        );
+        assert_eq!(expanded_output(&policy, &model, 21_000, 16_000, 8192), None);
+        model.options.max_output_tokens = Some(16_384);
+        assert_eq!(expanded_output(&policy, &model, 1000, 1000, 8192), None);
     }
 
     #[test]

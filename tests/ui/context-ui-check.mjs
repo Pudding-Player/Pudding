@@ -168,6 +168,7 @@ try {
       result = {
         models: ["custom-model", "large-model"],
         contextWindows: { "custom-model": 1_000_000, "large-model": 1_000_000 },
+        outputLimits: { "custom-model": 256_000, "large-model": 65_536 },
       };
     }
     await route.fulfill({
@@ -191,7 +192,7 @@ try {
     route.fulfill({ contentType: "text/html", body: html }),
   );
   await page.goto(`http://127.0.0.1:${port}/__fixture`);
-  const process = page.locator(".process-disclosure");
+  const process = page.locator(".process-disclosure-body");
   await process.getByText("正在压缩上下文", { exact: true }).waitFor();
   assert.equal(
     await page.locator(".sd-context-hint").getByText(/压缩/).count(),
@@ -231,6 +232,10 @@ try {
     .getByText("任务已完成。", { exact: true })
     .waitFor();
   assert.equal(await process.getAttribute("data-expanded"), "false");
+  await page
+    .locator(".context-activity")
+    .first()
+    .waitFor({ state: "detached" });
   assert.equal(
     await page.locator(".context-activity").count(),
     0,
@@ -248,7 +253,7 @@ try {
       if (
         document.querySelector("[data-answer]")?.textContent ===
           "任务已完成。" &&
-        document.querySelector(".process-disclosure")?.dataset.expanded ===
+        document.querySelector(".process-disclosure-body")?.dataset.expanded ===
           "true"
       )
         window.historyProcessFlashed = true;
@@ -303,22 +308,27 @@ try {
         baseUrl: "http://fixture.invalid/v1",
         active: true,
         contextWindow: 200000,
+        maxOutputTokens: 8192,
       },
     ]),
   );
   await page.getByRole("button", { name: "高级选项", exact: true }).click();
   const contextInput = page.getByLabel("上下文长度", { exact: true });
+  const outputInput = page.getByLabel("最大输出", { exact: true });
   assert.equal(await contextInput.inputValue(), "200000");
   await page.getByRole("button", { name: "获取模型", exact: true }).click();
   await page.getByRole("combobox", { name: "模型", exact: true }).waitFor();
+  assert.equal(await outputInput.inputValue(), "8192");
   assert.equal(
     await contextInput.inputValue(),
     "200000",
     "fetch overwrote saved capacity",
   );
   await contextInput.fill("750000");
+  await outputInput.fill("16384");
   await page.getByRole("button", { name: "获取模型", exact: true }).click();
   await page.waitForTimeout(200);
+  assert.equal(await outputInput.inputValue(), "16384");
   assert.equal(
     await contextInput.inputValue(),
     "750000",
@@ -342,6 +352,13 @@ try {
     "new model did not adopt reported capacity",
   );
   assert(catalogRequests >= 3);
+  assert.equal(await outputInput.inputValue(), "256000");
+  await contextInput.fill("32768");
+  assert.equal(await outputInput.inputValue(), "16384");
+  await contextInput.fill("1000000");
+  await page.getByRole("combobox", { name: "模型", exact: true }).click();
+  await page.getByRole("option", { name: "large-model", exact: true }).click();
+  assert.equal(await outputInput.inputValue(), "65536");
   assert.deepEqual(pageErrors, []);
   console.log(
     JSON.stringify({

@@ -330,10 +330,11 @@ export const api = {
     auth?: string;
     modelsUrl?: string;
   }) =>
-    invoke<{ models: string[]; contextWindows?: Record<string, number> }>(
-      "model.list",
-      probe,
-    ),
+    invoke<{
+      models: string[];
+      contextWindows?: Record<string, number>;
+      outputLimits?: Record<string, number>;
+    }>("model.list", probe),
   setSkillEnabled: (name: string, enabled: boolean) =>
     invoke<{ enabled: boolean }>("skill.setEnabled", { name, enabled }),
   setPluginEnabled: (id: string, enabled: boolean) =>

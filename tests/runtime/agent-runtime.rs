@@ -2650,15 +2650,88 @@ async fn truncated_summary_is_retried_and_never_committed_as_complete() {
     assert_eq!(run.result.as_deref(), Some("continued"));
 }
 
+fn exhausted_reasoning(limit: u64) -> Value {
+    json!({"choices":[{"message":{"role":"assistant","content":"","reasoning_content":"private reasoning"},"finish_reason":"length"}],"usage":{"prompt_tokens":100,"completion_tokens":limit}})
+}
+
+#[tokio::test]
+async fn exhausted_reasoning_keeps_fixed_limit_and_completed_action() {
+    let mut turn = 0;
+    let fixture = ModelFixture::new(move |_| {
+        turn += 1;
+        (
+            200,
+            match turn {
+                1 => tool_calls(vec![("fixture.change", json!({}))]),
+                2 => exhausted_reasoning(8192),
+                _ => answer("已经修改。"),
+            },
+        )
+    });
+    let supervisor = supervisor(&fixture);
+    let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    install_status_slice(&supervisor, changes.clone());
+    {
+        let mut config = supervisor.config.write().unwrap();
+        config.models[0].model = "glm-5.4".into();
+        config.models[0].options.max_output_tokens = Some(8192);
+        config.models[0].options.context_window = 256_000;
+    }
+    let mut run = supervisor
+        .submit("修改当前配置", None, "fixed-output", Some(30), None)
+        .unwrap();
+    supervisor
+        .session(&mut run, &CancellationToken::new())
+        .await
+        .unwrap();
+    let requests = fixture.task_requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|r| r["max_tokens"] == 8192));
+    assert!(requests[1].get("reasoning_effort").is_none());
+    assert_eq!(requests[2]["reasoning_effort"], "low");
+    assert!(requests[2]["messages"].to_string().contains("[输出恢复]"));
+    assert!(
+        !requests[2]["messages"]
+            .to_string()
+            .contains("private reasoning")
+    );
+    assert!(
+        requests[2]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "tool")
+    );
+    assert_eq!(changes.load(Ordering::SeqCst), 1);
+    assert_eq!(run.result.as_deref(), Some("已经修改。"));
+}
+
+#[tokio::test]
+async fn exhausted_reasoning_stops_after_two_retries_without_tools() {
+    let fixture = ModelFixture::new(|_| (200, exhausted_reasoning(1024)));
+    let supervisor = supervisor(&fixture);
+    let mut run = supervisor
+        .submit("核对后回答", None, "bounded-output", Some(30), None)
+        .unwrap();
+    assert!(matches!(
+        supervisor
+            .session(&mut run, &CancellationToken::new())
+            .await,
+        Err(Error::OutputBudget { .. })
+    ));
+    let requests = fixture.task_requests();
+    assert_eq!(requests.len(), 3);
+    assert_ne!(requests[1]["messages"], requests[2]["messages"]);
+    assert_eq!(run.output_tokens, 3072);
+    assert!(supervisor.journal.attempts(&run.id).unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn exhausted_reasoning_adapts_only_unconfigured_output_and_keeps_model() {
     let fixture = ModelFixture::new(|request| {
         let limit = request["max_tokens"].as_u64().unwrap_or(8192);
         if limit <= 8192 {
-            (
-                200,
-                json!({"choices":[{"message":{"role":"assistant","content":"","reasoning_content":"private reasoning"},"finish_reason":"length"}],"usage":{"prompt_tokens":100,"completion_tokens":limit}}),
-            )
+            (200, exhausted_reasoning(limit))
         } else {
             (200, answer("完整结果"))
         }

@@ -711,9 +711,9 @@ impl AppConfig {
                 .map(|value| {
                     value
                         .as_u64()
-                        .filter(|value| (256..=128_000).contains(value))
+                        .filter(|value| (256..=256_000).contains(value))
                         .ok_or_else(|| {
-                            Error::Config("最大输出必须在 256 到 128k token 之间".into())
+                            Error::Config("最大输出必须在 256 到 256000 token 之间".into())
                         })
                 })
                 .transpose()?;

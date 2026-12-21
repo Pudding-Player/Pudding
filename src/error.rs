@@ -82,7 +82,7 @@ impl Error {
                 "模型返回的数据未通过协议校验，本轮工具调用未执行。".into()
             }
             Self::OutputBudget { .. } => {
-                "模型本轮输出达到上限，未得到完整答复，也未执行本轮工具调用。".into()
+                "模型在给出答复前用完了输出额度，本次请求没有执行工具。可在「设置 → 模型 → 高级选项」中调高「最大输出」。".into()
             }
             Self::Http(message) if message.starts_with("模型") => message.clone(),
             Self::Http(_) => "连接中断或服务未响应，请稍后核对运行结果。".into(),
