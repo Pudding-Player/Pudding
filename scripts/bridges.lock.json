@@ -48,7 +48,7 @@
       "id": "zzz",
       "repository": "https://github.com/Pudding-Player/Pudding-ZZZ-Bridge.git",
       "path": "bridges/zzz",
-      "revision": "b9cbc50c4700963da52b7d21b6b78b3095801fdf",
+      "revision": "dfd87c0f891ddd92f9fd73806cb3fa81dc8a7977",
       "bundled": true,
       "binaries": [
         "zzz_bridge.dll",
