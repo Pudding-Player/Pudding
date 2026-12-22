@@ -6,7 +6,7 @@
       "repository": "https://github.com/Pudding-Player/Pudding-BGI-Bridge.git",
       "path": "bridges/bgi",
       "build": "bgi-bridge/build.cmd",
-      "revision": "c49e6d76c81df50a0ae68045e0e00b03a33b587d",
+      "revision": "80ec2dc55f73d5c22ee7fde42cf9eef575075b79",
       "bundled": true,
       "binaries": [
         "BgiBridge.Injector.exe",
@@ -48,7 +48,7 @@
       "id": "zzz",
       "repository": "https://github.com/Pudding-Player/Pudding-ZZZ-Bridge.git",
       "path": "bridges/zzz",
-      "revision": "dfd87c0f891ddd92f9fd73806cb3fa81dc8a7977",
+      "revision": "38780bb623c56f2f908f09842a3e45fbe06550b6",
       "bundled": true,
       "binaries": [
         "zzz_bridge.dll",
