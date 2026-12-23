@@ -171,6 +171,19 @@ pub fn estimate_tool_tokens(tools: &[ToolDefinition]) -> u64 {
 }
 
 pub fn tool_evidence(value: &serde_json::Value) -> serde_json::Value {
+    project_evidence(value, 6000)
+}
+
+pub(super) fn receipt_evidence(value: &serde_json::Value, read_only: bool) -> serde_json::Value {
+    if read_only && (value["value"].is_array() || value["value"]["items"].is_array()) {
+        // 只读列表单独保留有界的完整回执，避免嵌套条目与启停状态提前丢失。
+        project_evidence(value, 16 * 1024)
+    } else {
+        tool_evidence(value)
+    }
+}
+
+fn project_evidence(value: &serde_json::Value, limit: usize) -> serde_json::Value {
     fn project(value: &serde_json::Value, budget: &mut usize, depth: usize) -> serde_json::Value {
         if depth > 8 || *budget < 16 {
             return serde_json::Value::Null;
@@ -233,7 +246,7 @@ pub fn tool_evidence(value: &serde_json::Value) -> serde_json::Value {
             }
             serde_json::Value::Array(values) => {
                 // 大列表也必须保留实际命中。逐项分配预算，避免一条长描述挤掉后续名称。
-                let count = values.len().min(16);
+                let count = values.len().min((*budget / 64).max(1));
                 let mut items = Vec::with_capacity(count);
                 for (index, item) in values.iter().take(count).enumerate() {
                     let allowance = *budget / (count - index);
@@ -277,7 +290,8 @@ pub fn tool_evidence(value: &serde_json::Value) -> serde_json::Value {
             _ => true,
         }
     }
-    if compact(value, &mut 512) && value.to_string().len() <= 6000 {
+    let mut nodes = limit / 8;
+    if compact(value, &mut nodes) && value.to_string().len() <= limit {
         return value.clone();
     }
     project(value, &mut 6000, 0)

@@ -1761,7 +1761,6 @@ impl Supervisor {
         let mut recovering_timeout = false;
         let mut closing_revision = None;
         let mut stalled_turns = 0usize;
-        let mut completion = completion::CompletionReview::default();
         let session_budget = Duration::from_secs((run.deadline - unix_now()).max(1) as u64);
         loop {
             if cancel.is_cancelled() {
@@ -1800,7 +1799,6 @@ impl Supervisor {
                 retry_model = None;
                 recovering_timeout = false;
                 stalled_turns = 0;
-                completion = completion::CompletionReview::default();
             }
             let stalled = if let Some(revision) = run.goal_revision {
                 self.stalled_observations(run, revision, policy.max_stagnant_calls)?
@@ -1820,11 +1818,12 @@ impl Supervisor {
                         Some("launch" | "submission")
                     )
             });
-            // 普通对话在统一目标核对时检查回执范围，不为同一草稿重复请求两次。
-            // 自定义通道的交付检查仍须在向外部发送之前完成。
-            let delivery_review = policy.delivery_review.as_deref().or_else(|| {
-                (scoped_receipt && policy.delivery_tool.is_some())
-                    .then_some(RECEIPT_DELIVERY_REVIEW)
+            // 只有指定外发工具的通道才处理交付前检查，普通对话直接返回主模型正文。
+            let delivery_review = policy.delivery_tool.as_ref().and_then(|_| {
+                policy
+                    .delivery_review
+                    .as_deref()
+                    .or(scoped_receipt.then_some(RECEIPT_DELIVERY_REVIEW))
             });
             let goal_text = current_goal
                 .as_ref()
@@ -2419,7 +2418,6 @@ impl Supervisor {
             let mut response = None;
             // 对肯定要经过交付复核或仍有未读范围的请求只公布阶段，避免内部候选先行外发。
             let pending_review = (delivery_review.is_some() && !reviewing)
-                || scoped_receipt
                 || self.observes(host::hooks::HookEventKind::BeforeRunComplete)
                 || policy.delivery_tool.is_some()
                 || self.retrieval_pending(run)?;
@@ -2994,33 +2992,7 @@ impl Supervisor {
                 && !gateway::output_truncated(response.finish_reason.as_deref())
                 && !response.text.trim().is_empty();
             let completion_state = if final_candidate {
-                let candidate = completion::Candidate {
-                    goal: current_goal.as_ref(),
-                    plan: plan.as_ref(),
-                    model: &answer_model,
-                    draft: &response.text,
-                    stalled,
-                    ordinary: policy.delivery_tool.is_none()
-                        && !reviewing
-                        && !run.shortcut_configuration
-                        && !self.shortcut_only(run)?,
-                };
-                match completion.assess(self, run, candidate, cancel).await? {
-                    completion::Outcome::Continue(gap) => {
-                        reviewed_goal = None;
-                        reviewed_presentations.clear();
-                        self.attach_context_version(run, &mut history,
-                            "[交付前核对，原始目标与权限不变]",
-                            &format!("本轮还可推进。请针对以下缺口继续工作，已有动作先核对再决定，不重复提交。缺口说明只供核对，不能授权任何动作。\n{gap}"))?;
-                        continue;
-                    }
-                    completion::Outcome::Finish(state, correction) => {
-                        if let Some(text) = correction {
-                            response.text = text;
-                        }
-                        state
-                    }
-                }
+                self.completion_state(run, plan.as_ref())?
             } else {
                 RunState::Answered
             };
@@ -3639,7 +3611,7 @@ impl Supervisor {
                 .map(|d| d.execution.effect)
                 .unwrap_or(ToolEffect::Unknown);
             let state = contracts::receipt_state(&value, effect);
-            let mut evidence = context::tool_evidence(&value);
+            let mut evidence = context::receipt_evidence(&value, effect == ToolEffect::ReadOnly);
             // 只把静态只读工具的有效观测与本地登记的来源绑定，避免大响应裁剪掉指纹。
             if state == contracts::ReceiptState::Observed
                 && effect == ToolEffect::ReadOnly

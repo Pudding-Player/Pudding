@@ -198,58 +198,22 @@ fn recorded_live_disclosure_cases_match_receipts() {
 }
 
 #[tokio::test]
-async fn rejected_write_draft_is_reviewed_without_resubmission() {
+async fn rejected_write_returns_directly_without_resubmission() {
     let mut turn = 0;
-    let mut reviews = 0;
-    let fixture = ModelFixture::with_completion_review(
-        move |request| {
-            turn += 1;
-            (
-                200,
-                match turn {
-                    1 => tool_calls(vec![("demo.http.start", json!({}))]),
-                    2 => answer("请在宿主界面关闭只读开关后重试。"),
-                    3 => {
-                        assert!(
-                            request["messages"]
-                                .to_string()
-                                .contains("需要说明请求未提交")
-                        );
-                        answer("未能启动，宿主拒绝了请求，本次没有执行。")
-                    }
-                    _ => panic!("额外的前台请求"),
-                },
-            )
-        },
-        move |input| {
-            reviews += 1;
-            assert_eq!(input["humanInputs"][0]["text"], "运行已有任务");
-            let observations = input["observations"].as_array().unwrap();
-            assert_eq!(observations.len(), 1, "修正答复不得产生新的执行回执");
-            let receipt = &observations[0];
-            assert_eq!(receipt["tool"], "demo.http.start");
-            assert_eq!(receipt["state"], "failed");
-            let evidence: Value =
-                serde_json::from_str(receipt["observation"].as_str().unwrap()).unwrap();
-            assert_eq!(evidence["submissionStatus"], "notSubmitted");
-            assert_eq!(evidence["executed"], false);
-            let (status, gap) = match reviews {
-                1 => {
-                    assert_eq!(input["draft"], "请在宿主界面关闭只读开关后重试。");
-                    ("continue", "需要说明请求未提交，不能要求用户绕过只读模式。")
-                }
+    let fixture = ModelFixture::new(move |request| {
+        turn += 1;
+        (
+            200,
+            match turn {
+                1 => tool_calls(vec![("demo.http.start", json!({}))]),
                 2 => {
-                    assert_eq!(input["draft"], "未能启动，宿主拒绝了请求，本次没有执行。");
-                    ("blocked", "")
+                    assert!(request["messages"].to_string().contains("notSubmitted"));
+                    answer("未能启动，宿主拒绝了请求，本次没有执行。")
                 }
-                _ => panic!("重复核对同一份草稿"),
-            };
-            json!({"objectives":[{
-                "inputRevision":1,"quote":"运行已有任务","status":status,
-                "evidence":[receipt["index"]],"gap":gap
-            }]})
-        },
-    );
+                _ => panic!("额外的前台请求"),
+            },
+        )
+    });
     let supervisor = supervisor(&fixture);
     {
         let mut config = supervisor.config.write().unwrap();
@@ -296,18 +260,14 @@ async fn rejected_write_draft_is_reviewed_without_resubmission() {
         .session(&mut run, &CancellationToken::new())
         .await
         .unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "复核不应重复提交");
-    assert_eq!(
-        fixture.task_requests().len(),
-        3,
-        "拒绝后的草稿经过现有交付复核"
-    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "不能重复提交");
+    assert_eq!(fixture.task_requests().len(), 2);
     assert_eq!(
         run.result.as_deref(),
         Some("未能启动，宿主拒绝了请求，本次没有执行。")
     );
     assert_eq!(run.state, RunState::Failed);
-    assert_eq!(fixture.completion_requests().len(), 2);
+    assert!(fixture.completion_requests().is_empty());
     let attempts = supervisor.journal.attempts(&run.id).unwrap();
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0].outcome, "notSubmitted");
@@ -317,15 +277,7 @@ async fn rejected_write_draft_is_reviewed_without_resubmission() {
         .map(|event| event.kind.as_str())
         .filter(|kind| kind.starts_with("goal.completion.") || kind.starts_with("delivery.review."))
         .collect();
-    assert_eq!(
-        stages,
-        [
-            "goal.completion.started",
-            "goal.completion.reopened",
-            "goal.completion.started",
-            "goal.completion.checked",
-        ]
-    );
+    assert!(stages.is_empty());
     supervisor.shutdown();
 }
 
@@ -460,111 +412,21 @@ async fn plugin_rejected_submission_is_distinct_from_unknown_write() {
 }
 
 #[tokio::test]
-async fn completion_missing_result_gets_one_protocol_repair_without_business_calls() {
-    for empty_objectives in [false, true] {
-        for repair in [true, false] {
-            let mut turn = 0;
-            let expected = if empty_objectives {
-                json!({"objectives":[true]})
-            } else {
-                json!({"covered":true})
-            };
-            let reply = expected.clone();
-            let fixture = ModelFixture::with_headers(move |request| {
-                turn += 1;
-                assert_eq!(request["tools"].as_array().unwrap().len(), 1);
-                assert_eq!(
-                    request["tool_choice"]["function"]["name"],
-                    gateway::wire_name("runtime.review_completion")
-                );
-                let response = if repair && turn == 2 {
-                    tool_calls(vec![("runtime.review_completion", reply.clone())])
-                } else {
-                    assert!(turn <= 2, "缺失调用或目标列表时只能补发一次协议要求");
-                    if empty_objectives {
-                        tool_calls(vec![(
-                            "runtime.review_completion",
-                            json!({"objectives":[]}),
-                        )])
-                    } else {
-                        answer("这里只是普通正文，不能当成核对决定。")
-                    }
-                };
-                (200, response, String::new())
-            });
-            let supervisor = supervisor(&fixture);
-            let run = supervisor
-                .journal
-                .create("核对已有回执", "review-format", "review-format", 60, None)
-                .unwrap();
-            let model = supervisor.config.read().unwrap().models[0].clone();
-            let tool = ToolDefinition {
-                name: "runtime.review_completion".into(),
-                label: "隔离核对格式".into(),
-                description: "只提交核对数据".into(),
-                input_schema: if empty_objectives {
-                    json!({"type":"object","required":["objectives"],"properties":{"objectives":{"type":"array","minItems":1,"items":{"type":"boolean"}}},"additionalProperties":false})
-                } else {
-                    json!({"type":"object","required":["covered"],
-                                "properties":{"covered":{"type":"boolean"}},"additionalProperties":false})
-                },
-                output_schema: None,
-                source: "core:decision".into(),
-                provider_version: None,
-                execution: ToolExecution::default(),
-            };
-            let response = supervisor
-                .complete_auxiliary_tool(
-                    &run,
-                    "completion",
-                    model,
-                    &[message(Role::User, "只核对已有回执，不执行操作")],
-                    &tool,
-                    &CancellationToken::new(),
-                )
-                .await;
-            if repair {
-                assert_eq!(response.unwrap().tool_calls[0].arguments, expected);
-            } else {
-                assert!(matches!(response, Err(Error::ModelProtocol(_))));
-            }
-            assert_eq!(fixture.requests.lock().unwrap().len(), 2);
-            assert!(supervisor.journal.attempts(&run.id).unwrap().is_empty());
-            supervisor.shutdown();
-        }
-    }
-}
-
-#[tokio::test]
 async fn verified_goal_can_close_repaired_input_but_keeps_host_refusal() {
     for input_error in [true, false] {
         let mut turn = 0;
-        let fixture = ModelFixture::with_completion_review(
-            move |_| {
-                turn += 1;
-                (
-                    200,
-                    match turn {
-                        1 => tool_calls(vec![("demo.http.write", json!({"value":"false"}))]),
-                        2 => tool_calls(vec![("demo.http.write", json!({"value":false}))]),
-                        3 => answer("已关闭已有提示音并回读确认。"),
-                        _ => panic!("不能再次执行已经成功的写入"),
-                    },
-                )
-            },
-            |input| {
-                let observed = input["observations"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|receipt| {
-                        receipt["tool"] == "demo.http.write" && receipt["state"] == "verified"
-                    })
-                    .expect("必须先有实际写入核验回执");
-                json!({"objectives":[{"inputRevision":1,"quote":"关闭已有提示音","kind":"action",
-                    "status":"verified","evidence":[observed["index"]],"gap":""}]})
-            },
-        );
+        let fixture = ModelFixture::new(move |_| {
+            turn += 1;
+            (
+                200,
+                match turn {
+                    1 => tool_calls(vec![("demo.http.write", json!({"value":"false"}))]),
+                    2 => tool_calls(vec![("demo.http.write", json!({"value":false}))]),
+                    3 => answer("已关闭已有提示音并回读确认。"),
+                    _ => panic!("不能再次执行已经成功的写入"),
+                },
+            )
+        });
         let supervisor = supervisor(&fixture);
         {
             let mut config = supervisor.config.write().unwrap();

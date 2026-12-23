@@ -99,7 +99,7 @@ async fn wide_window_receives_full_stored_observation_without_artifact_reread() 
         .unwrap();
     assert_eq!(run.decisions, 2);
     assert_eq!(fixture.task_requests().len(), 2);
-    assert_eq!(fixture.completion_requests().len(), 1);
+    assert!(fixture.completion_requests().is_empty());
     let history = supervisor.journal.history(&run).unwrap();
     let stored = history.iter().find(|m| m.role == Role::Tool).unwrap();
     assert_eq!(
@@ -202,7 +202,7 @@ async fn supplement_refreshes_memory_and_skills_without_rewriting_system() {
         .unwrap();
     let requests = fixture.task_requests();
     assert_eq!(requests.len(), 2);
-    assert_eq!(fixture.completion_requests().len(), 1);
+    assert!(fixture.completion_requests().is_empty());
     assert_eq!(requests[0]["messages"][0], requests[1]["messages"][0]);
     assert_eq!(
         run.result.as_deref(),

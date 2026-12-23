@@ -88,7 +88,6 @@ impl Supervisor {
     ) -> Result<crate::model::ModelResponse> {
         let mut input = messages.to_vec();
         let mut seen = HashSet::new();
-        let mut completion_repair_used = false;
         let mut discarded = crate::model::Usage {
             input_tokens: Some(0),
             output_tokens: Some(0),
@@ -116,17 +115,9 @@ impl Supervisor {
                     "error":error.to_string()});
                 self.journal
                     .emit(run, "model.structured.rejected", failures.clone())?;
-                // 结果核对至多补发一次格式要求；不解析正文为决定，也不重放业务工具。
-                let missing_completion = purpose == "completion"
-                    && structured::missing_completion_result(&response, &validation_tool);
-                if purpose == "completion" && completion_repair_used
-                    || !missing_completion
-                        && !structured::missing_fields_only(&response, &validation_tool)
+                if !structured::missing_fields_only(&response, &validation_tool)
+                    || !seen.insert(hash(&failures))
                 {
-                    return Err(error);
-                }
-                completion_repair_used |= purpose == "completion";
-                if !seen.insert(hash(&failures)) {
                     return Err(error);
                 }
                 if cancel.is_cancelled() {
@@ -177,14 +168,11 @@ impl Supervisor {
         &self,
         run: &Run,
         purpose: &str,
-        mut model: crate::config::ModelConfig,
+        model: crate::config::ModelConfig,
         messages: &[Message],
         tool: Option<&ToolDefinition>,
         cancel: &CancellationToken,
     ) -> Result<crate::model::ModelResponse> {
-        if purpose == "completion" {
-            crate::model::configure_auxiliary_reasoning(&mut model);
-        }
         let mut messages = self.model_messages(messages)?;
         if let Some(tool) = tool {
             messages.push(context::message(Role::Context,format!("[辅助结果协议] 必须且只能调用 {} 一次提交结果，不输出正文 JSON；该调用只是返回数据，不执行业务动作。",tool.name)));

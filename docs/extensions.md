@@ -288,7 +288,7 @@ BGI 桥仓的 `plugins/bgi` 清单使用 schemaVersion 2，`entry.run` 指向包
 {"id":"completion-review","event":"beforeRunComplete","url":"http://127.0.0.1:8410/review","canBlock":true,"canAppendContext":true,"timeoutMs":3000}
 ```
 
-允许交付时返回 `{}`。需要补查时返回 `{"blocked":true,"reason":"缺少最终状态回读","context":["核对原操作的结果，不要重复派发。"]}`。回调只能指出缺口，不能扩大权限。HTTP 的两个能力分别由配置授权。相同目标修订最多接受三次继续请求，持续否决会转为待核对。调试时查阅 `run.closing.blocked`、`run.closing.accepted` 与 `goal.completion.*`。已发送的通道消息和固定工作流不通过这个正文钩子重放。
+允许交付时返回 `{}`。需要补查时返回 `{"blocked":true,"reason":"缺少最终状态回读","context":["核对原操作的结果，不要重复派发。"]}`。回调只能指出缺口，不能扩大权限。HTTP 的两个能力分别由配置授权。相同目标修订最多接受三次继续请求，持续否决会转为待核对。调试时查阅 `run.closing.blocked` 与 `run.closing.accepted`。已发送的通道消息和固定工作流不通过这个正文钩子重放。
 
 ## 写入互斥与作业核对
 

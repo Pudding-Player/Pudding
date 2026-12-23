@@ -73,53 +73,8 @@ impl ModelFixture {
             .collect()
     }
 
-    fn new(reply: impl FnMut(&Value) -> (u16, Value) + Send + 'static) -> Self {
-        // 普通场景只确认答复覆盖当前人类输入，不制造业务成功或已交接的证据。
-        Self::with_completion_review(reply, |input| {
-            let objectives: Vec<_> = input["humanInputs"].as_array().unwrap().iter().map(|human| {
-                let quote = human["text"].as_str().unwrap().trim().chars().take(300).collect::<String>();
-                json!({"inputRevision":human["revision"],"quote":quote,"status":"answered","evidence":[],"gap":""})
-            }).collect();
-            json!({"objectives":objectives})
-        })
-    }
-
-    // 核对请求必须独立走真实的结构化工具协议，不消耗前台脚本的下一次回复。
-    fn with_completion_review(
-        mut reply: impl FnMut(&Value) -> (u16, Value) + Send + 'static,
-        mut review: impl FnMut(&Value) -> Value + Send + 'static,
-    ) -> Self {
+    fn new(mut reply: impl FnMut(&Value) -> (u16, Value) + Send + 'static) -> Self {
         Self::with_headers(move |request| {
-            if Self::is_completion_review(request) {
-                assert_eq!(request["tools"].as_array().unwrap().len(), 1);
-                assert_eq!(
-                    request["tool_choice"]["function"]["name"],
-                    gateway::wire_name(Self::REVIEW)
-                );
-                // 网关还会在消息结尾追加辅助结果协议，只有核对材料本身是 JSON。
-                let input = request["messages"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|m| m["role"] == "user")
-                    .filter_map(|m| serde_json::from_str::<Value>(m["content"].as_str()?).ok())
-                    .find(|v| v["humanInputs"].is_array() && v["draft"].is_string())
-                    .expect("核对材料应含人类输入和待交付正文");
-                let mut decision = review(&input);
-                if let Some(objectives) = decision["objectives"].as_array_mut() {
-                    for objective in objectives {
-                        if objective.is_object() && objective.get("kind").is_none() {
-                            objective["kind"] = json!(if objective["status"] == "answered" {
-                                "information"
-                            } else {
-                                "action"
-                            });
-                        }
-                    }
-                }
-                let body = tool_calls(vec![(Self::REVIEW, decision)]);
-                return (200, body, String::new());
-            }
             let (status, mut body) = reply(request);
             // 既有场景用参数对象描述辅助决策；模拟端按请求工具封装真实调用协议。
             // 原始协议反例用 with_headers，避免此便捷适配掩盖文字响应错误。
@@ -541,7 +496,7 @@ async fn plan_only_permission_blocks_a_write_without_a_semantic_reviewer() {
         .unwrap();
     assert_eq!(writes.load(Ordering::SeqCst), 0);
     assert_eq!(fixture.task_requests().len(), 2);
-    assert_eq!(fixture.completion_requests().len(), 1);
+    assert!(fixture.completion_requests().is_empty());
     assert!(
         !supervisor
             .journal
@@ -1355,7 +1310,7 @@ async fn changed_human_goal_blocks_an_already_generated_write() {
     assert_eq!(run.result.as_deref(), Some("已按新要求停止"));
     assert_eq!(run.goal_revision, Some(2));
     assert_eq!(fixture.task_requests().len(), 2);
-    assert_eq!(fixture.completion_requests().len(), 1);
+    assert!(fixture.completion_requests().is_empty());
     assert!(supervisor.journal.attempts(&run.id).unwrap().is_empty());
     // 已过期的决策在创建工具记录之前被丢弃，两个目标版本均不应留下调用回执。
     for revision in [1, 2] {
@@ -1377,9 +1332,9 @@ async fn changed_human_goal_blocks_an_already_generated_write() {
     );
     assert!(!events.iter().any(|event| event.kind == "tool.started"));
     assert!(
-        events
+        !events
             .iter()
-            .any(|event| event.kind == "goal.completion.checked")
+            .any(|event| event.kind.starts_with("goal.completion."))
     );
 }
 
@@ -1591,17 +1546,14 @@ async fn malformed_arguments_after_observation_do_not_spend_scope_review_tokens(
     assert_eq!(run.state, RunState::Answered);
     assert_eq!(changes.load(Ordering::SeqCst), 0);
     assert_eq!(fixture.task_requests().len(), 3);
-    assert_eq!(fixture.completion_requests().len(), 1);
+    assert!(fixture.completion_requests().is_empty());
     let usage = supervisor.journal.model_usage(&run.id).unwrap();
     assert!(
         usage["byPurpose"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|entry| matches!(
-                entry["purpose"].as_str(),
-                Some("foreground" | "memory" | "completion")
-            ))
+            .all(|entry| matches!(entry["purpose"].as_str(), Some("foreground" | "memory")))
     );
 }
 
@@ -3054,68 +3006,54 @@ mod plugin_agent_release;
 #[tokio::test]
 async fn ordinary_shortcut_publication_is_verified_without_running_the_target() {
     let mut turn = 0;
-    let fixture = ModelFixture::with_completion_review(
-        move |request| {
-            turn += 1;
-            let last = || {
-                let message = request["messages"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .rev()
-                    .find(|m| m["role"] == "tool")
-                    .unwrap();
-                serde_json::from_str::<Value>(message["content"].as_str().unwrap()).unwrap()
-            };
-            let save = |tool: &str| {
-                tool_calls(vec![(
-                    "shortcut.save",
-                    json!({
-                        "name":"保存的入口",
-                        "binding":{"applicationName":"Fixture","targetName":"已有动作",
-                        "action":{"tool":tool,"arguments":{}}}
-                    }),
-                )])
-            };
-            (
-                200,
-                match turn {
-                    1 => tool_calls(vec![("tools.search", json!({"query":"shortcut.get"}))]),
-                    2 => save("fixture.missing"),
-                    3 => {
-                        assert_eq!(last()["ok"], false);
-                        save("fixture.change")
-                    }
-                    4 => {
-                        let reply = last();
-                        assert_eq!(reply["value"]["verified"], true);
-                        assert_eq!(reply["value"]["verification"]["scope"], "publication");
-                        let id = reply["value"]["taskId"].as_str().unwrap();
-                        tool_calls(vec![("shortcut.get", json!({"id":id}))])
-                    }
-                    5 => {
-                        let result = last();
-                        assert_eq!(result["value"]["name"], "保存的入口");
-                        assert_eq!(result["value"]["binding"]["targetName"], "已有动作");
-                        answer("已保存入口，没有执行。")
-                    }
-                    _ => panic!("unexpected step"),
-                },
-            )
-        },
-        |input| {
-            let observations = input["observations"].as_array().unwrap();
-            let saved = observations
+    let fixture = ModelFixture::new(move |request| {
+        turn += 1;
+        let last = || {
+            let message = request["messages"]
+                .as_array()
+                .unwrap()
                 .iter()
-                .find(|r| r["tool"] == "shortcut.save" && r["state"] == "verified")
+                .rev()
+                .find(|m| m["role"] == "tool")
                 .unwrap();
-            assert_eq!(saved["effect"], "localWrite");
-            json!({"objectives":[
-                {"inputRevision":1,"quote":"保存快捷任务","status":"verified","evidence":[saved["index"]],"gap":""},
-                {"inputRevision":1,"quote":"不要运行","status":"answered","evidence":[],"gap":""}
-            ]})
-        },
-    );
+            serde_json::from_str::<Value>(message["content"].as_str().unwrap()).unwrap()
+        };
+        let save = |tool: &str| {
+            tool_calls(vec![(
+                "shortcut.save",
+                json!({
+                    "name":"保存的入口",
+                    "binding":{"applicationName":"Fixture","targetName":"已有动作",
+                    "action":{"tool":tool,"arguments":{}}}
+                }),
+            )])
+        };
+        (
+            200,
+            match turn {
+                1 => tool_calls(vec![("tools.search", json!({"query":"shortcut.get"}))]),
+                2 => save("fixture.missing"),
+                3 => {
+                    assert_eq!(last()["ok"], false);
+                    save("fixture.change")
+                }
+                4 => {
+                    let reply = last();
+                    assert_eq!(reply["value"]["verified"], true);
+                    assert_eq!(reply["value"]["verification"]["scope"], "publication");
+                    let id = reply["value"]["taskId"].as_str().unwrap();
+                    tool_calls(vec![("shortcut.get", json!({"id":id}))])
+                }
+                5 => {
+                    let result = last();
+                    assert_eq!(result["value"]["name"], "保存的入口");
+                    assert_eq!(result["value"]["binding"]["targetName"], "已有动作");
+                    answer("已保存入口，没有执行。")
+                }
+                _ => panic!("unexpected step"),
+            },
+        )
+    });
     let s = supervisor(&fixture);
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     install_status_slice(&s, calls.clone());
@@ -3133,7 +3071,7 @@ async fn ordinary_shortcut_publication_is_verified_without_running_the_target() 
         .await
         .unwrap();
     assert_eq!(run.state, RunState::Succeeded);
-    assert_eq!(fixture.completion_requests().len(), 1);
+    assert!(fixture.completion_requests().is_empty());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(
         s.journal
