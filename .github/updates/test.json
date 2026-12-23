@@ -1,0 +1,9 @@
+{
+  "version": "0.4.2-beta.1",
+  "channel": "test",
+  "size": 31431168,
+  "sha256": "106d8c58e4ddb44e2d7e9b316a7a7964753cb6e0e6925bd095b5fa194d2c795c",
+  "notes": "## 0.4.2-beta.1 测试版 · 对话直接返回结果\r\n\r\n### 对话\r\n\r\n- 取消普通对话的二次模型复核，回答生成后直接显示，减少等待和额外的模型调用。\r\n- 修复配置组较多时，完整列表被「现有证据仍无法确认」提示替换的问题。\r\n\r\n### 其他\r\n\r\n- 绝区零一条龙支持在对话中搜索商店插件、查看详情和检查更新。确认后可安装、更新或卸载插件。\r\n- 绝区零一条龙插件支持在 DeepSeek Harness 中使用。\r\n- 更新 BetterGI 和绝区零一条龙的插件图标，补充 BetterGI 的对话示例。\r\n",
+  "publishedAt": "2026-12-23T10:09:01Z",
+  "url": "https://github.com/Pudding-Player/Pudding/releases/download/v0.4.2-beta.1/Pudding-0.4.2-beta.1-setup.exe"
+}
