@@ -1,6 +1,6 @@
 {
   "name": "pudding-desktop",
-  "version": "0.4.1",
+  "version": "0.4.2-beta.1",
   "description": "Desktop agent for game scripting tools, with a BetterGI plugin",
   "private": true,
   "type": "module",
